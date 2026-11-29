@@ -17,7 +17,7 @@ import (
 )
 
 type rows struct {
-	allocs  []uintptr
+	allocs  []cBinding
 	c       *conn
 	columns []string
 	pstmt   uintptr
@@ -27,55 +27,47 @@ type rows struct {
 	reuseStmt bool // If true, Close() resets instead of finalizing
 }
 
-func newRows(c *conn, pstmt uintptr, allocs *[]uintptr, empty bool) (r *rows, err error) {
-	var a []uintptr
-	if allocs != nil {
-		a = *allocs
-		*allocs = nil
-	}
-	r = &rows{c: c, pstmt: pstmt, allocs: a, empty: empty}
-
-	defer func() {
-		if err != nil {
-			r.Close()
-			r = nil
-		}
-	}()
-
+// newRows wraps pstmt, which has just been stepped, in a rows iterator. It
+// takes ownership of *allocs only on success (clearing the caller's slice);
+// on failure it leaves both pstmt and *allocs to the caller, whose own error
+// path resets or finalizes the statement and releases the bindings exactly
+// once.
+func newRows(c *conn, pstmt uintptr, allocs *[]cBinding, empty bool) (r *rows, err error) {
 	n, err := c.columnCount(pstmt)
 	if err != nil {
 		return nil, err
 	}
 
-	r.columns = make([]string, n)
-	for i := range r.columns {
-		if r.columns[i], err = r.c.columnName(pstmt, i); err != nil {
+	columns := make([]string, n)
+	for i := range columns {
+		if columns[i], err = c.columnName(pstmt, i); err != nil {
 			return nil, err
 		}
 	}
 
+	r = &rows{c: c, pstmt: pstmt, columns: columns, empty: empty}
+	if allocs != nil {
+		r.allocs = *allocs
+		*allocs = nil
+	}
 	return r, nil
 }
 
-// Close closes the rows iterator.
+// Close closes the rows iterator. A reused (cached or prepared) statement is
+// reset with its pointer-holding parameters unbound and their buffers freed,
+// leaving the other bindings in place (see clearBindings); any other
+// statement is finalized, which releases its bindings.
 func (r *rows) Close() (err error) {
-	r.c.freeAllocs(r.allocs)
+	allocs := r.allocs
 	r.allocs = nil
 
 	if r.reuseStmt {
-		// Reset the statement for reuse instead of finalizing it.
-		// Always clear bindings even if reset errors, matching the
-		// cached-stmt path in stmt.exec — leaving bindings on the
-		// stmt leaks captured argument state into the next call.
-		resetErr := r.c.reset(r.pstmt)
-		clearErr := r.c.clearBindings(r.pstmt)
-		if resetErr != nil {
-			return resetErr
-		}
-		return clearErr
+		return r.c.releaseBindings(r.pstmt, allocs)
 	}
 
-	return r.c.finalize(r.pstmt)
+	err = r.c.finalize(r.pstmt)
+	r.c.freeAllocs(allocs)
+	return err
 }
 
 // Columns returns the names of the columns. The number of columns of the

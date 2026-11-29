@@ -68,14 +68,19 @@ type VFS struct {
 // Name is the registered VFS name, for use as sqlite.Config.VFS.
 func (v *VFS) Name() string { return v.name }
 
-// Close unregisters the VFS. It is idempotent: a second call is a no-op.
+// Close unregisters the VFS. It refuses, with an error wrapping
+// [vfs.ErrInUse], while a database opened through the VFS still has files
+// open; the VFS stays registered, so close those databases and call Close
+// again. Once it has succeeded, further calls are no-ops.
 func (v *VFS) Close() error {
 	if v.name == "" {
 		return nil
 	}
-	name := v.name
+	if err := vfs.Unregister(v.name); err != nil {
+		return err
+	}
 	v.name = ""
-	return vfs.Unregister(name)
+	return nil
 }
 
 // Open routes the main database to a compressing File and everything else

@@ -181,4 +181,6 @@ const (
 	SQLITE_LIMIT_VARIABLE_NUMBER     = sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER
 	SQLITE_LIMIT_TRIGGER_DEPTH       = sqlite3.SQLITE_LIMIT_TRIGGER_DEPTH
 	SQLITE_LIMIT_WORKER_THREADS      = sqlite3.SQLITE_LIMIT_WORKER_THREADS
+	SQLITE_LIMIT_SCHEMA              = sqlite3.SQLITE_LIMIT_SCHEMA        // max schema size, bytes (guards against hostile databases)
+	SQLITE_LIMIT_TRIGGER_STEPS       = sqlite3.SQLITE_LIMIT_TRIGGER_STEPS // max trigger steps in one statement
 )

@@ -44,6 +44,19 @@ func (p *PtrMap[T]) Get(tok uintptr) *T {
 	return v
 }
 
+// Any reports whether some stored value satisfies pred. A VFS uses it on
+// its pFile map to refuse Close while a file of its is still open.
+func (p *PtrMap[T]) Any(pred func(*T) bool) bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	for _, v := range p.m {
+		if pred(v) {
+			return true
+		}
+	}
+	return false
+}
+
 // Delete drops tok from the map. Calling on a missing tok is a no-op.
 func (p *PtrMap[T]) Delete(tok uintptr) {
 	p.mu.Lock()

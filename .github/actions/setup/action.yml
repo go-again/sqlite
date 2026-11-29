@@ -8,9 +8,9 @@ description: |
 
 inputs:
   go-version:
-    description: Go toolchain version (e.g. "1.25.x"). Defaults to the primary line.
+    description: Go toolchain version (e.g. "1.26.x"). Defaults to the primary line.
     required: false
-    default: '1.25.x'
+    default: '1.26.x'
   cache-dependency-path:
     description: |
       Override for actions/setup-go's cache key lookup. Empty (the

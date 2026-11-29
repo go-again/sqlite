@@ -171,10 +171,10 @@ func TestMemdb_QueryAfterFSCloseFailsCleanly(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `CREATE TABLE t(v INT)`); err != nil {
 		t.Fatal(err)
 	}
-	// Close the pooled conn so it is no longer holding a file handle.
-	// (mvcc/memdb in-memory store is destroyed when refs drop to 0.)
-	sqlDB, _ := db.Conn(ctx)
-	sqlDB.Close()
+	// Drop the idle pooled conn so its file is really closed: Close refuses
+	// while the VFS still has open files (vfs.ErrInUse). (*sql.Conn).Close
+	// would only return the conn to the pool, leaving the file open.
+	db.SetMaxIdleConns(0)
 
 	if err := fs.Close(); err != nil {
 		t.Fatalf("FS.Close: %v", err)

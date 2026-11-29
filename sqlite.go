@@ -155,7 +155,101 @@ func applyQueryParams(c *conn, query string) error {
 		return err
 	}
 
+	// Validate every parameter before applying any of them. A PRAGMA such as
+	// journal_mode=WAL persists in the database file the moment it runs, so
+	// applying as we go would let a DSN rejected for a later parameter still
+	// change the file. Phase one parses and checks everything, collecting the
+	// connection-field updates as setters; phase two runs the PRAGMAs and then
+	// the setters. Only a PRAGMA SQLite itself rejects while running can
+	// still fail midway.
 	a := append([]string(nil), q["_pragma"]...)
+	for _, v := range a {
+		if err := validatePragma(v); err != nil {
+			return err
+		}
+	}
+
+	var setters []func()
+
+	if v := q.Get("_time_format"); v != "" {
+		f, ok := writeTimeFormats[v]
+		if !ok {
+			return fmt.Errorf("unknown _time_format %q", v)
+		}
+		setters = append(setters, func() { c.writeTimeFormat = f })
+	}
+	if v := q.Get("_time_integer_format"); v != "" {
+		switch v {
+		case "unix":
+		case "unix_milli":
+		case "unix_micro":
+		case "unix_nano":
+		default:
+			return fmt.Errorf("unknown _time_integer_format %q", v)
+		}
+		setters = append(setters, func() { c.integerTimeFormat = v })
+	}
+
+	if v := q.Get("_timezone"); v != "" {
+		loc, err := time.LoadLocation(v)
+		if err != nil {
+			return fmt.Errorf("unknown _timezone %q: %w", v, err)
+		}
+		setters = append(setters, func() { c.loc = loc })
+	}
+
+	if v := q.Get("_txlock"); v != "" {
+		lower := strings.ToLower(v)
+		if lower != "deferred" && lower != "immediate" && lower != "exclusive" {
+			return fmt.Errorf("unknown _txlock %q", v)
+		}
+		setters = append(setters, func() { c.beginMode = v })
+	}
+
+	if v := q.Get("_inttotime"); v != "" {
+		onoff, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("unknown _inttotime %q, must be 1, t, T, TRUE, true, True, 0, f, F, FALSE, false, False",
+				v)
+		}
+		setters = append(setters, func() { c.intToTime = onoff })
+	}
+
+	if v := q.Get("_texttotime"); v != "" {
+		onoff, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("unknown _texttotime %q, must be 1, t, T, TRUE, true, True, 0, f, F, FALSE, false, False",
+				v)
+		}
+		setters = append(setters, func() { c.textToTime = onoff })
+	}
+
+	// _stmt_cache_size overrides the default cache capacity. 0 disables the
+	// cache for this connection; negative values are rejected. The default
+	// was already installed in newConn so we only have to swap if the user
+	// opted in explicitly.
+	if v := q.Get("_stmt_cache_size"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return fmt.Errorf("_stmt_cache_size: %w", err)
+		}
+		if n < 0 {
+			return fmt.Errorf("_stmt_cache_size: must be >= 0, got %d", n)
+		}
+		setters = append(setters, func() {
+			// drainAll before swap so the previously installed default
+			// cache's retained entries (there shouldn't be any yet, but be
+			// safe) are returned to the caller for finalization.
+			if c.stmts != nil {
+				for _, e := range c.stmts.drainAll() {
+					_ = c.finalize(e.pstmt)
+					c.free(e.psql)
+				}
+			}
+			c.stmts = newStmtCache(n)
+		})
+	}
+
 	// Push 'busy_timeout' first, the rest in lexicographic order, case insenstive.
 	// See https://gitlab.com/cznic/sqlite/-/issues/198#note_2233423463 for
 	// discussion.
@@ -171,90 +265,13 @@ func applyQueryParams(c *conn, query string) error {
 		return x < y
 	})
 	for _, v := range a {
-		cmd := "pragma " + v
-		_, err := c.exec(context.Background(), cmd, nil)
-		if err != nil {
+		if _, err := c.exec(context.Background(), "pragma "+v, nil); err != nil {
 			return err
 		}
 	}
-
-	if v := q.Get("_time_format"); v != "" {
-		f, ok := writeTimeFormats[v]
-		if !ok {
-			return fmt.Errorf("unknown _time_format %q", v)
-		}
-		c.writeTimeFormat = f
+	for _, set := range setters {
+		set()
 	}
-	if v := q.Get("_time_integer_format"); v != "" {
-		switch v {
-		case "unix":
-		case "unix_milli":
-		case "unix_micro":
-		case "unix_nano":
-		default:
-			return fmt.Errorf("unknown _time_integer_format %q", v)
-		}
-		c.integerTimeFormat = v
-	}
-
-	if v := q.Get("_timezone"); v != "" {
-		loc, err := time.LoadLocation(v)
-		if err != nil {
-			return fmt.Errorf("unknown _timezone %q: %w", v, err)
-		}
-		c.loc = loc
-	}
-
-	if v := q.Get("_txlock"); v != "" {
-		lower := strings.ToLower(v)
-		if lower != "deferred" && lower != "immediate" && lower != "exclusive" {
-			return fmt.Errorf("unknown _txlock %q", v)
-		}
-		c.beginMode = v
-	}
-
-	if v := q.Get("_inttotime"); v != "" {
-		onoff, err := strconv.ParseBool(v)
-		if err != nil {
-			return fmt.Errorf("unknown _inttotime %q, must be 1, t, T, TRUE, true, True, 0, f, F, FALSE, false, False",
-				v)
-		}
-		c.intToTime = onoff
-	}
-
-	if v := q.Get("_texttotime"); v != "" {
-		onoff, err := strconv.ParseBool(v)
-		if err != nil {
-			return fmt.Errorf("unknown _texttotime %q, must be 1, t, T, TRUE, true, True, 0, f, F, FALSE, false, False",
-				v)
-		}
-		c.textToTime = onoff
-	}
-
-	// _stmt_cache_size overrides the default cache capacity. 0 disables the
-	// cache for this connection; negative values are rejected at the DSN
-	// translation step. The default was already installed in newConn so we
-	// only have to swap if the user opted in explicitly.
-	if v := q.Get("_stmt_cache_size"); v != "" {
-		n, err := strconv.Atoi(v)
-		if err != nil {
-			return fmt.Errorf("_stmt_cache_size: %w", err)
-		}
-		if n < 0 {
-			return fmt.Errorf("_stmt_cache_size: must be >= 0, got %d", n)
-		}
-		// drainAll before swap so the previously installed default cache's
-		// retained entries (there shouldn't be any yet, but be safe) are
-		// returned to the caller for finalization.
-		if c.stmts != nil {
-			for _, e := range c.stmts.drainAll() {
-				_ = c.finalize(e.pstmt)
-				c.free(e.psql)
-			}
-		}
-		c.stmts = newStmtCache(n)
-	}
-
 	return nil
 }
 

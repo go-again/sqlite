@@ -192,7 +192,8 @@ If you find yourself "fixing" any of these, stop and re-read — each is a delib
 
 - **`mutex.Lock(); mutex.Unlock()` with no body** (conn.go) — the documented `sqlite3_unlock_notify` handshake.
 - **`driver.Execer` / `driver.Queryer`** marked deprecated — we implement both deprecated and Context variants so `database/sql` finds them on any Go version. Keep both.
-- **nil collapse on empty BLOB reads** — modernc returns `nil` for `bytes==0`; we surface a `len==0` `[]byte` (`blob_test.go::TestBLOB_EmptyBLOB`).
+- **Empty BLOB reads as an empty non-nil `[]byte`, never `nil`** — SQLite reports a zero-length BLOB with a NULL data pointer, but `nil` would scan like SQL NULL and fail `BLOB NOT NULL` on write-back. Rows and the pre-update hook both return `[]byte{}`; a NULL pointer with a non-zero length is out-of-memory and errors (`blob_test.go::TestBLOB_EmptyBLOB`, `values_test.go::TestEmptyBlob*`).
+- **Reused statements keep their non-pointer bindings** — `clearBindings` unbinds only text/blob/`Pointer` parameters, never `sqlite3_clear_bindings`: since SQLite 3.54 clearing makes a `col = ?` join/ORDER BY statement re-plan on every execution, silently defeating the statement cache (`bindings_test.go::TestBindingsDoNotForceReprepare`).
 - **No `INSERT OR REPLACE` in `vec.Insert`** — vec0 rejects it; use `Update`. **`vec.KNN` inlines LIMIT as a literal** — the planner needs it.
 - **`TestLoadExtension_*` skipped under `-race` / darwin / windows** — modernc's `_sqlite3LoadExtension` pointer arithmetic trips checkptr; libc's dlopen/LoadLibraryW shims abort with "TODOTODO" before our error path. Opt-outs via `internal/raceskip` + `platform_test.go`. linux is fine.
 - **CI `build_all_targets` swallows a `vec/` build failure** — `modernc.org/sqlite/vec` isn't transpiled for every arch; the fallback lets us catch real regressions in the rest of the module.

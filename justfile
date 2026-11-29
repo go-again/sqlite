@@ -179,9 +179,12 @@ cross-build:
     @set -e; \
     for triple in \
         darwin/amd64 darwin/arm64 \
-        freebsd/amd64 freebsd/arm64 \
+        freebsd/386 freebsd/amd64 freebsd/arm freebsd/arm64 \
+        illumos/amd64 \
         linux/386 linux/amd64 linux/arm linux/arm64 \
         linux/loong64 linux/ppc64le linux/riscv64 linux/s390x \
+        netbsd/amd64 \
+        openbsd/amd64 openbsd/arm64 \
         windows/386 windows/amd64 windows/arm64; \
     do \
         export GOOS=$(echo "$triple" | cut -d/ -f1); \

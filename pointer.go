@@ -27,14 +27,12 @@ import (
 // registered with [Conn.RegisterFunc] (or a [VTab] Filter callback),
 // the args slice receives v unchanged — the Go value, not a primitive.
 //
-// Lifetime: the binding lives until the parameter is rebound or the
-// statement is finalized. SQLite drives the cleanup deterministically
-// via a destructor trampoline — no caller-side Release is needed.
-//
-// Note: sqlite3_reset does NOT clear bindings (that's
-// sqlite3_clear_bindings). A prepared statement reused via Reset keeps
-// its Pointer binding alive until either the parameter is rebound or
-// the statement is finalized.
+// Lifetime: the binding lives for one execution. When the execution ends —
+// the Exec returns, or the Rows are closed — the driver unbinds the parameter,
+// and SQLite releases v through a destructor trampoline, deterministically and
+// without relying on the GC; no caller-side Release is needed. This holds for
+// prepared and cached statements too: a reused statement keeps its other
+// bindings in place between executions, but never a Pointer.
 func Pointer(v any) any {
 	return &pointerArg{v: v}
 }

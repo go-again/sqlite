@@ -89,14 +89,13 @@ func TestTranslateMattnDSN_UserauthRejected(t *testing.T) {
 	}
 }
 
-// TestTranslateMattnDSN_MutexHonest asserts _mutex behavior:
-//   - "full" / boolean-true values are a no-op (we already open FULLMUTEX).
-//   - "no" / boolean-false values return a clear error rather than silently
-//     producing FULLMUTEX (the opposite of what the user asked for).
-//   - Garbage values surface a "must be one of …" message.
+// TestTranslateMattnDSN_MutexHonest asserts _mutex behavior: every mattn
+// spelling, "full" or "no" alike, is accepted and dropped — the driver always
+// opens with SQLITE_OPEN_NOMUTEX, and neither mode makes one connection safe
+// for concurrent use here — while a garbage value surfaces a "must be one of
+// …" error.
 func TestTranslateMattnDSN_MutexHonest(t *testing.T) {
-	// "full" and boolean-true forms accepted and stripped.
-	for _, v := range []string{"full", "true", "1", "on", "yes"} {
+	for _, v := range []string{"full", "true", "1", "on", "yes", "no", "false", "0", "off"} {
 		out, err := translateMattnDSN("_mutex=" + v)
 		if err != nil {
 			t.Errorf("_mutex=%s should succeed, got %v", v, err)
@@ -105,18 +104,7 @@ func TestTranslateMattnDSN_MutexHonest(t *testing.T) {
 			t.Errorf("_mutex=%s should be stripped from output, got %q", v, out)
 		}
 	}
-	// "no" and boolean-false forms return a clear error.
-	for _, v := range []string{"no", "false", "0", "off"} {
-		_, err := translateMattnDSN("_mutex=" + v)
-		if err == nil {
-			t.Errorf("_mutex=%s should error", v)
-			continue
-		}
-		if !strings.Contains(err.Error(), "NOMUTEX") {
-			t.Errorf("_mutex=%s error %q should mention NOMUTEX", v, err)
-		}
-	}
-	// Bogus value also errors.
+	// Bogus value errors.
 	_, err := translateMattnDSN("_mutex=banana")
 	if err == nil {
 		t.Errorf("_mutex=banana should error")

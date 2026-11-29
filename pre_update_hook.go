@@ -182,9 +182,12 @@ func (d *SQLitePreUpdateData) value(ppValue uintptr, i int, new bool) (any, erro
 		blobPtr := sqlite3.Xsqlite3_value_blob(d.tls, ptrValue)
 		size := sqlite3.Xsqlite3_value_bytes(d.tls, ptrValue)
 
-		var v []byte
+		// An empty BLOB is an empty, non-nil slice (nil would read as NULL).
+		v := make([]byte, size)
 		if size != 0 {
-			v = make([]byte, size)
+			if blobPtr == 0 {
+				return nil, fmt.Errorf("sqlite: preupdate value(col=%d): out of memory reading BLOB", i)
+			}
 			copy(v, (*libc.RawMem)(unsafe.Pointer(blobPtr))[:size:size])
 		}
 		src = v

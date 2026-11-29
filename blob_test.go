@@ -117,8 +117,10 @@ func TestBLOB_EmptyBLOB(t *testing.T) {
 	if err := db.QueryRow("SELECT b FROM t WHERE id = 1").Scan(&got); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 0 {
-		t.Errorf("empty-BLOB round-trip got %v (len=%d), want zero-length", got, len(got))
+	// got == nil also has len 0, so check nil explicitly: a nil []byte
+	// scans like SQL NULL, which is the bug this pins.
+	if got == nil || len(got) != 0 {
+		t.Errorf("empty-BLOB round-trip got %#v, want an empty non-nil []byte", got)
 	}
 }
 

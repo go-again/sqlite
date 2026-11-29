@@ -68,7 +68,7 @@ const (
 //   - _case_sensitive_like, _cslike → PRAGMA case_sensitive_like=
 //   - _query_only                   → PRAGMA query_only=
 //   - _writable_schema              → PRAGMA writable_schema=
-//   - _mutex                        → open flag (SQLITE_OPEN_NOMUTEX | FULLMUTEX) — handled at open
+//   - _mutex                        → accepted and dropped (always SQLITE_OPEN_NOMUTEX)
 //   - _loc                          → re-emitted as _timezone (mattn names the same flag _loc)
 //   - cache, mode, immutable        → URI-level, passed through
 //   - _auth*                        → rejected (userauth was removed upstream)
@@ -148,7 +148,14 @@ func translateMattnDSN(query string) (string, error) {
 					v = "0"
 				}
 			}
-			q.Add("_pragma", fmt.Sprintf("%s(%s)", spec.name, v))
+			// Validate here, before the file is opened, so a bad shorthand is
+			// reported under the flag the caller wrote. The value becomes SQL
+			// text, so this is also the injection guard for the shorthands.
+			p := fmt.Sprintf("%s(%s)", spec.name, v)
+			if err := validatePragma(p); err != nil {
+				return "", fmt.Errorf("%s=%q: %w", alias, v, err)
+			}
+			q.Add("_pragma", p)
 		}
 		q.Del(alias)
 	}
@@ -179,20 +186,18 @@ func translateMattnDSN(query string) (string, error) {
 		}
 	}
 
-	// _mutex requires choosing between SQLITE_OPEN_NOMUTEX and SQLITE_OPEN_FULLMUTEX
-	// at sqlite3_open_v2 time. The current fork always opens with FULLMUTEX
-	// (matching modernc's default) and database/sql's connection pool already
-	// pins one *Conn per goroutine, so NOMUTEX would either be unnecessary or
-	// unsafe. We accept _mutex=full / _mutex=true / 1 / on as no-ops and
-	// reject _mutex=no / false / 0 / off so callers don't silently get the
-	// opposite of what they asked for.
+	// _mutex chose between SQLITE_OPEN_NOMUTEX and SQLITE_OPEN_FULLMUTEX in
+	// mattn. This driver always opens with NOMUTEX: SQLite's per-connection
+	// mutex never kept two goroutines on one connection apart here (see
+	// newConn), so FULLMUTEX would only add a lock per column read. Either
+	// way, one connection must not be used by several goroutines at once —
+	// database/sql never does that, and a connection reached through
+	// (*sql.Conn).Raw is not safe for concurrent use. Both spellings are
+	// therefore accepted and dropped; an unrecognized value is an error.
 	if v := q.Get("_mutex"); v != "" {
 		switch strings.ToLower(strings.TrimSpace(v)) {
-		case "full", "1", "t", "true", "yes", "on":
-			// Already what we do; drop the flag without changing behavior.
+		case "full", "1", "t", "true", "yes", "on", "no", "0", "f", "false", "off":
 			q.Del("_mutex")
-		case "no", "0", "f", "false", "off":
-			return "", fmt.Errorf("_mutex=%q (NOMUTEX) is not supported: this driver always opens with SQLITE_OPEN_FULLMUTEX, which is safe for database/sql's connection pool", v)
 		default:
 			return "", fmt.Errorf("_mutex=%q: must be one of full/no (mattn-style) or true/false (boolean)", v)
 		}

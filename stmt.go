@@ -28,17 +28,19 @@ type stmt struct {
 }
 
 func newStmt(c *conn, sql string) (*stmt, error) {
-	// Fast path: cache hit. Take the cached entry, reset its pstmt + clear
-	// any leftover bindings, and hand it back wrapped in a *stmt whose Close
-	// will donate it back to the cache instead of finalizing.
+	// Fast path: cache hit. Take the cached entry, reset its pstmt, and hand
+	// it back wrapped in a *stmt whose Close will donate it back to the cache
+	// instead of finalizing.
 	if c.stmts != nil && c.stmts.enabled() {
 		if entry := c.stmts.take(sql); entry != nil {
 			// Reset to a clean state — required before binding new params.
 			// We deliberately ignore reset's return value: even if the
 			// previous execution finished with SQLITE_ERROR, reset clears
-			// the error state, which is what we want.
+			// the error state, which is what we want. Bindings are left as
+			// they are: every run already unbound its text, blob and
+			// Pointer parameters, and clearing the rest would make SQLite
+			// re-plan the statement (see clearBindings).
 			sqlite3.Xsqlite3_reset(c.tls, entry.pstmt)
-			sqlite3.Xsqlite3_clear_bindings(c.tls, entry.pstmt)
 			return &stmt{
 				c:        c,
 				psql:     entry.psql,
@@ -93,11 +95,12 @@ func newStmt(c *conn, sql string) (*stmt, error) {
 // As of Go 1.1, a Stmt will not be closed if it's in use by any queries.
 func (s *stmt) Close() (err error) {
 	if s.pstmt != 0 && s.cacheKey != "" && s.c.stmts != nil && s.c.stmts.enabled() {
-		// Donate back. Reset clears any execution state; clear_bindings
-		// releases any blob/text bindings the user may have set so the
-		// retained pstmt doesn't hold ref counts on caller memory.
+		// Donate back. Reset clears any execution state. No clear_bindings:
+		// every run already unbound and freed its text, blob and Pointer
+		// parameters, so the retained pstmt holds no caller memory, and
+		// clearing the remaining integer/float/NULL bindings would make
+		// SQLite re-plan the statement on its next use (see clearBindings).
 		sqlite3.Xsqlite3_reset(s.c.tls, s.pstmt)
-		sqlite3.Xsqlite3_clear_bindings(s.c.tls, s.pstmt)
 		if evicted := s.c.stmts.put(s.cacheKey, s.psql, s.pstmt); evicted != nil {
 			// Cache was full or the same key was re-inserted; finalize the
 			// loser. Ignore the finalize error here — the new entry is in
@@ -173,6 +176,7 @@ func (s *stmt) exec(ctx context.Context, args []driver.NamedValue) (r driver.Res
 
 	// OPTIMIZED PATH: Single Cached Statement
 	if s.pstmt != 0 {
+		var allocs []cBinding
 		err = func() error {
 			// Bind
 			n, err := s.c.bindParameterCount(s.pstmt)
@@ -180,13 +184,8 @@ func (s *stmt) exec(ctx context.Context, args []driver.NamedValue) (r driver.Res
 				return err
 			}
 			if n != 0 {
-				allocs, err := s.c.bind(s.pstmt, n, args)
-				if err != nil {
+				if allocs, err = s.c.bind(s.pstmt, n, args); err != nil {
 					return err
-				}
-				// Free allocations after step
-				if len(allocs) != 0 {
-					defer func() { s.c.freeAllocs(allocs) }()
 				}
 			}
 
@@ -223,14 +222,11 @@ func (s *stmt) exec(ctx context.Context, args []driver.NamedValue) (r driver.Res
 			return err
 		}()
 
-		// RESET (Crucial: Do not finalize)
-		// We must reset the VM to allow reuse.
-		// We also clear bindings to prevent leaking memory or state to next call.
-		if resetErr := s.c.reset(s.pstmt); resetErr != nil && err == nil {
-			err = resetErr
-		}
-		if clearErr := s.c.clearBindings(s.pstmt); clearErr != nil && err == nil {
-			err = clearErr
+		// RESET (Crucial: Do not finalize) so the statement can be reused;
+		// unbind and free only the pointer-holding parameters — see
+		// clearBindings for why the rest must stay bound.
+		if relErr := s.c.releaseBindings(s.pstmt, allocs); relErr != nil && err == nil {
+			err = relErr
 		}
 		return r, err
 	}
@@ -378,7 +374,7 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 
 	// OPTIMIZED PATH: Single Cached Statement
 	if s.pstmt != 0 {
-		var allocs []uintptr
+		var allocs []cBinding
 		// Bind
 		n, err := s.c.bindParameterCount(s.pstmt)
 		if err != nil {
@@ -393,10 +389,8 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 		// Step
 		rc, err := s.c.step(s.pstmt)
 		if err != nil {
-			// On error, we must free allocs manually because 'newRows' won't take ownership
-			s.c.freeAllocs(allocs)
-			s.c.reset(s.pstmt)
-			s.c.clearBindings(s.pstmt)
+			// On error, release allocs here because newRows won't take ownership.
+			_ = s.c.releaseBindings(s.pstmt, allocs)
 			return nil, err
 		}
 
@@ -405,8 +399,8 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 		case sqlite3.SQLITE_ROW:
 			// Pass reuseStmt=true
 			if r, err = newRows(s.c, s.pstmt, &allocs, false); err != nil {
-				s.c.reset(s.pstmt)
-				s.c.clearBindings(s.pstmt)
+				// newRows left pstmt and allocs to us on failure.
+				_ = s.c.releaseBindings(s.pstmt, allocs)
 				return nil, err
 			}
 			r.(*rows).reuseStmt = true
@@ -422,8 +416,8 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 			// Actually, if we pass reuseStmt=true to an empty set,
 			// rows.Close() will eventually reset it.
 			if r, err = newRows(s.c, s.pstmt, &allocs, true); err != nil {
-				s.c.reset(s.pstmt)
-				s.c.clearBindings(s.pstmt)
+				// newRows left pstmt and allocs to us on failure.
+				_ = s.c.releaseBindings(s.pstmt, allocs)
 				return nil, err
 			}
 			r.(*rows).reuseStmt = true
@@ -431,9 +425,7 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 
 		default:
 			// Error case
-			s.c.freeAllocs(allocs)
-			s.c.reset(s.pstmt)
-			s.c.clearBindings(s.pstmt)
+			_ = s.c.releaseBindings(s.pstmt, allocs)
 			return nil, s.c.errstr(int32(rc))
 		}
 	}
@@ -452,7 +444,7 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 		}
 
 		err = func() (err error) {
-			var allocs []uintptr
+			var allocs []cBinding
 			defer func() { s.c.freeAllocs(allocs) }()
 
 			n, err := s.c.bindParameterCount(pstmt)
@@ -546,14 +538,46 @@ func (s *stmt) QueryContext(ctx context.Context, args []driver.NamedValue) (dr d
 	return s.query(ctx, args)
 }
 
-// C documentation
+// clearBindings unbinds the parameters of pstmt recorded in allocs — the
+// text and blob arguments bound to buffers the caller frees next, and Pointer
+// arguments, whose destructor this runs — leaving the rest bound. pstmt must
+// be reset, as sqlite3_bind_null requires. An integer, float or NULL holds no
+// memory the driver owns, and the next execution rebinds every parameter
+// anyway, since bind refuses to run with an argument missing.
 //
-//	int sqlite3_clear_bindings(sqlite3_stmt*);
-func (c *conn) clearBindings(pstmt uintptr) error {
-	if rc := sqlite3.Xsqlite3_clear_bindings(c.tls, pstmt); rc != sqlite3.SQLITE_OK {
-		return c.errstr(rc)
+// Deliberately not sqlite3_clear_bindings, nor sqlite3_bind_null on every
+// parameter: since SQLite 3.54 a "col = ?" term of a join or of an ORDER BY
+// query makes the plan depend on whether the value is 0 or 1, so
+// sqlite3_clear_bindings expires such a statement outright, and unbinding the
+// parameter to NULL makes the next binding of 0 or 1 expire it — either way
+// the next step parses and plans the statement again, defeating both
+// db.Prepare reuse and the statement cache. Left in place, the value expires
+// the statement only when it changes to or from 0 or 1, as SQLite intends.
+// Unbinding every parameter would also cost a call per parameter per
+// execution, which a multi-row INSERT with thousands of parameters pays in
+// full. (Same fix as modernc.org/sqlite; see
+// https://gitlab.com/cznic/sqlite/-/issues/264.)
+func (c *conn) clearBindings(pstmt uintptr, allocs []cBinding) error {
+	for _, a := range allocs {
+		if rc := sqlite3.Xsqlite3_bind_null(c.tls, pstmt, a.idx); rc != sqlite3.SQLITE_OK {
+			return c.errstr(rc)
+		}
 	}
 	return nil
+}
+
+// releaseBindings ends an execution of a statement that will be reused: it
+// resets pstmt, unbinds the parameters recorded in allocs and frees their
+// buffers, in that order (bind_null needs a reset statement; the buffers must
+// outlive their binding). It returns the first error, but always frees.
+func (c *conn) releaseBindings(pstmt uintptr, allocs []cBinding) error {
+	resetErr := c.reset(pstmt)
+	clearErr := c.clearBindings(pstmt, allocs)
+	c.freeAllocs(allocs)
+	if resetErr != nil {
+		return resetErr
+	}
+	return clearErr
 }
 
 // ColumnCount returns the number of result columns the statement

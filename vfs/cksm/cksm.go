@@ -11,6 +11,7 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 
 	"gosqlite.org/internal/cabi"
+	"gosqlite.org/vfs"
 )
 
 // Options configures a [New] registration. All fields are optional.
@@ -189,13 +190,22 @@ func New(opts Options) (name string, fs *FS, err error) {
 // Name returns the registered VFS name.
 func (fs *FS) Name() string { return fs.name }
 
-// Close unregisters the VFS and frees its libc allocations. Idempotent.
+// Close unregisters the VFS and frees its libc allocations. It refuses, with
+// an error wrapping [vfs.ErrInUse], while a database opened through this VFS
+// still has files open — close those databases first; the VFS stays usable.
+// Idempotent once it has succeeded.
 func (fs *FS) Close() error {
-	if fs.closed.Swap(true) {
-		return nil
-	}
 	stateMu.Lock()
 	defer stateMu.Unlock()
+	if fs.closed.Load() {
+		return nil
+	}
+	// Open files call through ourIoMethods and the C VFS struct, both freed
+	// below.
+	if fileMap.Any(func(o *FS) bool { return o == fs }) {
+		return fmt.Errorf("cksm: Close %q: %w", fs.name, vfs.ErrInUse)
+	}
+	fs.closed.Store(true)
 
 	rc := sqlite3.Xsqlite3_vfs_unregister(fs.tls, fs.cvfs)
 	unregisterFS(fs.token)

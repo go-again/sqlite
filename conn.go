@@ -150,11 +150,19 @@ func newConn(dsn string) (*conn, error) {
 		tls:   libc.NewTLS(),
 		stmts: newStmtCache(defaultStmtCacheSize),
 	}
+	// NOMUTEX: SQLite's per-connection mutex never kept two goroutines on
+	// one connection apart here — libc's recursive mutex identifies its owner
+	// by TLS, and every call on a connection runs on that connection's c.tls,
+	// so all goroutines count as the same owner — while it cost a lock and
+	// unlock on every column read. database/sql already hands a connection to
+	// one goroutine at a time; the one cross-goroutine call, the context
+	// interrupt, uses sqlite3_interrupt, which is safe without it (see
+	// interrupt).
 	db, err := c.openV2(
 		dsn,
 		vfsName,
 		sqlite3.SQLITE_OPEN_READWRITE|sqlite3.SQLITE_OPEN_CREATE|
-			sqlite3.SQLITE_OPEN_FULLMUTEX|
+			sqlite3.SQLITE_OPEN_NOMUTEX|
 			sqlite3.SQLITE_OPEN_URI,
 	)
 	if err != nil {
@@ -247,11 +255,13 @@ var writeTimeFormats = map[string]string{
 
 func (c *conn) formatTime(t time.Time) string {
 	t = c.applyTimezone(t)
-	// Before configurable write time formats were supported,
-	// time.Time.String was used. Maintain that default to
-	// keep existing driver users formatting times the same.
+	// The default layout is time.Time.String's, minus Go's monotonic clock
+	// reading: t.String() of a time.Now() value ends in " m=+0.0074…", which
+	// is process-local, so the stored text would never equal the same
+	// instant bound again (a scanned time would match no row in
+	// `WHERE col = ?`). Round(0) strips it and nothing else.
 	if c.writeTimeFormat == "" {
-		return t.String()
+		return t.Round(0).String()
 	}
 	return t.Format(c.writeTimeFormat)
 }
@@ -266,8 +276,14 @@ func (c *conn) columnBlob(pstmt uintptr, iCol int) (v []byte, err error) {
 		return nil, err
 	}
 
-	if p == 0 || len == 0 {
-		return nil, nil
+	if len == 0 {
+		// An empty BLOB, which SQLite reports with a NULL pointer. Return an
+		// empty, non-nil slice: nil would scan like SQL NULL, and written
+		// back it would fail a BLOB NOT NULL constraint or become NULL.
+		return []byte{}, nil
+	}
+	if p == 0 {
+		return nil, c.errstr(sqlite3.SQLITE_NOMEM) // a length but no data: out of memory
 	}
 
 	v = make([]byte, len)
@@ -482,53 +498,38 @@ func (c *conn) retry(pstmt uintptr) error {
 	return nil
 }
 
-func (c *conn) bind(pstmt uintptr, n int, args []driver.NamedValue) (allocs []uintptr, err error) {
+// cBinding records one parameter bind left holding state the driver must
+// release after the run: p is the C buffer bind allocated for a text or blob
+// argument (SQLite binds it without copying, so it must outlive the step and
+// be freed after), or 0 for a Pointer argument, whose Go value SQLite releases
+// through its destructor when the parameter is unbound. idx is the parameter
+// index, so clearBindings can unbind exactly these parameters — see there for
+// why the others must stay bound.
+type cBinding struct {
+	p   uintptr
+	idx int32
+}
+
+func (c *conn) bind(pstmt uintptr, n int, args []driver.NamedValue) (allocs []cBinding, err error) {
 	defer func() {
 		if err == nil {
 			return
 		}
 
+		// Leave no parameter pointing into the buffers freed next.
+		_ = c.clearBindings(pstmt, allocs)
 		c.freeAllocs(allocs)
 		allocs = nil
 	}()
 
+	f := newArgFinder(args)
 	for i := 1; i <= n; i++ {
 		name, err := c.bindParameterName(pstmt, i)
 		if err != nil {
 			return allocs, err
 		}
 
-		var found bool
-		var v driver.NamedValue
-		for _, v = range args {
-			if name != "" {
-				// For ?NNN and $NNN params, match if NNN == v.Ordinal.
-				//
-				// Supporting this for $NNN is a special case that makes eg
-				// `select $1, $2, $3 ...` work without needing to use
-				// sql.Named.
-				if (name[0] == '?' || name[0] == '$') && name[1:] == strconv.Itoa(v.Ordinal) {
-					found = true
-					break
-				}
-
-				// sqlite supports '$', '@' and ':' prefixes for string
-				// identifiers and '?' for numeric, so we cannot
-				// combine different prefixes with the same name
-				// because `database/sql` requires variable names
-				// to start with a letter
-				if name[1:] == v.Name[:] {
-					found = true
-					break
-				}
-			} else {
-				if v.Ordinal == i {
-					found = true
-					break
-				}
-			}
-		}
-
+		v, found := f.find(name, i)
 		if !found {
 			if name != "" {
 				return allocs, fmt.Errorf("missing named argument %q", name[1:])
@@ -595,14 +596,126 @@ func (c *conn) bind(pstmt uintptr, n int, args []driver.NamedValue) (allocs []ui
 			if err := c.bindPointerValue(pstmt, i, x); err != nil {
 				return allocs, err
 			}
+			// No buffer to free, but unbind it after the run so SQLite's
+			// destructor releases the Go value promptly rather than when a
+			// cached statement is next reused or finalized.
+			allocs = append(allocs, cBinding{idx: int32(i)})
 		default:
 			return allocs, fmt.Errorf("sqlite: invalid driver.Value type %T", x)
 		}
 		if p != 0 {
-			allocs = append(allocs, p)
+			allocs = append(allocs, cBinding{p: p, idx: int32(i)})
 		}
 	}
 	return allocs, nil
+}
+
+// argFinder finds the argument bound to a statement parameter in O(1) per
+// parameter instead of scanning every argument for every parameter, which made
+// binding quadratic in the number of parameters (a multi-row INSERT with tens
+// of thousands of ? paid hundreds of milliseconds per execution). Its result
+// is always the argument scanArgs would return. Ported from modernc.org/sqlite.
+type argFinder struct {
+	args    []driver.NamedValue
+	byName  map[string]int // index of the first argument with a name, built on first use
+	ordered bool           // args[j].Ordinal == j+1 for every j
+	named   bool           // some argument has a name
+}
+
+func newArgFinder(args []driver.NamedValue) argFinder {
+	f := argFinder{args: args, ordered: true}
+	for j := range args {
+		f.ordered = f.ordered && args[j].Ordinal == j+1
+		f.named = f.named || args[j].Name != ""
+	}
+	return f
+}
+
+// find returns the argument scanArgs(f.args, name, i) returns. database/sql
+// passes args ordered by Ordinal from 1, so the argument with ordinal k is
+// args[k-1]; out-of-order args fall back to the linear scan.
+func (f *argFinder) find(name string, i int) (driver.NamedValue, bool) {
+	if !f.ordered {
+		return scanArgs(f.args, name, i)
+	}
+
+	ord := i
+	if name != "" {
+		// scanArgs matches ?NNN and $NNN if NNN == strconv.Itoa(v.Ordinal),
+		// which for an ordinal >= 1 has no sign and no leading zero.
+		ord = 0
+		if (name[0] == '?' || name[0] == '$') && len(name) > 1 && name[1] >= '1' && name[1] <= '9' {
+			if k, err := strconv.Atoi(name[1:]); err == nil {
+				ord = k
+			}
+		}
+	}
+	j := -1 // index of the first matching argument
+	if ord >= 1 && ord <= len(f.args) {
+		j = ord - 1
+	}
+	if name != "" && f.named {
+		if k, ok := f.nameIndex(name[1:]); ok && (j < 0 || k < j) {
+			j = k
+		}
+	}
+	if j < 0 {
+		return driver.NamedValue{}, false
+	}
+	return f.args[j], true
+}
+
+// nameIndex returns the index of the first argument with the given name.
+func (f *argFinder) nameIndex(name string) (int, bool) {
+	// Up to a few dozen arguments, scanning beats building the map.
+	if len(f.args) <= 32 {
+		for j := range f.args {
+			if f.args[j].Name == name {
+				return j, true
+			}
+		}
+		return 0, false
+	}
+	if f.byName == nil {
+		f.byName = make(map[string]int, len(f.args))
+		for j := len(f.args) - 1; j >= 0; j-- {
+			if f.args[j].Name != "" {
+				f.byName[f.args[j].Name] = j
+			}
+		}
+	}
+	j, ok := f.byName[name]
+	return j, ok
+}
+
+// scanArgs returns the first argument in args matching the parameter at index
+// i named name ("" for an anonymous parameter). It is linear in len(args) and
+// defines the matching rules argFinder must reproduce.
+func scanArgs(args []driver.NamedValue, name string, i int) (driver.NamedValue, bool) {
+	for _, v := range args {
+		if name != "" {
+			// For ?NNN and $NNN params, match if NNN == v.Ordinal.
+			//
+			// Supporting this for $NNN is a special case that makes eg
+			// `select $1, $2, $3 ...` work without needing to use
+			// sql.Named.
+			if (name[0] == '?' || name[0] == '$') && name[1:] == strconv.Itoa(v.Ordinal) {
+				return v, true
+			}
+
+			// sqlite supports '$', '@' and ':' prefixes for string
+			// identifiers and '?' for numeric, so we cannot
+			// combine different prefixes with the same name
+			// because `database/sql` requires variable names
+			// to start with a letter
+			if name[1:] == v.Name {
+				return v, true
+			}
+		} else if v.Ordinal == i {
+			return v, true
+		}
+	}
+	return driver.NamedValue{}, false
 }
 
 // C documentation
@@ -747,7 +860,14 @@ func (c *conn) interrupt(pdb uintptr) (err error) {
 	defer c.Unlock()
 
 	if c.tls != nil {
-		sqlite3.Xsqlite3_interrupt(c.tls, pdb)
+		// Runs on the context watcher's goroutine while the connection's
+		// own goroutine may be inside SQLite on c.tls, so use a TLS of its
+		// own rather than share one that isn't safe for concurrent use.
+		// sqlite3_interrupt itself is a single atomic store, safe to call
+		// from another thread on a NOMUTEX connection.
+		tls := libc.NewTLS()
+		sqlite3.Xsqlite3_interrupt(tls, pdb)
+		tls.Close()
 	}
 	return nil
 }
@@ -850,9 +970,11 @@ func (c *conn) free(p uintptr) {
 	}
 }
 
-func (c *conn) freeAllocs(allocs []uintptr) {
+// freeAllocs frees the text and blob buffers bind allocated. Unbind them
+// first (clearBindings) unless the statement is being finalized.
+func (c *conn) freeAllocs(allocs []cBinding) {
 	for _, v := range allocs {
-		c.free(v)
+		c.free(v.p) // free ignores 0 (Pointer arguments own no buffer)
 	}
 }
 

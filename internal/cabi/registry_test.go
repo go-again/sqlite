@@ -90,33 +90,6 @@ func TestRegistry_RangeEarlyStop(t *testing.T) {
 	}
 }
 
-func TestRegistry_DeleteWhere(t *testing.T) {
-	r := cabi.NewRegistry[entry]()
-	var evenToks, oddToks []uintptr
-	for i := range 10 {
-		tok := r.Register(&entry{id: i})
-		if i%2 == 0 {
-			evenToks = append(evenToks, tok)
-		} else {
-			oddToks = append(oddToks, tok)
-		}
-	}
-	// Drop the odd-id entries.
-	r.DeleteWhere(func(_ uintptr, v *entry) bool {
-		return v.id%2 != 0
-	})
-	for _, tok := range oddToks {
-		if r.Lookup(tok) != nil {
-			t.Errorf("odd tok %d survived DeleteWhere", tok)
-		}
-	}
-	for _, tok := range evenToks {
-		if r.Lookup(tok) == nil {
-			t.Errorf("even tok %d wrongly deleted", tok)
-		}
-	}
-}
-
 func TestRegistry_ConcurrentRegister(t *testing.T) {
 	r := cabi.NewRegistry[entry]()
 	const goroutines = 32

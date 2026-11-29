@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -11,6 +12,15 @@ import (
 
 	"gosqlite.org/internal/cabi"
 )
+
+// ErrInUse is returned, wrapped, when a VFS is asked to close or unregister
+// while a database opened through it still has files open. The VFS stays
+// registered and usable; close the databases first, then the VFS. Closing it
+// anyway would free memory the open files still call through, so this is
+// refused rather than deferred. Every VFS in this module tree reports it:
+// [Unregister] here, and the Close methods of vfs/crypto, vfs/cksm, vfs/memdb
+// and vfs/mvcc.
+var ErrInUse = errors.New("vfs: VFS still has open files")
 
 // registeredVFS is the Go-side state behind one [Register]ed name. The
 // token in its FpAppData slot recovers it inside every VFS-method
@@ -189,7 +199,7 @@ func Unregister(name string) error {
 		return true
 	})
 	if open {
-		return fmt.Errorf("vfs: Unregister: %q has open files", name)
+		return fmt.Errorf("vfs: Unregister %q: %w", name, ErrInUse)
 	}
 
 	rc := sqlite3.Xsqlite3_vfs_unregister(rv.tls, rv.cvfs)

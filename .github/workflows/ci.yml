@@ -18,7 +18,7 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
         # AGENTS.md / docs promise the two most recent Go releases;
         # keep both here so a regression on the older line surfaces.
-        go: ['1.25.x', '1.26.x']
+        go: ['1.26.x', '1.27.x']
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -71,13 +71,13 @@ jobs:
         # major version `.golangci.yml` is written against (`version: "2"`).
         # We also pin the binary to a v2 release explicitly so a future
         # action revision that flips the default cannot silently downgrade
-        # us back into the v1 series. v2.x is built with Go 1.25, which
-        # matches go.mod and avoids the "Go language version used to build
-        # golangci-lint is lower than the targeted Go version" error that
-        # v1.x throws on Go 1.25 modules.
+        # us back into the v1 series. The pinned release must be built with a
+        # Go at least as new as go.mod's `go` directive, or it stops with
+        # "Go language version used to build golangci-lint is lower than the
+        # targeted Go version" — bump this pin whenever the directive moves.
         uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.4.0
+          version: v2.15.0
           args: --timeout 5m
       - name: gopls modernize
         # Surfaces Go-version-bump idioms (range-over-int, reflect.TypeFor,
@@ -111,8 +111,11 @@ jobs:
         include:
           - { goos: darwin,  goarch: amd64 }
           - { goos: darwin,  goarch: arm64 }
+          - { goos: freebsd, goarch: 386 }
           - { goos: freebsd, goarch: amd64 }
+          - { goos: freebsd, goarch: arm }
           - { goos: freebsd, goarch: arm64 }
+          - { goos: illumos, goarch: amd64 }
           - { goos: linux,   goarch: 386 }
           - { goos: linux,   goarch: amd64 }
           - { goos: linux,   goarch: arm }
@@ -121,6 +124,9 @@ jobs:
           - { goos: linux,   goarch: ppc64le }
           - { goos: linux,   goarch: riscv64 }
           - { goos: linux,   goarch: s390x }
+          - { goos: netbsd,  goarch: amd64 }
+          - { goos: openbsd, goarch: amd64 }
+          - { goos: openbsd, goarch: arm64 }
           - { goos: windows, goarch: 386 }
           - { goos: windows, goarch: amd64 }
           - { goos: windows, goarch: arm64 }
@@ -251,7 +257,7 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
-          version: v2.4.0
+          version: v2.15.0
           # Runs in the sub-module dir; pin the repo-root config explicitly so
           # resolution can't drift (rather than relying on the walk-up), and so
           # its exclusions apply uniformly across modules.
@@ -344,7 +350,7 @@ jobs:
           cat > "$WORK_DIR/shim/go.mod" <<EOF
           module gorm.io/driver/sqlite
 
-          go 1.25.0
+          go 1.26.0
 
           require (
               gosqlite.org/gorm v0.0.0

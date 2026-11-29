@@ -15,8 +15,9 @@ import (
 // per-file Go-side state. The registry exists because perFileState
 // contains non-Go-safe pointer fields (snapshot maps, writeBuf maps)
 // that cannot live in the SQLite-allocated trailing bytes of the file
-// struct. The FS-scoped drain in (*FS).Close goes through
-// cabi.Registry.DeleteWhere.
+// struct.
+// Handles are registered on xOpen and dropped on xClose, so (*FS).Close can
+// tell from it whether the VFS still has open files.
 var fileHandles = cabi.NewRegistry[fileHandle]()
 
 // perFileState is the tail-allocated portion of the SQLite file
@@ -92,6 +93,21 @@ func storeHandle(h *fileHandle) uintptr {
 
 func dropHandle(tok uintptr) {
 	fileHandles.Unregister(tok)
+}
+
+// hasOpenFiles reports whether a file opened through f is still open. A
+// handle is registered on xOpen and dropped on xClose, so any handle left
+// for f is a live file. Close uses it to refuse freeing a VFS in use.
+func (f *FS) hasOpenFiles() bool {
+	open := false
+	fileHandles.Range(func(_ uintptr, h *fileHandle) bool {
+		if h.fs == f {
+			open = true
+			return false
+		}
+		return true
+	})
+	return open
 }
 
 // xOpenTrampoline allocates a perFileState + Go-side fileHandle for

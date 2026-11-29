@@ -11,6 +11,7 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 
 	"gosqlite.org/internal/cabi"
+	"gosqlite.org/vfs"
 )
 
 // Options is reserved for future configuration. Currently empty;
@@ -129,26 +130,28 @@ func New(_ Options) (name string, fs *FS, err error) {
 // Name returns the registered VFS name.
 func (f *FS) Name() string { return f.name }
 
-// Close unregisters the VFS and releases every named DB it hosted.
-// Idempotent.
+// Close unregisters the VFS and releases every named DB it hosted. It
+// refuses, with an error wrapping [vfs.ErrInUse], while a database opened
+// through this VFS still has files open — close those databases first; the
+// VFS and its contents stay intact. Idempotent once it has succeeded.
 func (f *FS) Close() error {
-	if f.closed.Swap(true) {
-		return nil
-	}
 	stateMu.Lock()
 	defer stateMu.Unlock()
+	if f.closed.Load() {
+		return nil
+	}
+	// Open files call through the C VFS struct freed below, and their
+	// contents live in f.memDBs, which Close discards.
+	if f.hasOpenFiles() {
+		return fmt.Errorf("memdb: Close %q: %w", f.name, vfs.ErrInUse)
+	}
+	f.closed.Store(true)
 
 	rc := sqlite3.Xsqlite3_vfs_unregister(f.tls, f.cvfs)
 	unregisterFS(f.token)
 	libc.Xfree(f.tls, f.cvfs)
 	libc.Xfree(f.tls, f.cname)
 	f.tls.Close()
-
-	// Drop any fileHandles still owned by this FS. Without this drain,
-	// repeated New/Close cycles permanently leak handle records.
-	fileHandles.DeleteWhere(func(_ uintptr, h *fileHandle) bool {
-		return h.fs == f
-	})
 
 	f.mu.Lock()
 	f.memDBs = nil

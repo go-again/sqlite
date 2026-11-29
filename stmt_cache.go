@@ -74,8 +74,9 @@ func (s *stmtCache) enabled() bool { return s.cap > 0 }
 func normalize(sql string) string { return strings.TrimSpace(sql) }
 
 // take removes and returns the entry for sql if one is cached. Caller takes
-// ownership of psql + pstmt — they must reset the pstmt (sqlite3_reset +
-// sqlite3_clear_bindings) before binding new parameters.
+// ownership of psql + pstmt — they must sqlite3_reset the pstmt before
+// binding new parameters. Bindings are deliberately left in place; see
+// clearBindings.
 func (s *stmtCache) take(sql string) *stmtCacheEntry {
 	if !s.enabled() {
 		return nil

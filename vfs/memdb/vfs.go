@@ -11,9 +11,9 @@ import (
 	"gosqlite.org/internal/cabi"
 )
 
-// fileHandles maps the pFile-state token to its Go-side handle. The
-// FS-scoped drain in (*FS).Close goes through
-// cabi.Registry.DeleteWhere.
+// fileHandles maps the pFile-state token to its Go-side handle. A handle is
+// registered on xOpen and dropped on xClose, so (*FS).Close can tell from it
+// whether the VFS still has open files.
 var fileHandles = cabi.NewRegistry[fileHandle]()
 
 type perFileState struct {
@@ -67,6 +67,21 @@ func storeHandle(h *fileHandle) uintptr {
 
 func dropHandle(tok uintptr) {
 	fileHandles.Unregister(tok)
+}
+
+// hasOpenFiles reports whether a file opened through f is still open. A
+// handle is registered on xOpen and dropped on xClose, so any handle left
+// for f is a live file. Close uses it to refuse freeing a VFS in use.
+func (f *FS) hasOpenFiles() bool {
+	open := false
+	fileHandles.Range(func(_ uintptr, h *fileHandle) bool {
+		if h.fs == f {
+			open = true
+			return false
+		}
+		return true
+	})
+	return open
 }
 
 func xOpenTrampoline(tls *libc.TLS, pVfs, zName, pFile uintptr, flags int32, pOutFlags uintptr) int32 {

@@ -30,6 +30,17 @@ Process-global, connection-independent (serialized through one mutex-guarded TLS
 
 Not wrapped: `sqlite3_memory_used` / heap-limit / `status64` — modernc disables SQLite's memstat (they return 0); use Go's `runtime/metrics` instead.
 
+### Process-wide durability & locking switches — [`durability.go`](../../durability.go)
+
+Switches in the transpiled library's unix VFS (`modernc_fdatasync` / `modernc_ofd_locking`, not part of the SQLite C API); stubs report "unavailable" on non-unix targets.
+
+| Function | Lib symbol | Notes | Test |
+|---|---|---|---|
+| `Fdatasync` / `FdatasyncEnabled` | `modernc_fdatasync` | commit with fdatasync(2) instead of fsync(2) — same durability, often about half the commit time on journaling file systems; opt-in; `ErrFdatasyncUnavailable` on macOS/Windows | `TestFdatasync` |
+| `OFDLocking` / `OFDLockingEnabled` | `modernc_ofd_locking` | Linux Open File Description locks, which survive any `close(2)` of another descriptor of the file (POSIX locks do not); opt-in, set before the first open; `ErrOFDLockingTooLate` / `ErrOFDLockingUnavailable` | `TestOFDLocking` |
+
+`SQLITE_LIMIT_SCHEMA` / `SQLITE_LIMIT_TRIGGER_STEPS` join the other `SQLITE_LIMIT_*` identifiers for `Conn.GetLimit` / `SetLimit` (`TestNewLimits`).
+
 ## Virtual-table authoring helpers — [`module.go`](../../module.go), [`vtab.go`](../../vtab.go)
 
 Beyond `CreateModule` / `CreateEponymousModule` / `CreateModuleSplit` / `DeclareVTab`, the advanced hooks a Go-implemented module can use:

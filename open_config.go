@@ -45,6 +45,12 @@ func Open(cfg Config) (*DB, error) {
 	if cfg.Path == "" {
 		return nil, errors.New("sqlite: Config.Path is required")
 	}
+	if err := cfg.Pragmas.validate(); err != nil {
+		if cfg.VFSCloser != nil {
+			_ = cfg.VFSCloser.Close()
+		}
+		return nil, err
+	}
 
 	dsn := buildDSN(cfg, cfg.VFS)
 
@@ -291,6 +297,9 @@ func BuildDSN(cfg Config) string {
 // Iteration order is deterministic: declared fields first, then Extra
 // keys in sorted order.
 func ApplyPragmas(db *sql.DB, p Pragmas) error {
+	if err := p.validate(); err != nil {
+		return err
+	}
 	for _, stmt := range pragmaStatements(p) {
 		if _, err := db.Exec(stmt); err != nil {
 			return fmt.Errorf("sqlite: %s: %w", stmt, err)
@@ -405,6 +414,19 @@ func pragmaPairs(p Pragmas, fkOn string, emit func(name, value string)) {
 			emit(k, p.Extra[k])
 		}
 	}
+}
+
+// validate checks every typed field and Extra entry with the same guard the
+// connection applies to `_pragma` DSN values (see [ErrInvalidPragma]), so a
+// bad or injected value is reported before any file is opened or any
+// PRAGMA runs.
+func (p Pragmas) validate() error {
+	for _, v := range pragmaURLValues(p) {
+		if err := validatePragma(v); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // pragmaURLValues returns the `_pragma=` URL values for the typed

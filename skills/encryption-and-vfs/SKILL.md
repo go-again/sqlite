@@ -5,7 +5,7 @@ description: Use when the task needs encryption at rest, storing a database comp
 
 # Encryption, checksums & in-memory VFSes
 
-All of these are VFSes registered under a name, referenced from the DSN via `?vfs=<name>`. Keep the returned `*FS` handle alive and `defer fs.Close()`.
+All of these are VFSes registered under a name, referenced from the DSN via `?vfs=<name>`. Keep the returned `*FS` handle alive and `defer fs.Close()` right after creating it, so it runs after the database's `Close`: `fs.Close()` refuses with `vfs.ErrInUse` while a database opened through the VFS is still open, leaving the VFS registered and usable.
 
 ## Encryption at rest
 
