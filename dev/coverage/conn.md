@@ -74,9 +74,22 @@ Beyond `CreateModule` / `CreateEponymousModule` / `CreateModuleSplit` / `Declare
 
 | Method | C symbol | Notes | Test |
 |---|---|---|---|
-| `(*Conn).SetProgressHandler` | `sqlite3_progress_handler` | periodic VM-instruction callback; return true to interrupt | `TestProgressHandler` |
-| `(*Conn).RegisterBusyHandler` | `sqlite3_busy_handler` | programmable lock-contention retry (adaptive/jittered back-off); the callback alternative to a fixed busy_timeout | `TestRegisterBusyHandler` |
+| `(*Conn).SetProgressHandler` | `sqlite3_progress_handler` | periodic VM-instruction callback; return true to interrupt. Shares the connection's single slot with the driver's context-cancellation check (see "Context cancellation" below) | `TestProgressHandler`, `TestUserProgressHandlerSharesSlot` |
+| `(*Conn).RegisterBusyHandler` | `sqlite3_busy_handler` | programmable lock-contention retry (adaptive/jittered back-off); the callback alternative to a fixed busy_timeout. A user handler replaces the driver's context-aware busy callback, so its waits do not end with the context | `TestRegisterBusyHandler` |
 | `(*Conn).SetDBConfig` / `QueryDBConfig` | `sqlite3_db_config` | boolean flags incl. security-only DEFENSIVE / TRUSTED_SCHEMA / WRITABLE_SCHEMA (no PRAGMA equivalent), via `libc.VaList` | `TestDBConfig`, `TestDBConfig_Effect` |
+
+## Context cancellation — [`ctxwait.go`](../../ctxwait.go), [`tx.go`](../../tx.go), [`rows.go`](../../rows.go)
+
+A call's context ends not just a running statement (via `sqlite3_interrupt`) but every wait the call can block in. Only the waits watch the context; a context with no deadline or cancellation changes nothing.
+
+| Wait / case | Mechanism | Test |
+|---|---|---|
+| Lock wait under `busy_timeout` (any `ExecContext` / `QueryContext` / `PrepareContext`) | `ctxBusyCallback` replaces SQLite's default busy callback with the same retry schedule plus a context check (`sqlite3_busy_handler`); a user `RegisterBusyHandler` is left alone | `TestBusyWaitEndsWithContext` |
+| `Tx.Commit` waiting for a reader's lock | `tx` keeps the `BeginTx` context; COMMIT runs under it (Rollback deliberately does not) | `TestCommitWaitEndsWithBeginTxContext` |
+| `Rows.Next` / `Rows.Close` finishing an autocommit write (`INSERT … RETURNING`) | rows keep the query's context for their steps and reset/finalize | `TestRowsWaitEndsWithContext` |
+| `PrepareContext` / `BeginTx` with an already-done context | fail at once with the context's error | `TestDoneContextFailsFast` |
+| Cancel landing before the statement's VM starts (e.g. while binding) — SQLite discards that interrupt | progress handler checks a canceled flag every 1000 VM steps during a cancelable call, sharing the slot with `SetProgressHandler` | `TestCanceledStopsStatementViaProgress`, `TestUserProgressHandlerSharesSlot` |
+| Shared-cache table lock (`SQLITE_LOCKED_SHAREDCACHE`), where `busy_timeout` does not apply | `retry`'s unlock-notify wait is also woken by `context.AfterFunc`; BEGIN/COMMIT/ROLLBACK go through the statement path, so BEGIN waits instead of failing with 262 | `TestSharedCacheWaitEndsWithContext` |
 
 ## Lazy collation registration — [`collation_needed.go`](../../collation_needed.go)
 
@@ -104,3 +117,11 @@ Methods on `*FunctionContext` (the value passed to scalar / aggregate / window c
 All per-connection callbacks (WAL hook, progress handler, busy handler, rtree geometry/query, collation-needed, FTS5 tokenizer factory) are stored in process-global registries keyed by `c.db` / a minted id and drained in `(*conn).dropHookHandlers` on Close — see [`hooks.go`](../../hooks.go).
 
 Last reviewed against the transpiled SQLite conn-method surface on 2026-06-13.
+
+## Connectors & connection wrappers — [`connector.go`](../../connector.go)
+
+| Symbol | What it does | Test |
+|---|---|---|
+| `NewConnector(dsn)` | `driver.Connector` over the registered driver, for `sql.OpenDB` — the hook observability wrappers (otelsql, …) build on; equivalent to `sql.Open("sqlite", dsn)` for opening | `TestNewConnectorOpenDB` |
+| `(*Driver).OpenConnector(dsn)` | `driver.DriverContext` — a caller-constructed (mattn-style) Driver gets a Connector, `ConnectHook` / `Extensions` included; `sql.Open` now goes through it | `TestDriverOpenConnector` |
+| `AsConn(driverConn)` | the `*Conn` behind `(*sql.Conn).Raw`'s value, following `Unwrap() driver.Conn` (bounded depth); every in-module per-conn helper (`Limit`, `Serialize`, `Deserialize`, `PinConn`, blobstore) uses it, so they work behind a wrapper | `TestAsConnThroughWrapper`, `TestAsConnRejects` |

@@ -100,6 +100,21 @@ func interruptOnDone(
 		var d int32
 		done = &d
 	}
+	c.canceled.Store(0)
+	c.registerWaitConn()
+	// SQLite clears an interrupt delivered before the statement's VM starts
+	// (for instance while its arguments are being bound), so the progress
+	// handler also checks canceled — see installProgress. A statement shorter
+	// than one progress interval can still finish after such a lost interrupt.
+	c.armCancelProgress()
+
+	// A wait for a lock during the call — under busy_timeout, or for a
+	// shared-cache lock — ends once ctx is done (see ctxwait.go and retry);
+	// the outer call's context is restored afterwards.
+	prevWaitCtx := c.waitCtx
+	c.waitCtx = ctx
+	c.ensureBusyHandler()
+
 	// donemu prevents a TOCTOU logical race between checking the done flag and
 	// calling interrupt in the select statement below.
 	var donemu sync.Mutex
@@ -114,6 +129,7 @@ func interruptOnDone(
 			// nothing, or even possibly an unrelated later call to exec.
 			donemu.Lock()
 			if atomic.CompareAndSwapInt32(done, 0, 1) {
+				c.canceled.Store(1)
 				c.interrupt(c.db)
 			}
 			donemu.Unlock()
@@ -129,6 +145,8 @@ func interruptOnDone(
 		atomic.StoreInt32(done, 1)
 		donemu.Unlock()
 		close(donech)
+		c.disarmCancelProgress()
+		c.waitCtx = prevWaitCtx
 	}
 }
 
@@ -278,7 +296,7 @@ func applyQueryParams(c *conn, query string) error {
 func unlockNotify(t *libc.TLS, ppArg uintptr, nArg int32) {
 	for range int(nArg) {
 		mu := *(*uintptr)(unsafe.Pointer(ppArg))
-		(*mutex)(unsafe.Pointer(mu)).Unlock()
+		(*mutex)(unsafe.Pointer(mu)).wake()
 		ppArg += ptrSize
 	}
 }
@@ -1108,16 +1126,14 @@ func collationTrampoline(tls *libc.TLS, pApp uintptr, nLeft int32, zLeft uintptr
 // configured default values.
 func Limit(c *sql.Conn, id int, newVal int) (r int, err error) {
 	err = c.Raw(func(driverConn any) error {
-		switch dc := driverConn.(type) {
-		case *conn:
-			r = dc.limit(id, newVal)
-			return nil
-		default:
+		dc, ok := AsConn(driverConn) // sees through Unwrap()-ing wrappers
+		if !ok {
 			return fmt.Errorf("unexpected driverConn type: %T", driverConn)
 		}
+		r = dc.limit(id, newVal)
+		return nil
 	})
 	return r, err
-
 }
 
 // ColumnInfo describes one output column of a prepared SQL statement.

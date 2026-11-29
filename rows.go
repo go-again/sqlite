@@ -5,6 +5,7 @@
 package sqlite // import "gosqlite.org"
 
 import (
+	"context"
 	"database/sql/driver"
 	"fmt"
 	"io"
@@ -17,7 +18,12 @@ import (
 )
 
 type rows struct {
-	allocs  []cBinding
+	allocs []cBinding
+	// ctx is the query's context. Stepping a row can wait for a lock under
+	// busy_timeout — the COMMIT of an autocommit INSERT … RETURNING, say,
+	// runs as the last row is stepped or the rows are closed — and that wait
+	// ends once ctx is done (see conn.withWaitCtx).
+	ctx     context.Context
 	c       *conn
 	columns []string
 	pstmt   uintptr
@@ -61,13 +67,30 @@ func (r *rows) Close() (err error) {
 	allocs := r.allocs
 	r.allocs = nil
 
-	if r.reuseStmt {
-		return r.c.releaseBindings(r.pstmt, allocs)
-	}
+	// Resetting or finalizing a statement that has not run to completion can
+	// wait for a lock (it finishes an autocommit write's COMMIT); that wait
+	// ends once the query's context is done.
+	return r.c.withWaitCtx(r.ctx, func() error {
+		if r.reuseStmt {
+			return r.c.releaseBindings(r.pstmt, allocs)
+		}
+		err := r.c.finalize(r.pstmt)
+		r.c.freeAllocs(allocs)
+		return err
+	})
+}
 
-	err = r.c.finalize(r.pstmt)
-	r.c.freeAllocs(allocs)
-	return err
+// step is conn.step for the rows' statement, with a lock wait ending once the
+// query's context is done.
+func (r *rows) step() (rc int, err error) {
+	if r.ctx == nil || r.ctx.Done() == nil {
+		return r.c.step(r.pstmt)
+	}
+	err = r.c.withWaitCtx(r.ctx, func() (err error) {
+		rc, err = r.c.step(r.pstmt)
+		return err
+	})
+	return rc, err
 }
 
 // Columns returns the names of the columns. The number of columns of the
@@ -88,7 +111,7 @@ func (r *rows) Next(dest []driver.Value) (err error) {
 
 	rc := sqlite3.SQLITE_ROW
 	if r.doStep {
-		if rc, err = r.c.step(r.pstmt); err != nil {
+		if rc, err = r.step(); err != nil {
 			return err
 		}
 	}

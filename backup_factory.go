@@ -127,7 +127,7 @@ func Serialize(ctx context.Context, db *sql.DB) ([]byte, error) {
 	defer conn.Close()
 	var data []byte
 	err = conn.Raw(func(driverConn any) error {
-		c, ok := driverConn.(*Conn)
+		c, ok := AsConn(driverConn)
 		if !ok {
 			return fmt.Errorf("Serialize: driver conn is %T, not *sqlite.Conn", driverConn)
 		}
@@ -153,7 +153,7 @@ func Deserialize(ctx context.Context, db *sql.DB, buf []byte) error {
 	}
 	defer conn.Close()
 	return conn.Raw(func(driverConn any) error {
-		c, ok := driverConn.(*Conn)
+		c, ok := AsConn(driverConn)
 		if !ok {
 			return fmt.Errorf("Deserialize: driver conn is %T, not *sqlite.Conn", driverConn)
 		}

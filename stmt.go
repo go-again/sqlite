@@ -159,7 +159,7 @@ func (s *stmt) exec(ctx context.Context, args []driver.NamedValue) (r driver.Res
 	}
 
 	defer func() {
-		if ctx != nil && atomic.LoadInt32(&done) != 0 {
+		if ctx != nil && (atomic.LoadInt32(&done) != 0 || (s.c.canceled.Load() != 0 && ctx.Err() != nil)) {
 			r, err = nil, ctx.Err()
 		}
 		if pstmt != 0 {
@@ -336,6 +336,14 @@ func (s *stmt) Query(args []driver.Value) (driver.Rows, error) { //TODO StmtQuer
 // that need mid-iteration cancellability must poll
 // (*Conn).IsInterrupted between SQLite calls.
 func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Rows, err error) {
+	// Registered first so it runs last, once the deferred cleanup below has
+	// settled r: the rows keep the query's context, so a lock wait while
+	// stepping or closing them ends once it is done (see rows.step).
+	defer func() {
+		if rr, ok := r.(*rows); ok && rr != nil && err == nil {
+			rr.ctx = ctx
+		}
+	}()
 	var pstmt uintptr
 	var done int32
 	if ctx != nil {
@@ -350,7 +358,7 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 	}
 
 	defer func() {
-		if ctx != nil && atomic.LoadInt32(&done) != 0 {
+		if ctx != nil && (atomic.LoadInt32(&done) != 0 || (s.c.canceled.Load() != 0 && ctx.Err() != nil)) {
 			if r != nil {
 				r.Close()
 			}

@@ -56,7 +56,10 @@ These live on `*sqlite.Conn`, not `*sql.DB`. Pin a connection:
 db.SetMaxOpenConns(1)
 sc, _ := db.Conn(ctx)
 sc.Raw(func(dc any) error {
-	c := dc.(*sqlite.Conn)
+	c, ok := sqlite.AsConn(dc) // sees through Unwrap()-ing wrappers such as otelsql
+	if !ok {
+		return fmt.Errorf("not a gosqlite connection: %T", dc)
+	}
 	return c.RegisterFunc("myfn", func(x int64) int64 { return x*2 }, true)
 })
 // drive traffic through sc, not db.

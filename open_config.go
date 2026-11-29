@@ -198,7 +198,7 @@ func (d *DB) PinConn(ctx context.Context) (c *Conn, release func() error, err er
 		return nil, nil, err
 	}
 	if err := sc.Raw(func(driverConn any) error {
-		cc, ok := driverConn.(*Conn)
+		cc, ok := AsConn(driverConn)
 		if !ok {
 			return fmt.Errorf("sqlite: PinConn: unexpected driver conn %T", driverConn)
 		}

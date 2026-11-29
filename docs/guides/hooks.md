@@ -17,7 +17,10 @@ Per-connection update / authorizer / commit / rollback / pre-update / trace call
 db.SetMaxOpenConns(1)
 sc, _ := db.Conn(ctx)
 sc.Raw(func(dc any) error {
-	c := dc.(*sqlite.Conn)
+	c, ok := sqlite.AsConn(dc) // sees through Unwrap()-ing wrappers such as otelsql
+	if !ok {
+		return fmt.Errorf("not a gosqlite connection: %T", dc)
+	}
 	c.RegisterUpdateHook(func(op int, dbName, table string, rowid int64) { /* ... */ })
 	c.RegisterAuthorizer(func(op int, a1, a2, dbName, trig string) int { return sqlite.SQLITE_OK })
 	return c.SetTrace(&sqlite.TraceConfig{EventMask: sqlite.TraceStmt, Callback: /* ... */})

@@ -7,6 +7,7 @@ description: Use when debugging surprising behaviour with gosqlite, or as a pre-
 
 ## Connection-pool surprises
 
+- **`dc.(*sqlite.Conn)` fails behind a connection wrapper.** Observability wrappers (otelsql and the like, built on `sql.OpenDB`) hand `sc.Raw` their own type. Use `sqlite.AsConn(dc)`, which follows `Unwrap() driver.Conn`; get a Connector to wrap from `sqlite.NewConnector(dsn)` (or `Driver.OpenConnector` for a custom driver). The wrapper must expose `Unwrap` and forward `ExecerContext` / `QueryerContext` / `ConnBeginTx` / `ConnPrepareContext`, or context cancellation stops ending lock waits.
 - **Per-conn state needs a pinned conn.** Hooks (update/authorizer/commit/trace/pre-update), custom functions registered via `Conn.Raw`, and `CREATE VIRTUAL TABLE` module registrations live on ONE connection. `db.Exec`/`db.Query` may pick any pooled conn, so "install once on `db`" is fragile. Fix: `db.SetMaxOpenConns(1)` + `db.Conn(ctx)` + `sc.Raw(...)`, then drive traffic through `sc`. For pool-wide function/vtab registration, use the `/auto` blank-import or `Driver.RegisterConnectionHook`.
 - **`:memory:` is private per connection.** Each pooled conn gets its own empty database. For a shared in-memory DB use `sqlite.OpenShared(name)` or `db.SetMaxOpenConns(1)`.
 

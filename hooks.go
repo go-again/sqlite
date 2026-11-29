@@ -118,6 +118,7 @@ type traceState struct {
 // registry MUST be drained here.
 func (c *conn) dropHookHandlers() {
 	h := c.db
+	waitConns.Delete(h) // context-aware busy / progress callbacks (ctxwait.go)
 	xUpdateHandlers.mu.Lock()
 	delete(xUpdateHandlers.m, h)
 	xUpdateHandlers.mu.Unlock()

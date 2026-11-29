@@ -19,41 +19,92 @@ import (
 // true interrupts the statement, which then fails with SQLITE_INTERRUPT.
 type ProgressHandler func() bool
 
+// userProgress is a handler installed with [Conn.SetProgressHandler] and the
+// VM-instruction interval it asked for.
+type userProgress struct {
+	n int
+	h ProgressHandler
+}
+
 var xProgressHandlers = struct {
 	mu sync.RWMutex
-	m  map[uintptr]ProgressHandler
-}{m: make(map[uintptr]ProgressHandler)}
+	m  map[uintptr]userProgress
+}{m: make(map[uintptr]userProgress)}
+
+// cancelProgressInterval is how often, in VM instructions, a call with a
+// cancelable context checks whether that context is done when no user
+// progress handler is installed.
+const cancelProgressInterval = 1000
 
 // SetProgressHandler installs handler, called every n VM instructions while a
 // statement runs — useful for progress reporting and cooperative cancellation
 // (return true to interrupt). Pass n<=0 or a nil handler to remove it. This
 // complements [Conn.IsInterrupted], which polls rather than calls back.
 //
+// The connection's single SQLite progress-handler slot is shared with the
+// driver, which uses it to stop a statement whose context is canceled before
+// the statement's VM starts — a moment where SQLite would discard an
+// interrupt. With a handler installed that check runs on the handler's own
+// interval, and handler is called exactly as before; context cancellation
+// stops the statement without calling it.
+//
 // https://sqlite.org/c3ref/progress_handler.html
 func (c *Conn) SetProgressHandler(n int, handler ProgressHandler) {
-	if handler == nil || n <= 0 {
-		xProgressHandlers.mu.Lock()
-		delete(xProgressHandlers.m, c.db)
-		xProgressHandlers.mu.Unlock()
-		sqlite3.Xsqlite3_progress_handler(c.tls, c.db, 0, 0, 0)
-		return
-	}
 	xProgressHandlers.mu.Lock()
-	xProgressHandlers.m[c.db] = handler
+	if handler == nil || n <= 0 {
+		delete(xProgressHandlers.m, c.db)
+	} else {
+		xProgressHandlers.m[c.db] = userProgress{n: n, h: handler}
+	}
 	xProgressHandlers.mu.Unlock()
-	sqlite3.Xsqlite3_progress_handler(c.tls, c.db, int32(n), cFuncPointer(progressTrampoline), c.db)
+	c.installProgress()
+}
+
+// installProgress points the connection's progress-handler slot at
+// progressTrampoline on the right interval: the user's, if a handler is set;
+// cancelProgressInterval while a cancelable call is in progress; otherwise it
+// clears the slot so statements pay nothing.
+func (c *conn) installProgress() {
+	xProgressHandlers.mu.RLock()
+	up, user := xProgressHandlers.m[c.db]
+	xProgressHandlers.mu.RUnlock()
+	switch {
+	case user:
+		sqlite3.Xsqlite3_progress_handler(c.tls, c.db, int32(up.n), cFuncPointer(progressTrampoline), c.db)
+	case c.cancelDepth > 0:
+		sqlite3.Xsqlite3_progress_handler(c.tls, c.db, cancelProgressInterval, cFuncPointer(progressTrampoline), c.db)
+	default:
+		sqlite3.Xsqlite3_progress_handler(c.tls, c.db, 0, 0, 0)
+	}
+}
+
+// armCancelProgress / disarmCancelProgress bracket a call with a cancelable
+// context (see interruptOnDone); calls nest, so they count.
+func (c *conn) armCancelProgress() {
+	c.cancelDepth++
+	if c.cancelDepth == 1 {
+		c.installProgress()
+	}
+}
+
+func (c *conn) disarmCancelProgress() {
+	c.cancelDepth--
+	if c.cancelDepth == 0 {
+		c.installProgress()
+	}
 }
 
 // progressTrampoline matches sqlite3_progress_handler's callback:
-// int (*)(void *pArg).
+// int (*)(void *pArg). It stops the statement once the context of the call in
+// progress is canceled, and otherwise calls the user's handler, if any.
 func progressTrampoline(tls *libc.TLS, pArg uintptr) int32 {
-	xProgressHandlers.mu.RLock()
-	h := xProgressHandlers.m[pArg]
-	xProgressHandlers.mu.RUnlock()
-	if h == nil {
-		return 0
+	if v, ok := waitConns.Load(pArg); ok && v.(*conn).canceled.Load() != 0 {
+		return 1
 	}
-	if h() {
+	xProgressHandlers.mu.RLock()
+	up, ok := xProgressHandlers.m[pArg]
+	xProgressHandlers.mu.RUnlock()
+	if ok && up.h() {
 		return 1 // non-zero interrupts the statement
 	}
 	return 0

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -45,6 +46,26 @@ type conn struct {
 	// Context handling can cause conn.Close and conn.interrupt to be invoked
 	// concurrently.
 	sync.Mutex
+
+	// waitCtx is the context of the call in progress on this connection, if
+	// it has one, so that a wait for a lock — under busy_timeout (see
+	// ctxBusyCallback) or for a shared-cache lock (see retry) — ends once it
+	// is done. Calls on a connection do not overlap, but they nest (preparing
+	// inside an exec), so each restores the outer call's.
+	waitCtx context.Context
+
+	// canceled is set once the context of the call in progress is done: by
+	// the interrupt goroutine or by ctxBusyCallback. The progress handler
+	// reads it, so a cancel that lands before the statement's VM starts —
+	// which SQLite would discard as an interrupt — still stops it.
+	canceled atomic.Int32
+
+	// waitRegistered records that waitConns holds this conn (see ctxwait.go).
+	waitRegistered bool
+
+	// cancelDepth counts nested calls with a cancelable context in progress;
+	// while positive the progress handler checks canceled (see control.go).
+	cancelDepth int
 
 	writeTimeFormat   string
 	beginMode         string
@@ -466,9 +487,16 @@ func (c *conn) step(pstmt uintptr) (int, error) {
 	}
 }
 
+// retry waits until the connection holding the shared-cache lock that made
+// pstmt — or the statement being prepared, when pstmt is 0 — return
+// SQLITE_LOCKED_SHAREDCACHE releases it. busy_timeout does not apply to that
+// code, so the wait is not bounded by it; it ends early, with the context's
+// error, once the context of the call (waitCtx) is done, also if it is done
+// before the wait begins.
 func (c *conn) retry(pstmt uintptr) error {
 	mu := mutexAlloc(c.tls)
-	(*mutex)(unsafe.Pointer(mu)).Lock()
+	m := (*mutex)(unsafe.Pointer(mu))
+	m.Lock()
 	rc := sqlite3.Xsqlite3_unlock_notify(
 		c.tls,
 		c.db,
@@ -478,20 +506,43 @@ func (c *conn) retry(pstmt uintptr) error {
 		mu,
 	)
 	if rc == sqlite3.SQLITE_LOCKED { // Deadlock, see https://www.sqlite.org/c3ref/unlock_notify.html
-		(*mutex)(unsafe.Pointer(mu)).Unlock()
+		m.Unlock()
 		mutexFree(c.tls, mu)
 		return c.errstr(rc)
 	}
 
-	// Lock+Unlock with an empty section is the sqlite3_unlock_notify
-	// handshake: SQLite holds the mutex until the notification fires, so
-	// re-acquiring it here blocks until the underlying lock is released and
-	// then releasing it immediately is the documented contract — see
-	// https://www.sqlite.org/c3ref/unlock_notify.html.
-	(*mutex)(unsafe.Pointer(mu)).Lock()
-	//lint:ignore SA2001 unlock_notify handshake — see the comment block above (staticcheck CLI directive)
-	(*mutex)(unsafe.Pointer(mu)).Unlock() //nolint:staticcheck // golangci-lint directive for the same suppression
+	// The unlock-notify callback or, once the context is done, the
+	// context's wake unlocks m, which ends the wait (sqlite3_unlock_notify's
+	// documented handshake). context.AfterFunc runs the wake at once if the
+	// context is already done.
+	ctx := c.waitCtx
+	var ctxWoke bool
+	var ctxWakeDone chan struct{}
+	var stop func() bool
+	if ctx != nil && ctx.Done() != nil {
+		ctxWakeDone = make(chan struct{})
+		stop = context.AfterFunc(ctx, func() {
+			ctxWoke = m.wake()
+			close(ctxWakeDone)
+		})
+	}
+
+	m.Lock()
+
+	// A context wake that has started may still use m, so wait for it.
+	if stop != nil && !stop() {
+		<-ctxWakeDone
+	}
+
+	// Cancel the callback if the context ended the wait. SQLite invokes the
+	// callback, and handles this call, under the same mutex, so once this
+	// returns no callback is running and mu can be freed.
+	sqlite3.Xsqlite3_unlock_notify(c.tls, c.db, 0, 0)
 	mutexFree(c.tls, mu)
+
+	if ctxWoke {
+		return ctx.Err()
+	}
 	if pstmt != 0 {
 		sqlite3.Xsqlite3_reset(c.tls, pstmt)
 	}
@@ -1207,9 +1258,31 @@ func (c *conn) Prepare(query string) (ds driver.Stmt, err error) {
 	return c.prepare(context.Background(), query)
 }
 
-func (c *conn) prepare(ctx context.Context, query string) (s driver.Stmt, err error) {
-	//TODO use ctx
-	return newStmt(c, query)
+func (c *conn) prepare(ctx context.Context, query string) (driver.Stmt, error) {
+	s, err := c.newStmtContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// newStmtContext is newStmt for a call with a context: an already-done ctx
+// fails at once with ctx.Err(), and preparing — which can wait for a lock
+// under busy_timeout, or for a shared-cache lock — ends that wait once ctx is
+// done, reporting ctx.Err(). Only the waits watch ctx.
+func (c *conn) newStmtContext(ctx context.Context, query string) (*stmt, error) {
+	if err := ctxDone(ctx); err != nil {
+		return nil, err
+	}
+	var s *stmt
+	err := c.withWaitCtx(ctx, func() (err error) {
+		s, err = newStmt(c, query)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 // Queryer is an optional interface that may be implemented by a Conn.

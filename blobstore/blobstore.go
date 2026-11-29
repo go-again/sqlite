@@ -1009,7 +1009,7 @@ func (s *Store) decBlockRef(ctx context.Context, sc *sql.Conn, block int64) erro
 // OpenBlob/Close lifecycle for blobWrite and blobRead.
 func (s *Store) onBlockBlob(sc *sql.Conn, block int64, write bool, fn func(*sqlite.Blob) error) error {
 	return sc.Raw(func(dc any) error {
-		c, ok := dc.(*sqlite.Conn)
+		c, ok := sqlite.AsConn(dc)
 		if !ok {
 			return fmt.Errorf("blobstore: unexpected driver conn %T", dc)
 		}

@@ -46,7 +46,7 @@ func RawConn(t *testing.T, sc *sql.Conn) *sqlite.Conn {
 	t.Helper()
 	var out *sqlite.Conn
 	if err := sc.Raw(func(driverConn any) error {
-		c, ok := driverConn.(*sqlite.Conn)
+		c, ok := sqlite.AsConn(driverConn)
 		if !ok {
 			return errors.New("not *sqlite.Conn")
 		}
@@ -64,7 +64,7 @@ func RawConn(t *testing.T, sc *sql.Conn) *sqlite.Conn {
 func RegisterOn(t *testing.T, sc *sql.Conn, reg func(*sqlite.Conn) error) {
 	t.Helper()
 	if err := sc.Raw(func(driverConn any) error {
-		c, ok := driverConn.(*sqlite.Conn)
+		c, ok := sqlite.AsConn(driverConn)
 		if !ok {
 			return errors.New("not *sqlite.Conn")
 		}
