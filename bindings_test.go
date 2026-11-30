@@ -5,7 +5,12 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"math/rand/v2"
+	"strings"
 	"testing"
+	"time"
+
+	"modernc.org/libc"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // seedJoin creates two joined, indexed tables. A "col = ?" term in a join or
@@ -49,7 +54,10 @@ func TestBindingsDoNotForceReprepare(t *testing.T) {
 	const N = 50
 
 	cases := map[string]func(i int) any{
-		"constant int":           func(int) any { return int64(3) },
+		"constant int": func(int) any { return int64(3) },
+		// 1 is plan-relevant: unbinding it to NULL between runs (a regression
+		// to unbinding every parameter) would expire the statement each time.
+		"constant 1":             func(int) any { return int64(1) },
 		"int avoiding 0 and 1":   func(i int) any { return int64(i%3 + 2) },
 		"text":                   func(i int) any { return fmt.Sprint(i % 5) },
 		"float":                  func(i int) any { return float64(i%3 + 2) },
@@ -115,6 +123,31 @@ func TestBindingsReleasedAfterEachRun(t *testing.T) {
 		t.Fatalf("pointer registry holds %d entries after the runs, want %d (Pointer not released)", got, before)
 	}
 
+	// Between runs the text and blob parameters are unbound — their buffers
+	// are freed, so leaving them bound would point SQLite at freed memory —
+	// while a number stays bound.
+	two, err := c.Prepare(`SELECT ?1, ?2, ?3`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer two.Close()
+	r, err := two.(driver.StmtQueryContext).QueryContext(context.Background(), []driver.NamedValue{
+		{Ordinal: 1, Value: int64(5)}, {Ordinal: 2, Value: "secret"}, {Ordinal: 3, Value: []byte{1}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ps := two.(*stmt).pstmt
+	ex0 := sqlite3.Xsqlite3_expanded_sql(c.tls, ps)
+	got := libc.GoString(ex0)
+	sqlite3.Xsqlite3_free(c.tls, ex0)
+	if want := "SELECT 5, NULL, NULL"; got != want {
+		t.Fatalf("held statement after a run expands to %q, want %q", got, want)
+	}
+
 	// Exec on the same held statement goes through the exec path's release.
 	ex, err := c.Prepare(`SELECT length(?1)`)
 	if err != nil {
@@ -159,5 +192,44 @@ func TestArgFinderMatchesScan(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestMultiStatementBindingsOutliveFinalize: in a multi-statement Exec, SQLite
+// fires the profile trace of a statement stopped early (by a context cancel)
+// while finalizing it, and expands its SQL from the bound values then. The
+// text buffers must still be live: the expanded SQL shows the bound value, not
+// freed (reused or zeroed) memory.
+func TestMultiStatementBindingsOutliveFinalize(t *testing.T) {
+	_, _, c := withSQLite3Conn(t, ":memory:")
+	const marker = "MARKER-0123456789-abcdefghijklmnopqrstuvwxyz"
+	var expanded []string
+	if err := c.SetTrace(&TraceConfig{
+		EventMask:       TraceProfile,
+		WantExpandedSQL: true,
+		Callback: func(ti TraceInfo) int {
+			expanded = append(expanded, ti.ExpandedSQL)
+			return 0
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	const q = `WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM n WHERE v < 50000000) SELECT v, ?1 FROM n; SELECT 1`
+	_, _ = c.ExecContext(ctx, q, []driver.NamedValue{{Ordinal: 1, Value: marker}})
+
+	found := false
+	for _, e := range expanded {
+		if strings.Contains(e, "WITH RECURSIVE") {
+			found = true
+			if !strings.Contains(e, marker) {
+				t.Fatalf("expanded SQL after finalize = %q, want it to carry the bound %q", e, marker)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no profile event for the canceled statement (events: %q)", expanded)
 	}
 }

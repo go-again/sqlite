@@ -8,8 +8,9 @@
 // # Transparent binding (preferred)
 //
 // Wrap the slice with [sqlite.Pointer] and pass it as a regular query
-// argument. SQLite's destructor callback releases the binding when the
-// statement finalizes — no caller-side cleanup needed.
+// argument. The binding lasts one execution: the driver releases it when the
+// query or exec finishes (for a query, when its rows close) — no caller-side
+// cleanup needed.
 //
 //	import (
 //	    sqlite "gosqlite.org"

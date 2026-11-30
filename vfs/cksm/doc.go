@@ -55,7 +55,8 @@
 //	sc, _ := db.Conn(ctx)
 //	defer sc.Close()
 //	_ = sc.Raw(func(dc any) error {
-//	    return dc.(*sqlite.Conn).EnableChecksums("main")
+//	    c, _ := sqlite.AsConn(dc)
+//	    return c.EnableChecksums("main")
 //	})
 //
 // # Limitations

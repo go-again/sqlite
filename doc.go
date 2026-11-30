@@ -120,7 +120,7 @@
 // pool to one with db.SetMaxOpenConns(1), grab a *sql.Conn, and use
 // Conn.Raw to reach the underlying *sqlite.Conn — through [AsConn], which
 // also sees through observability wrappers (otelsql and the like) that expose
-// Unwrap. See examples/mattn-compat for the canonical pattern.
+// Unwrap. See examples/migrating/from-mattn for the canonical pattern.
 //
 // [NewConnector] (and [Driver.OpenConnector]) return a driver.Connector for
 // sql.OpenDB, the hook such wrappers build on.

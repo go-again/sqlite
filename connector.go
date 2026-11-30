@@ -67,11 +67,12 @@ func AsConn(driverConn any) (*Conn, bool) {
 // per-connection API built on it — sees through it. And forward the optional
 // interfaces this driver's connections implement — [driver.ConnBeginTx],
 // [driver.ConnPrepareContext], [driver.ExecerContext],
-// [driver.QueryerContext], [driver.Pinger], [driver.SessionResetter] and
-// [driver.Validator]: a wrapper that merely embeds driver.Conn hides them, and
-// database/sql then falls back to the context-free methods, so a lock wait no
-// longer ends when the context does and BeginTx with non-default options
-// fails.
+// [driver.QueryerContext], [driver.NamedValueChecker], [driver.Pinger],
+// [driver.SessionResetter] and [driver.Validator]: a wrapper that merely
+// embeds driver.Conn hides them, and database/sql then falls back to the
+// context-free methods and its default argument conversion, so a lock wait no
+// longer ends when the context does, BeginTx with non-default options fails,
+// and a [Pointer] argument is rejected.
 //
 // The dsn is checked here only as far as it can be without opening a
 // database: a query string that does not parse, and conflicting vfs

@@ -25,8 +25,10 @@ var ErrFdatasyncUnavailable = errors.New("sqlite: fdatasync is not available on 
 //
 // The switch is honored on Linux, FreeBSD, illumos and NetBSD. On OpenBSD the
 // C library implements fdatasync as fsync, so the call succeeds and changes
-// nothing. On macOS and Windows Fdatasync returns [ErrFdatasyncUnavailable]
-// and the setting stays off. It may be changed at any time — every sync stands
+// nothing. On macOS and Windows Fdatasync(true) returns
+// [ErrFdatasyncUnavailable] and the setting stays off; Fdatasync(false)
+// succeeds there, off being what is in effect, so a configured value can be
+// passed through on every platform. It may be changed at any time — every sync stands
 // alone — and connections already open see the change. It applies to the
 // default unix VFS and to VFSes that forward syncs to it (vfs/crypto,
 // vfs/cksm); VFSes with their own storage sync on their own terms.
@@ -39,6 +41,9 @@ func Fdatasync(on bool) (prev bool, err error) {
 	}
 	rc := fdatasyncSwitch(arg)
 	if rc < 0 {
+		if !on {
+			return false, nil // unavailable means off, which was asked for
+		}
 		return false, ErrFdatasyncUnavailable
 	}
 	return rc != 0, nil
@@ -98,11 +103,12 @@ var ErrOFDLockingTooLate = errors.New("sqlite: OFDLocking called after the first
 // environment the process started with — to switch from Go, prefer this call
 // over os.Setenv.
 //
-// OFD locks exist on Linux only; everywhere else OFDLocking returns
-// [ErrOFDLockingUnavailable]. On a kernel or file system that rejects OFD
+// OFD locks exist on Linux only; everywhere else OFDLocking(true) returns
+// [ErrOFDLockingUnavailable] and OFDLocking(false) succeeds, POSIX locking
+// being what is in effect. On a kernel or file system that rejects OFD
 // locks, the first lock attempt fails with EINVAL and SQLite permanently falls
-// back to POSIX locks: OFDLocking returns [ErrOFDLockingUnavailable] from then
-// on and [OFDLockingEnabled] reports false, which is how a caller can detect
+// back to POSIX locks: OFDLocking(true) returns [ErrOFDLockingUnavailable] from
+// then on and [OFDLockingEnabled] reports false, which is how a caller can detect
 // the fallback.
 //
 // OFD locking covers the locks on the database file itself; the locks that
@@ -121,8 +127,15 @@ func OFDLocking(on bool) (prev bool, err error) {
 	}
 	switch rc := ofdLockingSwitch(arg); rc {
 	case -1:
+		if !on {
+			return false, nil // unavailable means POSIX locks, which was asked for
+		}
 		return false, ErrOFDLockingUnavailable
 	case -2:
+		// Frozen: asking for the mode already in effect still succeeds.
+		if cur := OFDLockingEnabled(); cur == on {
+			return cur, nil
+		}
 		return false, ErrOFDLockingTooLate
 	default:
 		return rc != 0, nil

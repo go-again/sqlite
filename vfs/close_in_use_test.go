@@ -3,6 +3,7 @@ package vfs_test
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"testing"
 
 	sqlite "gosqlite.org"
@@ -20,13 +21,19 @@ func TestCloseRefusedWhileOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	dsn := "file:/x.db?vfs=" + name
-	// Unregister reports a second call as "not registered"; treat that as a
-	// no-op so the idempotency check matches the FS Close methods.
+	// Unregister reports a call after it has succeeded as "not registered";
+	// treat only that as a no-op, so the idempotency check matches the FS
+	// Close methods without hiding a real failure.
+	unregistered := false
 	closeFS := func() error {
-		err := vfs.Unregister(name)
-		if err != nil && !errors.Is(err, vfs.ErrInUse) {
+		if unregistered {
+			if err := vfs.Unregister(name); err == nil || errors.Is(err, vfs.ErrInUse) {
+				return fmt.Errorf("Unregister after it succeeded = %v, want not registered", err)
+			}
 			return nil
 		}
+		err := vfs.Unregister(name)
+		unregistered = err == nil
 		return err
 	}
 	db, err := sql.Open(sqlite.DriverName, dsn)

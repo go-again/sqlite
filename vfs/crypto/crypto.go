@@ -101,6 +101,12 @@ type FS struct {
 	// non-empty WrapVFS it is whatever Xsqlite3_vfs_find returned for
 	// that name (typically another vfs/cksm or vfs/crypto).
 	wrappedVfsPtr uintptr
+	// wrapName is the name of the VFS this one wraps when it is not the
+	// default, counted as in use (cabi.AcquireVFS) until Close so it cannot
+	// close underneath this one.
+	wrapName string
+	// guard orders xOpen against Close.
+	guard cabi.OpenGuard
 	// wrappedSzOsFile is the wrapped VFS's szOsFile. Our perFileState
 	// lives at this offset from pFile, so each chained layer can find
 	// its own slot without colliding with the layer beneath it.
@@ -152,6 +158,15 @@ func New(opts Options) (name string, fs *FS, err error) {
 	// here).
 	var defaultVfsPtr uintptr
 	if opts.WrapVFS != "" {
+		// Count as a user of the wrapped VFS before finding it, so it cannot
+		// close between the lookup and this VFS's registration; undone below
+		// if New fails.
+		cabi.AcquireVFS(opts.WrapVFS)
+		defer func() {
+			if err != nil {
+				cabi.ReleaseVFS(opts.WrapVFS)
+			}
+		}()
 		cName, allocErr := libc.CString(opts.WrapVFS)
 		if allocErr != nil {
 			tls.Close()
@@ -195,6 +210,7 @@ func New(opts Options) (name string, fs *FS, err error) {
 		pageSize:        int32(pageSize),
 		recorder:        opts.Recorder,
 		wrappedVfsPtr:   defaultVfsPtr,
+		wrapName:        opts.WrapVFS,
 		wrappedSzOsFile: defaultVfs.FszOsFile,
 	}
 	if err := fs.initIoMethods(); err != nil {
@@ -211,6 +227,10 @@ func New(opts Options) (name string, fs *FS, err error) {
 	fs.token = registerFS(fs)
 
 	ourVfs := (*sqlite3.Tsqlite3_vfs)(unsafe.Pointer(cvfs))
+	// xDelete, xAccess and xFullPathname take pVfs, which a VFS implemented
+	// in Go (vfs.Register, another of this module's VFSes) uses to find its
+	// own state, so they are forwarded with the wrapped VFS's pointer rather
+	// than copied. The rest ignore pVfs on every VFS this can wrap.
 	*ourVfs = sqlite3.Tsqlite3_vfs{
 		FiVersion:          1,
 		FszOsFile:          defaultVfs.FszOsFile + int32(unsafe.Sizeof(perFileState{})),
@@ -219,9 +239,9 @@ func New(opts Options) (name string, fs *FS, err error) {
 		FzName:             cname,
 		FpAppData:          fs.token,
 		FxOpen:             cabi.FuncPointer(xOpenTrampoline),
-		FxDelete:           defaultVfs.FxDelete,
-		FxAccess:           defaultVfs.FxAccess,
-		FxFullPathname:     defaultVfs.FxFullPathname,
+		FxDelete:           cabi.FuncPointer(xDeleteTrampoline),
+		FxAccess:           cabi.FuncPointer(xAccessTrampoline),
+		FxFullPathname:     cabi.FuncPointer(xFullPathnameTrampoline),
 		FxDlOpen:           defaultVfs.FxDlOpen,
 		FxDlError:          defaultVfs.FxDlError,
 		FxDlSym:            defaultVfs.FxDlSym,
@@ -256,23 +276,30 @@ func New(opts Options) (name string, fs *FS, err error) {
 func (fs *FS) Name() string { return fs.name }
 
 // Close unregisters the VFS and frees its libc allocations. It refuses, with
-// an error wrapping [vfs.ErrInUse], while a database opened through this VFS
-// still has files open — close those databases first; the VFS stays usable.
-// Idempotent once it has succeeded.
+// an error wrapping [vfs.ErrInUse], while the VFS is in use: a database opened
+// through it still has files open, a connection this module's driver opened on
+// it is still open (even an in-memory one, with no file), or another VFS
+// wraps it. Close those first; the VFS stays usable. Idempotent once it has
+// succeeded.
 func (fs *FS) Close() error {
 	stateMu.Lock()
 	defer stateMu.Unlock()
 	if fs.closed.Load() {
 		return nil
 	}
-	// Open files call through ourIoMethods and the C VFS struct, both freed
-	// below.
-	if fileMap.Any(func(o *FS) bool { return o == fs }) {
+	// Open files call through ourIoMethods and the C VFS struct, and every
+	// user reaches the C struct; all are freed below. The guard waits out an
+	// xOpen in progress and fails later ones.
+	var rc int32
+	if !fs.guard.Close(func() bool {
+		return cabi.UnregisterIfUnused(fs.name,
+			func() bool { return fileMap.Any(func(o *FS) bool { return o == fs }) },
+			func() { rc = sqlite3.Xsqlite3_vfs_unregister(fs.tls, fs.cvfs) })
+	}) {
 		return fmt.Errorf("crypto: Close %q: %w", fs.name, vfs.ErrInUse)
 	}
 	fs.closed.Store(true)
 
-	rc := sqlite3.Xsqlite3_vfs_unregister(fs.tls, fs.cvfs)
 	unregisterFS(fs.token)
 	libc.Xfree(fs.tls, fs.cvfs)
 	libc.Xfree(fs.tls, fs.cname)
@@ -281,6 +308,9 @@ func (fs *FS) Close() error {
 		fs.ourIoMethods = nil
 	}
 	fs.tls.Close()
+	if fs.wrapName != "" {
+		cabi.ReleaseVFS(fs.wrapName)
+	}
 	// NOTE: we deliberately do NOT zero out fs.cipher here. A previous
 	// version did, motivated by "shorten the GC window before the key
 	// bytes become reclaimable", but it opened a race: a trampoline

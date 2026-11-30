@@ -16,6 +16,9 @@ func TestFdatasync(t *testing.T) {
 		if FdatasyncEnabled() {
 			t.Fatal("FdatasyncEnabled reports true where fdatasync is unavailable")
 		}
+		if was, err := Fdatasync(false); err != nil || was {
+			t.Fatalf("Fdatasync(false) on %s = (%v, %v), want (false, nil): off is in effect", runtime.GOOS, was, err)
+		}
 		return
 	}
 
@@ -50,6 +53,9 @@ func TestOFDLocking(t *testing.T) {
 		}
 		if OFDLockingEnabled() {
 			t.Fatal("OFDLockingEnabled reports true where OFD locks are unavailable")
+		}
+		if was, err := OFDLocking(false); err != nil || was {
+			t.Fatalf("OFDLocking(false) on %s = (%v, %v), want (false, nil): POSIX locking is in effect", runtime.GOOS, was, err)
 		}
 		return
 	}

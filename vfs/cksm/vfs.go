@@ -85,6 +85,11 @@ func xOpenTrampoline(tls *libc.TLS, pVfs, zName, pFile uintptr, flags int32, pOu
 	if fs == nil {
 		return sqlite3.SQLITE_INTERNAL
 	}
+	// Close must not free this VFS between here and registerFile below.
+	if !fs.guard.BeginOpen() {
+		return sqlite3.SQLITE_CANTOPEN
+	}
+	defer fs.guard.EndOpen()
 	wrappedVfs := (*sqlite3.Tsqlite3_vfs)(unsafe.Pointer(fs.wrappedVfsPtr))
 	rc := cabi.CallXOpen(tls, wrappedVfs.FxOpen, fs.wrappedVfsPtr, zName, pFile, flags, pOutFlags)
 	if rc != sqlite3.SQLITE_OK {
@@ -123,4 +128,38 @@ func initFromHeader(pst *perFileState, page []byte) {
 	} else {
 		pst.enabled.Store(0)
 	}
+}
+
+// wrappedFor returns the wrapped VFS behind pVfs, one of this package's VFS
+// structs, or 0 if it has closed.
+func wrappedFor(pVfs uintptr) (uintptr, *sqlite3.Tsqlite3_vfs) {
+	fs := lookupFS((*sqlite3.Tsqlite3_vfs)(unsafe.Pointer(pVfs)).FpAppData)
+	if fs == nil {
+		return 0, nil
+	}
+	return fs.wrappedVfsPtr, (*sqlite3.Tsqlite3_vfs)(unsafe.Pointer(fs.wrappedVfsPtr))
+}
+
+func xDeleteTrampoline(tls *libc.TLS, pVfs, zName uintptr, syncDir int32) int32 {
+	p, w := wrappedFor(pVfs)
+	if w == nil {
+		return sqlite3.SQLITE_INTERNAL
+	}
+	return cabi.CallXDelete(tls, w.FxDelete, p, zName, syncDir)
+}
+
+func xAccessTrampoline(tls *libc.TLS, pVfs, zName uintptr, flags int32, pResOut uintptr) int32 {
+	p, w := wrappedFor(pVfs)
+	if w == nil {
+		return sqlite3.SQLITE_INTERNAL
+	}
+	return cabi.CallXAccess(tls, w.FxAccess, p, zName, flags, pResOut)
+}
+
+func xFullPathnameTrampoline(tls *libc.TLS, pVfs, zName uintptr, nOut int32, zOut uintptr) int32 {
+	p, w := wrappedFor(pVfs)
+	if w == nil {
+		return sqlite3.SQLITE_INTERNAL
+	}
+	return cabi.CallXFullPathname(tls, w.FxFullPathname, p, zName, nOut, zOut)
 }

@@ -240,6 +240,10 @@ func (s *stmt) exec(ctx context.Context, args []driver.NamedValue) (r driver.Res
 		if pstmt == 0 {
 			continue
 		}
+		// allocs outlives the closure: SQLite may read the bound buffers
+		// until pstmt is finalized below (a profile trace expands the SQL
+		// then), so they are freed only after that.
+		var allocs []cBinding
 		err = func() error {
 			n, err := s.c.bindParameterCount(pstmt)
 			if err != nil {
@@ -247,13 +251,8 @@ func (s *stmt) exec(ctx context.Context, args []driver.NamedValue) (r driver.Res
 			}
 
 			if n != 0 {
-				allocs, err := s.c.bind(pstmt, n, args)
-				if err != nil {
+				if allocs, err = s.c.bind(pstmt, n, args); err != nil {
 					return err
-				}
-
-				if len(allocs) != 0 {
-					defer func() { s.c.freeAllocs(allocs) }()
 				}
 			}
 
@@ -291,6 +290,7 @@ func (s *stmt) exec(ctx context.Context, args []driver.NamedValue) (r driver.Res
 
 		e := s.c.finalize(pstmt)
 		pstmt = 0 // done with
+		s.c.freeAllocs(allocs)
 
 		if err == nil && e != nil {
 			// prioritize original
@@ -451,10 +451,26 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 			continue
 		}
 
+		// allocs outlives the closure: SQLite may read the bound buffers
+		// until pstmt is finalized below (a profile trace expands the SQL
+		// then), so they are freed only after that. newRows takes them over
+		// with the statement.
+		var allocs []cBinding
+		// setRows replaces r with a new rows for pstmt; on failure r is left
+		// nil, not a typed-nil *rows a later r.Close() would call.
+		setRows := func(empty bool) error {
+			if r != nil {
+				r.Close()
+				r = nil
+			}
+			nr, err := newRows(s.c, pstmt, &allocs, empty)
+			if err != nil {
+				return err
+			}
+			r, pstmt = nr, 0
+			return nil
+		}
 		err = func() (err error) {
-			var allocs []cBinding
-			defer func() { s.c.freeAllocs(allocs) }()
-
 			n, err := s.c.bindParameterCount(pstmt)
 			if err != nil {
 				return err
@@ -473,21 +489,10 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 
 			switch rc & 0xff {
 			case sqlite3.SQLITE_ROW:
-				if r != nil {
-					r.Close()
-				}
-				if r, err = newRows(s.c, pstmt, &allocs, false); err != nil {
-					return err
-				}
-				pstmt = 0
-				return nil
+				return setRows(false)
 			case sqlite3.SQLITE_DONE:
 				if r == nil {
-					if r, err = newRows(s.c, pstmt, &allocs, true); err != nil {
-						return err
-					}
-					pstmt = 0
-					return nil
+					return setRows(true)
 				}
 
 				// nop
@@ -496,19 +501,15 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 			}
 
 			if *(*byte)(unsafe.Pointer(psql)) == 0 {
-				if r != nil {
-					r.Close()
-				}
-				if r, err = newRows(s.c, pstmt, &allocs, true); err != nil {
-					return err
-				}
-				pstmt = 0
+				return setRows(true)
 			}
 			return nil
 		}()
 
 		e := s.c.finalize(pstmt)
 		pstmt = 0 // done with
+		s.c.freeAllocs(allocs)
+		allocs = nil
 
 		if err == nil && e != nil {
 			// prioritize original
@@ -712,9 +713,11 @@ func (s *stmt) IsExplain() ExplainMode {
 
 // Explain changes a prepared statement between normal, EXPLAIN, and EXPLAIN
 // QUERY PLAN mode at runtime (sqlite3_stmt_explain), so the same statement can
-// be inspected as a plan and then run — no re-preparing, and bound parameters
-// carry over. It must be called when the statement is reset / not mid-run; SQLite
-// returns an error otherwise. Requires SQLite 3.46 or newer.
+// be inspected as a plan and then run — no re-preparing. Parameters still bound
+// stay bound across the switch, but the driver unbinds text, blob and [Pointer]
+// parameters after every execution, so pass the arguments again when running
+// it in the new mode. It must be called when the statement is reset / not
+// mid-run; SQLite returns an error otherwise.
 func (s *stmt) Explain(mode ExplainMode) error {
 	if s.pstmt == 0 {
 		return errors.New("sqlite: Explain on a finalized statement")

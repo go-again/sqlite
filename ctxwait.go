@@ -16,7 +16,7 @@ import (
 // modernc.org/sqlite.
 
 // waitConns maps a connection handle to its conn, so ctxBusyCallback and
-// canceledProgress find the call in progress. A connection registers on its
+// progressTrampoline find the call in progress. A connection registers on its
 // first call with a context; Close removes it (see dropHookHandlers).
 var waitConns sync.Map // uintptr (c.db) -> *conn
 
@@ -114,7 +114,14 @@ func (c *conn) withWaitCtx(ctx context.Context, f func() error) error {
 
 	prev := c.waitCtx
 	c.waitCtx = ctx
-	defer func() { c.waitCtx = prev }()
+	defer func() {
+		c.waitCtx = prev
+		// ctxBusyCallback may have set canceled; outside any cancelable call
+		// nothing reads it, so clear it rather than leave it for a later one.
+		if c.cancelDepth == 0 {
+			c.canceled.Store(0)
+		}
+	}()
 
 	c.ensureBusyHandler()
 	if err := f(); err != nil {

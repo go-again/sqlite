@@ -191,9 +191,8 @@ cross-build:
         export GOARCH=$(echo "$triple" | cut -d/ -f2); \
         printf "  %-18s " "$triple"; \
         ok=1; \
-        go build ./ ./fts/... ./vfs/... 2>/dev/null || ok=0; \
+        go build ./ ./fts/... ./vfs/... ./vec/... 2>/dev/null || ok=0; \
         for d in {{pubmods}}; do (cd "$d" && go build ./ 2>/dev/null) || ok=0; done; \
-        (go build ./vec/... 2>/dev/null || echo -n "(vec skipped) "); \
         [ "$ok" -eq 1 ] && echo "ok" || echo "FAILED"; \
     done
 

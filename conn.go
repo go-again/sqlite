@@ -20,6 +20,8 @@ import (
 	"modernc.org/libc"
 	"modernc.org/libc/sys/types"
 	sqlite3 "modernc.org/sqlite/lib"
+
+	"gosqlite.org/internal/cabi"
 )
 
 // errBindValueTooLarge is returned by the text/blob bind paths when the
@@ -57,11 +59,19 @@ type conn struct {
 	// canceled is set once the context of the call in progress is done: by
 	// the interrupt goroutine or by ctxBusyCallback. The progress handler
 	// reads it, so a cancel that lands before the statement's VM starts —
-	// which SQLite would discard as an interrupt — still stops it.
+	// which SQLite would discard as an interrupt — still stops it. It counts
+	// only while cancelDepth is positive, and is cleared when the outermost
+	// cancelable call (or wait-only scope) ends, so it never reaches a later
+	// call.
 	canceled atomic.Int32
 
 	// waitRegistered records that waitConns holds this conn (see ctxwait.go).
 	waitRegistered bool
+
+	// vfsUser is the name of the VFS this conn counts as a user of (see
+	// cabi.AcquireVFS), or "" for the default VFS. The VFS cannot close while
+	// the conn is open, even with no file of its own (:memory:).
+	vfsUser string
 
 	// cancelDepth counts nested calls with a cancelable context in progress;
 	// while positive the progress handler checks canceled (see control.go).
@@ -75,7 +85,7 @@ type conn struct {
 	integerTimeFormat string
 
 	// stmts caches prepared statements by trimmed SQL text. nil-safe (a nil
-	// *stmtCache reports "disabled"); applyQueryParams installs a populated
+	// *stmtCache reports "disabled"); parseQueryParams installs a populated
 	// one when _stmt_cache_size > 0. database/sql pins one goroutine per
 	// conn at a time so no locking is needed around the cache itself.
 	stmts *stmtCache
@@ -171,6 +181,13 @@ func newConn(dsn string) (*conn, error) {
 		tls:   libc.NewTLS(),
 		stmts: newStmtCache(defaultStmtCacheSize),
 	}
+	// Validate every connection parameter before the file is opened (and
+	// possibly created); apply them once it is.
+	applyParams, err := parseQueryParams(c, query)
+	if err != nil {
+		c.tls.Close()
+		return nil, err
+	}
 	// NOMUTEX: SQLite's per-connection mutex never kept two goroutines on
 	// one connection apart here — libc's recursive mutex identifies its owner
 	// by TLS, and every call on a connection runs on that connection's c.tls,
@@ -179,6 +196,12 @@ func newConn(dsn string) (*conn, error) {
 	// one goroutine at a time; the one cross-goroutine call, the context
 	// interrupt, uses sqlite3_interrupt, which is safe without it (see
 	// interrupt).
+	// Count as a user of a named VFS before opening, so it cannot close
+	// between sqlite3_open_v2 finding it and the conn being recorded.
+	if vfsName != "" {
+		cabi.AcquireVFS(vfsName)
+		c.vfsUser = vfsName
+	}
 	db, err := c.openV2(
 		dsn,
 		vfsName,
@@ -187,6 +210,7 @@ func newConn(dsn string) (*conn, error) {
 			sqlite3.SQLITE_OPEN_URI,
 	)
 	if err != nil {
+		c.releaseVFS()
 		c.tls.Close()
 		return nil, err
 	}
@@ -209,7 +233,7 @@ func newConn(dsn string) (*conn, error) {
 		return nil, err
 	}
 
-	if err = applyQueryParams(c, query); err != nil {
+	if err = applyParams(); err != nil {
 		c.Close()
 		return nil, err
 	}
@@ -1100,6 +1124,7 @@ func (c *conn) Close() (err error) {
 		c.dropHookHandlers()
 		unregisterConn(c.db)
 		c.db = 0
+		c.releaseVFS()
 		if closeErr != nil {
 			return closeErr
 		}
@@ -1110,6 +1135,14 @@ func (c *conn) Close() (err error) {
 		c.tls = nil
 	}
 	return nil
+}
+
+// releaseVFS ends the conn's use of its VFS (see vfsUser), once.
+func (c *conn) releaseVFS() {
+	if c.vfsUser != "" {
+		cabi.ReleaseVFS(c.vfsUser)
+		c.vfsUser = ""
+	}
 }
 
 // C documentation
@@ -1303,9 +1336,10 @@ func (c *conn) Query(query string, args []driver.Value) (dr driver.Rows, err err
 }
 
 func (c *conn) query(ctx context.Context, query string, args []driver.NamedValue) (r driver.Rows, err error) {
-	// Use newStmt directly. c.prepare wraps this, but we need the concrete *stmt type
-	// to manipulate the handle ownership below.
-	s, err := newStmt(c, query)
+	// Use newStmtContext directly, not c.prepare: we need the concrete *stmt type
+	// to manipulate the handle ownership below. The prepare's lock waits end
+	// with ctx, as ExecContext's do.
+	s, err := c.newStmtContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}

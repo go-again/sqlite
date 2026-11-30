@@ -22,7 +22,7 @@ Coverage matrix and status (✓ landed / ⚠ partial / ✗ deferred) lives at [`
 
 | Package | What it gives you |
 |---|---|
-| [`array`](array/) | Eponymous vtab that exposes a bound Go slice as a single-column SQL table. Two binding styles: transparent via `sqlite.Pointer(slice)` (preferred — SQLite's destructor releases on stmt finalize) or explicit `array.Bind(c, slice) → token, release()` for long-lived bindings. |
+| [`array`](array/) | Eponymous vtab that exposes a bound Go slice as a single-column SQL table. Two binding styles: transparent via `sqlite.Pointer(slice)` (preferred — released when the execution ends, no caller cleanup) or explicit `array.Bind(c, slice) → token, release()` for long-lived bindings. |
 | [`csv`](csv/) | Virtual table over RFC 4180 CSV files. `CREATE VIRTUAL TABLE name USING csv(filename='x.csv', header=on, schema='CREATE TABLE x(a INTEGER, b TEXT)')`. `csv.Register(c)` opens via `os.Open`; `csv.RegisterFS(c, fsys)` sandboxes to any `fs.FS`. |
 | [`regexp`](regexp/) | `regexp_like`, `regexp_count`, `regexp_instr`, `regexp_substr`, `regexp_replace`, and the binary `REGEXP` operator over Go's `regexp` (RE2 syntax). |
 | [`uuid`](uuid/) | `uuid([ver, ns, data])`, `gen_random_uuid`, `uuid_str/blob/extract_*` over `github.com/google/uuid`. v1 / v3 / v4 / v5 / v6 / v7 (DCE Security v2 not implemented). |

@@ -51,7 +51,7 @@ const (
 // translateMattnDSN takes a DSN query string (everything after "?") and
 // returns a normalized form where mattn-style `_*` flags are translated to
 // equivalent modernc-style flags (mostly `_pragma=…` values) understood by
-// applyQueryParams.
+// parseQueryParams.
 //
 // Aliases honored:
 //   - _foreign_keys, _fk            → PRAGMA foreign_keys=
@@ -141,7 +141,7 @@ func translateMattnDSN(query string) (string, error) {
 			if spec.boolish {
 				b, err := parseBoolish(v)
 				if err != nil {
-					return "", fmt.Errorf("%s=%q: %w", alias, v, err)
+					return "", fmt.Errorf("%s=%q: %w: %w", alias, v, ErrInvalidPragma, err)
 				}
 				v = "1"
 				if !b {
@@ -203,7 +203,7 @@ func translateMattnDSN(query string) (string, error) {
 		}
 	}
 
-	// _stmt_cache_size is read by applyQueryParams, where the cache lives on
+	// _stmt_cache_size is read by parseQueryParams, where the cache lives on
 	// the *conn. We only validate the integer here so a clearly-wrong DSN
 	// fails fast at translate time rather than waiting for conn-open.
 	if q.Has("_stmt_cache_size") {
@@ -238,7 +238,7 @@ func parseBoolish(s string) (bool, error) {
 
 // knownDSNFlags lists DSN flag names that pass strict-mode validation.
 // _stmt_cache_size configures the per-connection prepared-statement LRU
-// (see stmt_cache.go); applyQueryParams reads it.
+// (see stmt_cache.go); parseQueryParams reads it.
 var knownDSNFlags = map[string]bool{
 	// mattn/modernc `_*` flags — keyed off the exported constants.
 	FlagPragma:            true,

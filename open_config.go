@@ -45,7 +45,7 @@ func Open(cfg Config) (*DB, error) {
 	if cfg.Path == "" {
 		return nil, errors.New("sqlite: Config.Path is required")
 	}
-	if err := cfg.Pragmas.validate(); err != nil {
+	if err := cfg.Pragmas.Validate(); err != nil {
 		if cfg.VFSCloser != nil {
 			_ = cfg.VFSCloser.Close()
 		}
@@ -151,7 +151,13 @@ func OpenShared(name string) (*DB, error) {
 
 // Close drains the *sql.DB pool and then closes any [Config.VFSCloser]
 // (a VFS-providing package's teardown). Order matters: pool first, VFS
-// second. Idempotent.
+// second. Idempotent once it has succeeded.
+//
+// database/sql's Close does not wait for connections still in use — a held
+// *sql.Conn, an open Rows or Tx — so while one is, the VFS is still in use
+// and refuses to close (an error wrapping gosqlite.org/vfs.ErrInUse). Close
+// then reports that error and keeps the VFS: finish with those connections
+// and call Close again to release it.
 func (d *DB) Close() error {
 	if d == nil {
 		return nil
@@ -165,9 +171,11 @@ func (d *DB) Close() error {
 	}
 	if d.vfsCloser != nil {
 		if err := d.vfsCloser.Close(); err != nil {
+			// Keep it, so a later Close can retry once the VFS is free.
 			errs = append(errs, fmt.Errorf("sqlite: close VFS: %w", err))
+		} else {
+			d.vfsCloser = nil
 		}
-		d.vfsCloser = nil
 	}
 	return errors.Join(errs...)
 }
@@ -297,7 +305,7 @@ func BuildDSN(cfg Config) string {
 // Iteration order is deterministic: declared fields first, then Extra
 // keys in sorted order.
 func ApplyPragmas(db *sql.DB, p Pragmas) error {
-	if err := p.validate(); err != nil {
+	if err := p.Validate(); err != nil {
 		return err
 	}
 	for _, stmt := range pragmaStatements(p) {
@@ -416,11 +424,13 @@ func pragmaPairs(p Pragmas, fkOn string, emit func(name, value string)) {
 	}
 }
 
-// validate checks every typed field and Extra entry with the same guard the
-// connection applies to `_pragma` DSN values (see [ErrInvalidPragma]), so a
-// bad or injected value is reported before any file is opened or any
-// PRAGMA runs.
-func (p Pragmas) validate() error {
+// Validate checks every typed field and Extra entry with the same guard a
+// connection applies to `_pragma` DSN values, returning an error wrapping
+// [ErrInvalidPragma] for the first bad or injected value. [Open] and
+// [ApplyPragmas] call it before any file is opened or any PRAGMA runs; call it
+// directly to check a Pragmas built from configuration up front, or before
+// running one of its values as SQL yourself.
+func (p Pragmas) Validate() error {
 	for _, v := range pragmaURLValues(p) {
 		if err := validatePragma(v); err != nil {
 			return err

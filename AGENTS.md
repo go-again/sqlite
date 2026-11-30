@@ -54,6 +54,10 @@ vtab.go / module.go     virtual-table trampolines + CreateModule / CreateModuleS
 pointer.go              sqlite.Pointer for binding Go values into SQL params
 mutex.go                unlock_notify mutex wrapper
 dsn.go                  mattn `_*` DSN-flag translator
+pragma_guard.go         ErrInvalidPragma — validates every connection PRAGMA before anything is opened
+connector.go            AsConn (sees through Unwrap wrappers) + NewConnector / Driver.OpenConnector
+ctxwait.go              context-bounded lock waits: ctxBusyCallback, withWaitCtx
+durability*.go          process-wide Fdatasync / OFDLocking switches
 constants.go            SQLITE_* re-exports + ErrNo / ErrNoExtended
 compat_*.go             type aliases + reflective RegisterFunc / RegisterAggregator + conversion
 stmt_cache.go           per-conn prepared-stmt LRU + StmtCacheStats
@@ -88,7 +92,7 @@ Dot-prefixed top-level dirs (e.g. `.plans/`) are local-only working state, gitig
 2. **Two driver names, one singleton.** `sql.Register("sqlite", drv)` and `sql.Register("sqlite3", drv)` register the same `*Driver`; `RegisterFunction` / `RegisterConnectionHook` once affects both. Never register two separate instances under the two names.
 3. **The C-ABI boundary** (uintptr↔unsafe.Pointer, `internal/cabi`, named-field struct literals, the bump-time field-list recheck) — see [`dev/architecture.md`](dev/architecture.md). Don't restyle the casts; re-check the struct field lists by hand on every modernc bump.
 4. **database/sql pool semantics.** Hooks (Update/Authorizer/Trace/Commit/Rollback/PreUpdate) are **per-connection**; `db.Exec`/`db.Query` may pick any pooled conn. Tests installing a hook must pin the pool — `internal/testhelp.OpenPinned(t, dsn)` + `testhelp.RawConn(sc, fn)` is the canonical fixture.
-5. **sqlite-vec quirks.** `INSERT OR REPLACE` is not honored by vec0 (use `(*Table).Update`); vec0's column parser rejects quoted identifiers (we validate via `validIdent`); `LIMIT`/`k` must be inlined as a literal (the planner needs it visible alongside MATCH); metric keywords are `l1`/`l2`/`cosine` (`Dot` aliases L1); `modernc.org/sqlite/vec` isn't transpiled for every GOOS/GOARCH (CI tolerates `vec/` build failures).
+5. **sqlite-vec quirks.** `INSERT OR REPLACE` is not honored by vec0 (use `(*Table).Update`); vec0's column parser rejects quoted identifiers (we validate via `validIdent`); `LIMIT`/`k` must be inlined as a literal (the planner needs it visible alongside MATCH); metric keywords are `l1`/`l2`/`cosine` (`Dot` aliases L1).
 6. **SQLite version** is whatever `modernc.org/sqlite` ships — we don't pin or fork SQLite itself.
 7. **Userauth is dropped** upstream; we reject `_auth*` DSN flags with a clear error. Don't reintroduce it.
 
@@ -177,6 +181,9 @@ Always:
 | vtab xCreate/xConnect split | `module.go::CreateModuleSplit` (used by `ext/bloom`, `ext/spellfix1`) |
 | vtab authoring / query-plan helpers | `vtab.go::VTabDistinct` (+ `bestIndexRawCtx` stash) · `module.go::(*Conn).OverloadFunction` · `stmt.go::(*Stmt).Explain`/`IsExplain`; backlog for the rest in `.plans/plan-gosqlite-feature-backlog.md` |
 | vtab ctor runs on the EXECUTING conn | `vtab.go::vtabInstantiate` resolves the conn from the trampoline's db via `connForDB`, not the one captured at registration — else a per-conn-registered ctor's `declare_vtab` hits the wrong handle → `SQLITE_MISUSE`. Pinned by `vtab_ctor_conn_test.go` |
+| Connection PRAGMA validation (injection guard) | `pragma_guard.go::validatePragma`; applied before the file opens by `sqlite.go::parseQueryParams`, and by `open_config.go::Pragmas.Validate` |
+| Context cancellation of lock waits / statements | `ctxwait.go` (busy handler, `withWaitCtx`), `sqlite.go::interruptOnDone`, `control.go::progressTrampoline`, `conn.go::retry` |
+| VFS close safety (in use → `vfs.ErrInUse`) | `internal/cabi/vfsuse.go` — per-name user count (driver conns, wrapping VFSes) + `OpenGuard`; each VFS's `Close` / `vfs.Unregister` |
 | Remote / network-backend dispatch | `remote.go::RegisterRemoteScheme` + `driver.go::(*Driver).Open` (`remoteOpenerFor`) — the seam the quicSQL forwarding driver plugs into; the root gains no network dependency |
 | Shared SQL-identifier toolkit | `internal/sqlid/sqlid.go` |
 | gorm Dialector / AutoMigrate | `gorm/sqlite.go::Dialector` / `gorm/migrator.go::recreateTable` |
@@ -193,13 +200,12 @@ If you find yourself "fixing" any of these, stop and re-read — each is a delib
 - **`mutex.Lock(); mutex.Unlock()` with no body** (conn.go) — the documented `sqlite3_unlock_notify` handshake.
 - **`driver.Execer` / `driver.Queryer`** marked deprecated — we implement both deprecated and Context variants so `database/sql` finds them on any Go version. Keep both.
 - **Empty BLOB reads as an empty non-nil `[]byte`, never `nil`** — SQLite reports a zero-length BLOB with a NULL data pointer, but `nil` would scan like SQL NULL and fail `BLOB NOT NULL` on write-back. Rows and the pre-update hook both return `[]byte{}`; a NULL pointer with a non-zero length is out-of-memory and errors (`blob_test.go::TestBLOB_EmptyBLOB`, `values_test.go::TestEmptyBlob*`).
-- **Reused statements keep their non-pointer bindings** — `clearBindings` unbinds only text/blob/`Pointer` parameters, never `sqlite3_clear_bindings`: since SQLite 3.54 clearing makes a `col = ?` join/ORDER BY statement re-plan on every execution, silently defeating the statement cache (`bindings_test.go::TestBindingsDoNotForceReprepare`).
+- **Reused statements keep their non-pointer bindings** — `clearBindings` unbinds only text/blob/`Pointer` parameters, never `sqlite3_clear_bindings`: the bundled SQLite expires a statement whose plan depends on a bound value when that value is cleared, so clearing makes a `col = ?` join/ORDER BY statement re-plan on every execution, silently defeating the statement cache (`bindings_test.go::TestBindingsDoNotForceReprepare`).
 - **The progress-handler slot is shared** — SQLite allows one per connection; `progressTrampoline` serves both a user `SetProgressHandler` and the driver's cancel check (a cancel that lands before the VM starts is discarded by SQLite as an interrupt). Never call `sqlite3_progress_handler` directly — go through `installProgress` / `armCancelProgress` (`ctxwait_test.go::TestUserProgressHandlerSharesSlot`).
-- **BEGIN / COMMIT / ROLLBACK go through the statement path** (`tx.exec`), not `sqlite3_exec`, so they get the shared-cache retry and the context-bounded lock waits of `ctxwait.go`; Commit watches the `BeginTx` context, Rollback deliberately does not.
-- **Reach `*Conn` with `AsConn`, never a bare `dc.(*Conn)` in library code** — under `(*sql.Conn).Raw` the value may be an observability wrapper (built on `NewConnector` + `sql.OpenDB`); `AsConn` follows `Unwrap() driver.Conn`. Examples may keep the plain assertion: they open unwrapped databases (`connector_test.go::TestAsConnThroughWrapper`).
+- **BEGIN / COMMIT / ROLLBACK go through the statement path** (`tx.exec`), not `sqlite3_exec`, so they get the shared-cache retry and the context-bounded lock waits of `ctxwait.go`; Commit watches the `BeginTx` context, Rollback deliberately does not. They watch the context only while waiting and are never interrupted: SQLite checks for an interrupt after a COMMIT has taken effect, so an interrupt could report a durable transaction as failed (`ctxwait_test.go::TestCommitAfterCanceledStatementCommits`).
+- **Reach `*Conn` with `AsConn`, never a bare `dc.(*Conn)` in library code** — under `(*sql.Conn).Raw` the value may be an observability wrapper (built on `NewConnector` + `sql.OpenDB`); `AsConn` follows `Unwrap() driver.Conn`. Doc snippets and skills use `AsConn` too; examples may keep the plain assertion: they open unwrapped databases (`connector_test.go::TestAsConnThroughWrapper`).
 - **No `INSERT OR REPLACE` in `vec.Insert`** — vec0 rejects it; use `Update`. **`vec.KNN` inlines LIMIT as a literal** — the planner needs it.
 - **`TestLoadExtension_*` skipped under `-race` / darwin / windows** — modernc's `_sqlite3LoadExtension` pointer arithmetic trips checkptr; libc's dlopen/LoadLibraryW shims abort with "TODOTODO" before our error path. Opt-outs via `internal/raceskip` + `platform_test.go`. linux is fine.
-- **CI `build_all_targets` swallows a `vec/` build failure** — `modernc.org/sqlite/vec` isn't transpiled for every arch; the fallback lets us catch real regressions in the rest of the module.
 
 ---
 

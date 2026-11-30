@@ -100,7 +100,11 @@ func interruptOnDone(
 		var d int32
 		done = &d
 	}
-	c.canceled.Store(0)
+	// A nested call (SQL run from a Go function inside an outer statement on
+	// this connection) must not clear the outer call's cancel.
+	if c.cancelDepth == 0 {
+		c.canceled.Store(0)
+	}
 	c.registerWaitConn()
 	// SQLite clears an interrupt delivered before the statement's VM starts
 	// (for instance while its arguments are being bound), so the progress
@@ -147,6 +151,12 @@ func interruptOnDone(
 		close(donech)
 		c.disarmCancelProgress()
 		c.waitCtx = prevWaitCtx
+		// done is set, so the goroutine above can no longer set canceled.
+		// Clear it once the outermost cancelable call ends, so it cannot
+		// leak into a later call.
+		if c.cancelDepth == 0 {
+			c.canceled.Store(0)
+		}
 	}
 }
 
@@ -167,23 +177,27 @@ func getVFSName(query string) (r string, err error) {
 	return r, nil
 }
 
-func applyQueryParams(c *conn, query string) error {
+// parseQueryParams validates every connection parameter in query and returns
+// a function that applies them to c once its database is open. newConn calls
+// it before opening the file, so a rejected parameter leaves the file as it
+// found it — not even created. A PRAGMA such as journal_mode=WAL persists in
+// the database file the moment it runs, so applying as we go would let a DSN
+// rejected for a later parameter still change the file. The returned apply
+// runs the PRAGMAs and then the connection-field updates; only a PRAGMA SQLite
+// itself rejects while running can still fail midway.
+func parseQueryParams(c *conn, query string) (apply func() error, err error) {
 	q, err := url.ParseQuery(query)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	// Validate every parameter before applying any of them. A PRAGMA such as
-	// journal_mode=WAL persists in the database file the moment it runs, so
-	// applying as we go would let a DSN rejected for a later parameter still
-	// change the file. Phase one parses and checks everything, collecting the
-	// connection-field updates as setters; phase two runs the PRAGMAs and then
-	// the setters. Only a PRAGMA SQLite itself rejects while running can
-	// still fail midway.
 	a := append([]string(nil), q["_pragma"]...)
 	for _, v := range a {
 		if err := validatePragma(v); err != nil {
-			return err
+			return nil, err
+		}
+		if err := openSchemaOK(v); err != nil {
+			return nil, err
 		}
 	}
 
@@ -192,7 +206,7 @@ func applyQueryParams(c *conn, query string) error {
 	if v := q.Get("_time_format"); v != "" {
 		f, ok := writeTimeFormats[v]
 		if !ok {
-			return fmt.Errorf("unknown _time_format %q", v)
+			return nil, fmt.Errorf("unknown _time_format %q", v)
 		}
 		setters = append(setters, func() { c.writeTimeFormat = f })
 	}
@@ -203,7 +217,7 @@ func applyQueryParams(c *conn, query string) error {
 		case "unix_micro":
 		case "unix_nano":
 		default:
-			return fmt.Errorf("unknown _time_integer_format %q", v)
+			return nil, fmt.Errorf("unknown _time_integer_format %q", v)
 		}
 		setters = append(setters, func() { c.integerTimeFormat = v })
 	}
@@ -211,7 +225,7 @@ func applyQueryParams(c *conn, query string) error {
 	if v := q.Get("_timezone"); v != "" {
 		loc, err := time.LoadLocation(v)
 		if err != nil {
-			return fmt.Errorf("unknown _timezone %q: %w", v, err)
+			return nil, fmt.Errorf("unknown _timezone %q: %w", v, err)
 		}
 		setters = append(setters, func() { c.loc = loc })
 	}
@@ -219,7 +233,7 @@ func applyQueryParams(c *conn, query string) error {
 	if v := q.Get("_txlock"); v != "" {
 		lower := strings.ToLower(v)
 		if lower != "deferred" && lower != "immediate" && lower != "exclusive" {
-			return fmt.Errorf("unknown _txlock %q", v)
+			return nil, fmt.Errorf("unknown _txlock %q", v)
 		}
 		setters = append(setters, func() { c.beginMode = v })
 	}
@@ -227,7 +241,7 @@ func applyQueryParams(c *conn, query string) error {
 	if v := q.Get("_inttotime"); v != "" {
 		onoff, err := strconv.ParseBool(v)
 		if err != nil {
-			return fmt.Errorf("unknown _inttotime %q, must be 1, t, T, TRUE, true, True, 0, f, F, FALSE, false, False",
+			return nil, fmt.Errorf("unknown _inttotime %q, must be 1, t, T, TRUE, true, True, 0, f, F, FALSE, false, False",
 				v)
 		}
 		setters = append(setters, func() { c.intToTime = onoff })
@@ -236,7 +250,7 @@ func applyQueryParams(c *conn, query string) error {
 	if v := q.Get("_texttotime"); v != "" {
 		onoff, err := strconv.ParseBool(v)
 		if err != nil {
-			return fmt.Errorf("unknown _texttotime %q, must be 1, t, T, TRUE, true, True, 0, f, F, FALSE, false, False",
+			return nil, fmt.Errorf("unknown _texttotime %q, must be 1, t, T, TRUE, true, True, 0, f, F, FALSE, false, False",
 				v)
 		}
 		setters = append(setters, func() { c.textToTime = onoff })
@@ -249,10 +263,10 @@ func applyQueryParams(c *conn, query string) error {
 	if v := q.Get("_stmt_cache_size"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
-			return fmt.Errorf("_stmt_cache_size: %w", err)
+			return nil, fmt.Errorf("_stmt_cache_size: %w", err)
 		}
 		if n < 0 {
-			return fmt.Errorf("_stmt_cache_size: must be >= 0, got %d", n)
+			return nil, fmt.Errorf("_stmt_cache_size: must be >= 0, got %d", n)
 		}
 		setters = append(setters, func() {
 			// drainAll before swap so the previously installed default
@@ -282,15 +296,17 @@ func applyQueryParams(c *conn, query string) error {
 
 		return x < y
 	})
-	for _, v := range a {
-		if _, err := c.exec(context.Background(), "pragma "+v, nil); err != nil {
-			return err
+	return func() error {
+		for _, v := range a {
+			if _, err := c.exec(context.Background(), "pragma "+v, nil); err != nil {
+				return err
+			}
 		}
-	}
-	for _, set := range setters {
-		set()
-	}
-	return nil
+		for _, set := range setters {
+			set()
+		}
+		return nil
+	}, nil
 }
 
 func unlockNotify(t *libc.TLS, ppArg uintptr, nArg int32) {

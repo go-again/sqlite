@@ -28,6 +28,7 @@ type FS struct {
 	tls    *libc.TLS
 	token  uintptr
 	closed atomic.Bool
+	guard  cabi.OpenGuard // orders xOpen against Close
 	mu     sync.Mutex
 	memDBs map[string]*memDB // shared (leading-/) DBs
 }
@@ -142,9 +143,10 @@ func New(_ Options) (name string, fs *FS, err error) {
 func (f *FS) Name() string { return f.name }
 
 // Close unregisters the VFS and releases every named DB it hosted. It
-// refuses, with an error wrapping [vfs.ErrInUse], while a database opened
-// through this VFS still has files open — close those databases first; the
-// VFS and its contents stay intact. Idempotent once it has succeeded.
+// refuses, with an error wrapping [vfs.ErrInUse], while the VFS is in use: a
+// database opened through it still has files open, or a connection this
+// module's driver opened on it is still open (even with no file). Close those
+// first; the VFS and its contents stay intact. Idempotent once it has succeeded.
 func (f *FS) Close() error {
 	stateMu.Lock()
 	defer stateMu.Unlock()
@@ -153,12 +155,18 @@ func (f *FS) Close() error {
 	}
 	// Open files call through the C VFS struct freed below, and their
 	// contents live in f.memDBs, which Close discards.
-	if f.hasOpenFiles() {
+	// Every user — an open file or a connection with none (temp files,
+	// clock, randomness) — reaches the C struct. The guard waits out an
+	// xOpen in progress and fails later ones.
+	var rc int32
+	if !f.guard.Close(func() bool {
+		return cabi.UnregisterIfUnused(f.name, f.hasOpenFiles,
+			func() { rc = sqlite3.Xsqlite3_vfs_unregister(f.tls, f.cvfs) })
+	}) {
 		return fmt.Errorf("mvcc: Close %q: %w", f.name, vfs.ErrInUse)
 	}
 	f.closed.Store(true)
 
-	rc := sqlite3.Xsqlite3_vfs_unregister(f.tls, f.cvfs)
 	unregisterFS(f.token)
 	libc.Xfree(f.tls, f.cvfs)
 	libc.Xfree(f.tls, f.cname)

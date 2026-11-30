@@ -294,3 +294,107 @@ func TestUserProgressHandlerSharesSlot(t *testing.T) {
 		t.Fatal("progress handler still called after removal")
 	}
 }
+
+// TestCancelDoesNotLeakIntoNextCall: with a user progress handler installed
+// (so the progress slot stays set between calls), a call that ends because
+// its context is done must not leave the next call — one without a cancelable
+// context — interrupted.
+func TestCancelDoesNotLeakIntoNextCall(t *testing.T) {
+	_, _, c := withSQLite3Conn(t, ":memory:")
+	c.SetProgressHandler(1, func() bool { return false })
+	defer c.SetProgressHandler(0, nil)
+	const long = `WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM n WHERE v < 50000000) SELECT count(*) FROM n`
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := c.ExecContext(ctx, long, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("long statement = %v, want DeadlineExceeded", err)
+	}
+	if _, err := c.ExecContext(context.Background(), `CREATE TABLE z(x)`, nil); err != nil {
+		t.Fatalf("statement after a canceled call = %v, want nil", err)
+	}
+}
+
+// TestCommitAfterCanceledStatementCommits: a statement in a transaction that
+// ends with its context must not make the transaction's COMMIT report failure
+// for a transaction it committed.
+func TestCommitAfterCanceledStatementCommits(t *testing.T) {
+	db := ctxTestDB(t, filepath.Join(t.TempDir(), "x.db"), "")
+	if _, err := db.Exec(`CREATE TABLE t(x)`); err != nil {
+		t.Fatal(err)
+	}
+	sc, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sc.Close()
+	if err := sc.Raw(func(dc any) error {
+		c, _ := AsConn(dc)
+		c.SetProgressHandler(1, func() bool { return false })
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := sc.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(`INSERT INTO t VALUES (77)`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, _ = tx.ExecContext(ctx, `WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM n WHERE v < 50000000) SELECT count(*) FROM n`)
+	commitErr := tx.Commit()
+
+	var n int
+	if err := sc.QueryRowContext(context.Background(), `SELECT count(*) FROM t WHERE x = 77`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if commitErr != nil && n == 1 {
+		t.Fatalf("Commit = %v, but the row was committed", commitErr)
+	}
+	if commitErr != nil {
+		t.Fatalf("Commit = %v, want nil", commitErr)
+	}
+}
+
+// TestQueryPrepareWaitEndsWithContext: QueryContext's prepare waits for a
+// shared-cache schema lock under the call's context, as ExecContext does.
+func TestQueryPrepareWaitEndsWithContext(t *testing.T) {
+	dsn := "file:ctxqp" + t.Name() + "?mode=memory&cache=shared"
+	open := func() *sql.DB {
+		db, err := sql.Open(DriverName, dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		db.SetMaxOpenConns(1)
+		t.Cleanup(func() { db.Close() })
+		return db
+	}
+	a, b := open(), open()
+	if _, err := a.Exec(`CREATE TABLE t(x)`); err != nil {
+		t.Fatal(err)
+	}
+	ca, err := a.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ca.Close()
+	// An uncommitted schema change holds the shared cache's schema lock, so
+	// preparing any statement on b waits.
+	if _, err := ca.ExecContext(context.Background(), `BEGIN; CREATE TABLE u(y)`); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = ca.ExecContext(context.Background(), `ROLLBACK`) }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	rows, err := b.QueryContext(ctx, `SELECT * FROM t`)
+	if err == nil {
+		rows.Close()
+	}
+	assertCtxEnded(t, "QueryContext prepare wait", start, err, context.DeadlineExceeded)
+}

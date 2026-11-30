@@ -58,6 +58,19 @@ func validatePragma(v string) error {
 	return nil
 }
 
+// openSchemaOK checks the schema qualifier of a PRAGMA a connection runs as it
+// opens, where the only schemas are main and temp: any other would pass
+// validatePragma and then fail while running, after the PRAGMAs before it
+// have already changed the file. v has passed validatePragma.
+func openSchemaOK(v string) error {
+	name, _, _ := splitPragma(v)
+	schema, _, qualified := strings.Cut(name, ".")
+	if !qualified || strings.EqualFold(schema, "main") || strings.EqualFold(schema, "temp") {
+		return nil
+	}
+	return fmt.Errorf("%w: %q: schema %q does not exist when a connection opens (only main and temp do)", ErrInvalidPragma, v, schema)
+}
+
 // splitPragma splits `name`, `name(value)` or `name=value` into the name and
 // the (trimmed) value, which is "" for the bare form. Trailing semicolons and
 // whitespace are allowed; anything else after the value is not.

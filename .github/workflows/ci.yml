@@ -137,18 +137,14 @@ jobs:
         env:
           GOOS:   ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
-          # modernc.org/sqlite/vec is only transpiled for the same OS set we
-          # build the package on (linux/darwin/freebsd/openbsd/windows).
-          # `go build ./vec/...` on excluded targets fails because the
-          # underlying lib hasn't been generated there; the `|| true` is
-          # deliberate so the cross-build matrix doesn't fail on platforms
-          # we never claimed to support for vec.
+          # modernc.org/sqlite/vec is transpiled for every target in this
+          # matrix, so a vec build failure is a real regression.
           CGO_ENABLED: '0'
         run: |
           go build ./
           go build ./fts/...
           go build ./vfs/...
-          go build ./vec/... || echo "vec not supported on ${GOOS}/${GOARCH} — skipping"
+          go build ./vec/...
           # Cross-build every PUBLISHED sub-module (own go.mod, module path
           # gosqlite.org/<sub> — gorm, blobstore, vfs/crypto). Discovered, not
           # hand-listed; mirrors `just cross-build`'s pubmods loop. Build the

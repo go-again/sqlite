@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -167,6 +168,7 @@ func TestRejectedDSNLeavesFileUnchanged(t *testing.T) {
 		"_journal_mode=wal&_time_format=bogus",
 		"_pragma=journal_mode(wal)&_timezone=Not/AZone",
 		"_journal_mode=wal&_synchronous=bogus",
+		"_pragma=journal_mode(wal)&_pragma=nosuch.cache_size(1)",
 	} {
 		t.Run(query, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "x.db")
@@ -179,6 +181,9 @@ func TestRejectedDSNLeavesFileUnchanged(t *testing.T) {
 			db.Close()
 			if err == nil {
 				t.Fatal("open succeeded, want an error")
+			}
+			if strings.Contains(query, "nosuch") && !errors.Is(err, ErrInvalidPragma) {
+				t.Fatalf("unknown schema = %v, want ErrInvalidPragma", err)
 			}
 
 			check, err := sql.Open(DriverName, path)
@@ -209,5 +214,49 @@ func TestShorthandValuesValidated(t *testing.T) {
 		if flag := query[:strings.IndexByte(query, '=')]; !strings.Contains(err.Error(), flag) {
 			t.Errorf("error %q does not name the flag %s", err, flag)
 		}
+	}
+}
+
+// TestRejectedDSNCreatesNoFile checks that every connection parameter is
+// validated before the database file is opened: a rejected DSN for a path
+// that does not exist leaves nothing behind.
+func TestRejectedDSNCreatesNoFile(t *testing.T) {
+	for _, query := range []string{
+		"_pragma=synchronous(bogus)",
+		"_pragma=x(1)%3Bselect%201",
+		"_pragma=nosuch.cache_size(1)",
+		"_synchronous=bogus",
+		"_txlock=bogus",
+		"_time_format=bogus",
+		"_stmt_cache_size=-1",
+	} {
+		t.Run(query, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "new.db")
+			db, err := sql.Open(DriverName, "file:"+path+"?"+query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = db.Ping()
+			db.Close()
+			if err == nil {
+				t.Fatal("open succeeded, want an error")
+			}
+			if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("rejected DSN (%v) left a file behind (stat: %v)", err, statErr)
+			}
+		})
+	}
+}
+
+// TestBoolShorthandWrapsErrInvalidPragma: a boolean shorthand with a value
+// that is not a boolean is an invalid PRAGMA like any other.
+func TestBoolShorthandWrapsErrInvalidPragma(t *testing.T) {
+	db, err := sql.Open(DriverName, "file:"+filepath.Join(t.TempDir(), "x.db")+"?_fk=maybe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.Ping(); !errors.Is(err, ErrInvalidPragma) {
+		t.Fatalf("_fk=maybe = %v, want ErrInvalidPragma", err)
 	}
 }

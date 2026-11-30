@@ -95,9 +95,11 @@ func releasePointer(token uintptr) {
 
 // pointerDestructorTrampoline matches the C signature
 // `void (*)(void *)` that sqlite3_bind_pointer expects for its
-// destructor argument. SQLite invokes it on overwrite, clear_bindings,
-// or finalize — releasing the registry slot deterministically without
-// relying on Go GC.
+// destructor argument. SQLite invokes it when the parameter is rebound or
+// unbound — the driver unbinds Pointer parameters after every execution (see
+// clearBindings) — on clear_bindings or finalize, and when bind_pointer itself
+// fails, releasing the registry slot deterministically without relying on Go
+// GC.
 func pointerDestructorTrampoline(_ *libc.TLS, p uintptr) {
 	releasePointer(p)
 }
@@ -133,8 +135,9 @@ func (c *conn) bindPointerValue(pstmt uintptr, idx1 int, p *pointerArg) error {
 	rc := sqlite3.Xsqlite3_bind_pointer(c.tls, pstmt, int32(idx1),
 		token, pointerTypeTag, pointerDestructorPtr)
 	if rc != sqlite3.SQLITE_OK {
-		// SQLite did not accept the binding; the destructor will NOT
-		// run. Drop the registry entry ourselves.
+		// SQLite runs the destructor even when it rejects the binding;
+		// releasing again is a harmless map delete, kept so the slot is
+		// gone whatever SQLite does.
 		releasePointer(token)
 		return c.errstr(rc)
 	}

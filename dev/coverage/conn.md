@@ -85,10 +85,11 @@ A call's context ends not just a running statement (via `sqlite3_interrupt`) but
 | Wait / case | Mechanism | Test |
 |---|---|---|
 | Lock wait under `busy_timeout` (any `ExecContext` / `QueryContext` / `PrepareContext`) | `ctxBusyCallback` replaces SQLite's default busy callback with the same retry schedule plus a context check (`sqlite3_busy_handler`); a user `RegisterBusyHandler` is left alone | `TestBusyWaitEndsWithContext` |
-| `Tx.Commit` waiting for a reader's lock | `tx` keeps the `BeginTx` context; COMMIT runs under it (Rollback deliberately does not) | `TestCommitWaitEndsWithBeginTxContext` |
+| `Tx.Commit` waiting for a reader's lock | `tx` keeps the `BeginTx` context; COMMIT runs under it (Rollback deliberately does not). BEGIN/COMMIT/ROLLBACK watch the context only while waiting and are never interrupted, since SQLite checks for an interrupt after the COMMIT has taken effect | `TestCommitWaitEndsWithBeginTxContext`, `TestCommitAfterCanceledStatementCommits` |
 | `Rows.Next` / `Rows.Close` finishing an autocommit write (`INSERT … RETURNING`) | rows keep the query's context for their steps and reset/finalize | `TestRowsWaitEndsWithContext` |
 | `PrepareContext` / `BeginTx` with an already-done context | fail at once with the context's error | `TestDoneContextFailsFast` |
-| Cancel landing before the statement's VM starts (e.g. while binding) — SQLite discards that interrupt | progress handler checks a canceled flag every 1000 VM steps during a cancelable call, sharing the slot with `SetProgressHandler` | `TestCanceledStopsStatementViaProgress`, `TestUserProgressHandlerSharesSlot` |
+| `QueryContext`'s own prepare waiting for a shared-cache schema lock | prepares through `newStmtContext`, as `ExecContext` does | `TestQueryPrepareWaitEndsWithContext` |
+| Cancel landing before the statement's VM starts (e.g. while binding) — SQLite discards that interrupt | progress handler checks a canceled flag every 1000 VM steps during a cancelable call, sharing the slot with `SetProgressHandler`; the flag counts only during a cancelable call and is cleared when it ends, so it cannot interrupt a later call | `TestCanceledStopsStatementViaProgress`, `TestUserProgressHandlerSharesSlot`, `TestCancelDoesNotLeakIntoNextCall` |
 | Shared-cache table lock (`SQLITE_LOCKED_SHAREDCACHE`), where `busy_timeout` does not apply | `retry`'s unlock-notify wait is also woken by `context.AfterFunc`; BEGIN/COMMIT/ROLLBACK go through the statement path, so BEGIN waits instead of failing with 262 | `TestSharedCacheWaitEndsWithContext` |
 
 ## Lazy collation registration — [`collation_needed.go`](../../collation_needed.go)
@@ -116,12 +117,12 @@ Methods on `*FunctionContext` (the value passed to scalar / aggregate / window c
 
 All per-connection callbacks (WAL hook, progress handler, busy handler, rtree geometry/query, collation-needed, FTS5 tokenizer factory) are stored in process-global registries keyed by `c.db` / a minted id and drained in `(*conn).dropHookHandlers` on Close — see [`hooks.go`](../../hooks.go).
 
-Last reviewed against the transpiled SQLite conn-method surface on 2026-06-13.
-
 ## Connectors & connection wrappers — [`connector.go`](../../connector.go)
 
 | Symbol | What it does | Test |
 |---|---|---|
 | `NewConnector(dsn)` | `driver.Connector` over the registered driver, for `sql.OpenDB` — the hook observability wrappers (otelsql, …) build on; equivalent to `sql.Open("sqlite", dsn)` for opening | `TestNewConnectorOpenDB` |
-| `(*Driver).OpenConnector(dsn)` | `driver.DriverContext` — a caller-constructed (mattn-style) Driver gets a Connector, `ConnectHook` / `Extensions` included; `sql.Open` now goes through it | `TestDriverOpenConnector` |
+| `(*Driver).OpenConnector(dsn)` | `driver.DriverContext` — a caller-constructed (mattn-style) Driver gets a Connector, `ConnectHook` / `Extensions` included. `sql.Open` goes through it, so a malformed DSN query string or conflicting `vfs` parameters fail at `sql.Open` (nil `*sql.DB`) rather than at first use | `TestDriverOpenConnector` |
 | `AsConn(driverConn)` | the `*Conn` behind `(*sql.Conn).Raw`'s value, following `Unwrap() driver.Conn` (bounded depth); every in-module per-conn helper (`Limit`, `Serialize`, `Deserialize`, `PinConn`, blobstore) uses it, so they work behind a wrapper | `TestAsConnThroughWrapper`, `TestAsConnRejects` |
+
+Last reviewed against the transpiled SQLite conn-method surface on 2026-11-29.

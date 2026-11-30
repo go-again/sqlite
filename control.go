@@ -98,8 +98,14 @@ func (c *conn) disarmCancelProgress() {
 // int (*)(void *pArg). It stops the statement once the context of the call in
 // progress is canceled, and otherwise calls the user's handler, if any.
 func progressTrampoline(tls *libc.TLS, pArg uintptr) int32 {
-	if v, ok := waitConns.Load(pArg); ok && v.(*conn).canceled.Load() != 0 {
-		return 1
+	// canceled counts only while a cancelable call is in progress: a flag left
+	// by a call that has returned must not stop a later statement. The
+	// callback runs on the goroutine stepping the statement, which owns
+	// cancelDepth.
+	if v, ok := waitConns.Load(pArg); ok {
+		if c := v.(*conn); c.cancelDepth > 0 && c.canceled.Load() != 0 {
+			return 1
+		}
 	}
 	xProgressHandlers.mu.RLock()
 	up, ok := xProgressHandlers.m[pArg]

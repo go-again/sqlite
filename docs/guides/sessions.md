@@ -12,7 +12,7 @@ The SESSION extension records the changes made on a database into a **changeset*
 ```go
 sc, _ := db.Conn(ctx)
 sc.Raw(func(dc any) error {
-	c := dc.(*sqlite.Conn)
+	c, _ := sqlite.AsConn(dc)
 	sess, _ := c.CreateSession("main")
 	defer sess.Close()
 	sess.Attach("")            // track all tables (or a specific table name)

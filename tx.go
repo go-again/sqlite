@@ -3,7 +3,6 @@ package sqlite // import "gosqlite.org"
 import (
 	"context"
 	"database/sql/driver"
-	"sync/atomic"
 
 	sqlite3 "modernc.org/sqlite/lib"
 )
@@ -78,9 +77,12 @@ func (t *tx) Rollback() (err error) {
 // that with a shared cache it waits for the lock another connection holds, as
 // any statement does, rather than failing at once with
 // SQLITE_LOCKED_SHAREDCACHE, and ends that wait (and a busy_timeout wait) once
-// ctx is done. A statement that has run is reported as a success even if ctx
-// is done by then: a BEGIN that took effect must reach database/sql as a
-// transaction, which it then rolls back for the done context.
+// ctx is done. Only those waits watch ctx: the statement is never interrupted,
+// because SQLite checks for an interrupt after a COMMIT or BEGIN has taken
+// effect, and an interrupted-but-committed COMMIT would report a failure for a
+// transaction that is durable. A statement that has run is therefore reported
+// as a success even if ctx is done by then: a BEGIN that took effect reaches
+// database/sql as a transaction, which it then rolls back for the done context.
 func (t *tx) exec(ctx context.Context, sql string) (err error) {
 	s, err := t.c.newStmtContext(ctx, sql)
 	if err != nil {
@@ -97,16 +99,8 @@ func (t *tx) exec(ctx context.Context, sql string) (err error) {
 		return err
 	}
 
-	if ctx != nil && ctx.Done() != nil {
-		var done int32
-		defer interruptOnDone(ctx, t.c, &done)()
-		defer func() {
-			if err != nil && (atomic.LoadInt32(&done) != 0 || t.c.canceled.Load() != 0) {
-				err = ctx.Err()
-			}
-		}()
-	}
-
-	_, err = t.c.step(s.pstmt)
-	return err
+	return t.c.withWaitCtx(ctx, func() error {
+		_, err := t.c.step(s.pstmt)
+		return err
+	})
 }

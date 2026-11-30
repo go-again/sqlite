@@ -9,7 +9,7 @@ import (
 )
 
 // TestTranslateMattnDSN_PragmaAliases verifies each mattn-style `_*` alias
-// rewrites into the matching _pragma=… form that applyQueryParams understands.
+// rewrites into the matching _pragma=… form that parseQueryParams understands.
 func TestTranslateMattnDSN_PragmaAliases(t *testing.T) {
 	cases := []struct {
 		name string
@@ -113,7 +113,7 @@ func TestTranslateMattnDSN_MutexHonest(t *testing.T) {
 
 // TestTranslateMattnDSN_StmtCacheSize asserts the DSN-translation half of
 // the contract: integer validation and strict-mode acceptance. The flag is
-// preserved through to applyQueryParams so the *conn can read it (the
+// preserved through to parseQueryParams so the *conn can read it (the
 // cache lives on the conn, not on the parsed DSN).
 func TestTranslateMattnDSN_StmtCacheSize(t *testing.T) {
 	out, err := translateMattnDSN("_stmt_cache_size=100")
@@ -121,7 +121,7 @@ func TestTranslateMattnDSN_StmtCacheSize(t *testing.T) {
 		t.Fatalf("valid integer: %v", err)
 	}
 	if !strings.Contains(out, "_stmt_cache_size=100") {
-		t.Errorf("flag should be preserved for applyQueryParams; got %q", out)
+		t.Errorf("flag should be preserved for parseQueryParams; got %q", out)
 	}
 
 	if _, err := translateMattnDSN("_stmt_cache_size=banana"); err == nil {

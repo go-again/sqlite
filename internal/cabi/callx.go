@@ -73,3 +73,18 @@ func CallXSectorSize(tls *libc.TLS, fp, pFile uintptr) int32 {
 func CallXOpen(tls *libc.TLS, fp, pVfs, zName, pFile uintptr, flags int32, pOutFlags uintptr) int32 {
 	return AsFunc[func(*libc.TLS, uintptr, uintptr, uintptr, int32, uintptr) int32](fp)(tls, pVfs, zName, pFile, flags, pOutFlags)
 }
+
+// CallXDelete invokes the xDelete slot on a wrapped VFS.
+func CallXDelete(tls *libc.TLS, fp, pVfs, zName uintptr, syncDir int32) int32 {
+	return AsFunc[func(*libc.TLS, uintptr, uintptr, int32) int32](fp)(tls, pVfs, zName, syncDir)
+}
+
+// CallXAccess invokes the xAccess slot on a wrapped VFS.
+func CallXAccess(tls *libc.TLS, fp, pVfs, zName uintptr, flags int32, pResOut uintptr) int32 {
+	return AsFunc[func(*libc.TLS, uintptr, uintptr, int32, uintptr) int32](fp)(tls, pVfs, zName, flags, pResOut)
+}
+
+// CallXFullPathname invokes the xFullPathname slot on a wrapped VFS.
+func CallXFullPathname(tls *libc.TLS, fp, pVfs, zName uintptr, nOut int32, zOut uintptr) int32 {
+	return AsFunc[func(*libc.TLS, uintptr, uintptr, int32, uintptr) int32](fp)(tls, pVfs, zName, nOut, zOut)
+}

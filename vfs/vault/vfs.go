@@ -63,23 +63,31 @@ type VFS struct {
 	mainReadOnly     bool // resolved read-only state of the main-DB open (guarded by cipherMu)
 	preserveNewFiles bool
 	preserve         *preservedKey
+
+	// closeMu serializes Close; closed records that it has succeeded. name
+	// itself never changes, so Name stays safe to call concurrently.
+	closeMu sync.Mutex
+	closed  bool
 }
 
 // Name is the registered VFS name, for use as sqlite.Config.VFS.
 func (v *VFS) Name() string { return v.name }
 
 // Close unregisters the VFS. It refuses, with an error wrapping
-// [vfs.ErrInUse], while a database opened through the VFS still has files
-// open; the VFS stays registered, so close those databases and call Close
-// again. Once it has succeeded, further calls are no-ops.
+// [vfs.ErrInUse], while the VFS is in use — a database opened through it still
+// has files open, or a connection opened on it is still open; the VFS stays
+// registered, so close those and call Close again. Once it has succeeded,
+// further calls are no-ops. Close is safe for concurrent use.
 func (v *VFS) Close() error {
-	if v.name == "" {
+	v.closeMu.Lock()
+	defer v.closeMu.Unlock()
+	if v.closed {
 		return nil
 	}
 	if err := vfs.Unregister(v.name); err != nil {
 		return err
 	}
-	v.name = ""
+	v.closed = true
 	return nil
 }
 
@@ -823,6 +831,13 @@ func Open(cfg sqlite.Config, opts Options) (*sqlite.DB, error) {
 // VFS — a VACUUM INTO target — seal to the first-opened database's key and
 // membership; only [CompactLogical] sets it. The caller has already validated cfg.
 func openThroughVault(cfg sqlite.Config, opts Options, preserveNewFiles bool) (*sqlite.DB, error) {
+	// journal_mode and auto_vacuum are taken out of cfg below and run as SQL
+	// text after the open, outside sqlite.Open's own check, so validate the
+	// whole set here, before anything is registered or opened: a value such as
+	// "delete; DROP TABLE t" must fail, not run.
+	if err := cfg.Pragmas.Validate(); err != nil {
+		return nil, fmt.Errorf("vault: %w", err)
+	}
 	v, err := NewVFS(opts)
 	if err != nil {
 		return nil, err

@@ -5,7 +5,7 @@ description: Use when the task needs encryption at rest, storing a database comp
 
 # Encryption, checksums & in-memory VFSes
 
-All of these are VFSes registered under a name, referenced from the DSN via `?vfs=<name>`. Keep the returned `*FS` handle alive and `defer fs.Close()` right after creating it, so it runs after the database's `Close`: `fs.Close()` refuses with `vfs.ErrInUse` while a database opened through the VFS is still open, leaving the VFS registered and usable.
+All of these are VFSes registered under a name, referenced from the DSN via `?vfs=<name>`. Keep the returned `*FS` handle alive and `defer fs.Close()` right after creating it, so it runs after the database's `Close`: `fs.Close()` refuses with `vfs.ErrInUse` while a connection opened on the VFS is still open (in-memory ones included) or another VFS wraps it, leaving the VFS registered and usable — so close stacked VFSes top layer first.
 
 ## Encryption at rest
 
@@ -29,7 +29,7 @@ import "gosqlite.org/vfs/cksm"
 name, fs, _ := cksm.New(cksm.Options{}); defer fs.Close()
 db, _ := sql.Open("sqlite", "file:db.db?vfs="+name)
 sc, _ := db.Conn(ctx)
-sc.Raw(func(d any) error { return d.(*sqlite.Conn).EnableChecksums("main") })
+sc.Raw(func(d any) error { c, _ := sqlite.AsConn(d); return c.EnableChecksums("main") })
 ```
 
 A flipped bit then surfaces as `SQLITE_IOERR_DATA` on read. Stack under crypto via `crypto.Options{WrapVFS: cksmName}` for checksum-then-encrypt.

@@ -1,7 +1,6 @@
 package vfs
 
 import (
-	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -9,18 +8,22 @@ import (
 
 	"modernc.org/libc"
 	sqlite3 "modernc.org/sqlite/lib"
+	mvfs "modernc.org/sqlite/vfs"
 
 	"gosqlite.org/internal/cabi"
 )
 
 // ErrInUse is returned, wrapped, when a VFS is asked to close or unregister
-// while a database opened through it still has files open. The VFS stays
-// registered and usable; close the databases first, then the VFS. Closing it
-// anyway would free memory the open files still call through, so this is
-// refused rather than deferred. Every VFS in this module tree reports it:
-// [Unregister] here, and the Close methods of vfs/crypto, vfs/cksm, vfs/memdb
-// and vfs/mvcc.
-var ErrInUse = errors.New("vfs: VFS still has open files")
+// while it is in use: a database opened through it still has files open, a
+// connection this module's driver opened on it is still open (even an
+// in-memory one, with no file), or another VFS wraps it. The VFS stays
+// registered and usable; close those first, then the VFS. Closing it anyway
+// would free memory they still call through, so this is refused rather than
+// deferred. Every VFS in this module tree reports it: [Unregister] here, the
+// Close methods of vfs/crypto, vfs/cksm, vfs/memdb, vfs/mvcc and vfs/vault, and
+// the FS that [New] and [NewReader] return (it is the same value as
+// modernc.org/sqlite/vfs.ErrInUse, which that FS reports).
+var ErrInUse = mvfs.ErrInUse
 
 // registeredVFS is the Go-side state behind one [Register]ed name. The
 // token in its FpAppData slot recovers it inside every VFS-method
@@ -34,6 +37,7 @@ type registeredVFS struct {
 	cvfs  uintptr
 	tls   *libc.TLS
 	token uintptr
+	guard cabi.OpenGuard // orders xOpen against Unregister
 }
 
 // openFile is the per-open state recovered from a file's tail
@@ -178,10 +182,10 @@ func Register(name string, impl VFS, opts ...Option) error {
 	return nil
 }
 
-// Unregister removes a VFS previously installed by [Register]. It fails
-// if any database is still open against the VFS — closing those first
-// is the caller's responsibility, and leaving them open would dangle
-// the C VFS struct the open files still reference.
+// Unregister removes a VFS previously installed by [Register]. It fails, with
+// an error wrapping [ErrInUse], while the VFS is in use (see there) — closing
+// those users first is the caller's responsibility, and unregistering anyway
+// would dangle the C VFS struct they still reference.
 func Unregister(name string) error {
 	stateMu.Lock()
 	defer stateMu.Unlock()
@@ -190,19 +194,26 @@ func Unregister(name string) error {
 		return fmt.Errorf("vfs: Unregister: %q not registered", name)
 	}
 
-	open := false
-	fileRegistry.Range(func(_ uintptr, of *openFile) bool {
-		if of.vfs == rv {
-			open = true
-			return false
-		}
-		return true
-	})
-	if open {
+	hasOpenFiles := func() bool {
+		open := false
+		fileRegistry.Range(func(_ uintptr, of *openFile) bool {
+			if of.vfs == rv {
+				open = true
+				return false
+			}
+			return true
+		})
+		return open
+	}
+	// The guard waits out an xOpen in progress and fails later ones.
+	var rc int32
+	if !rv.guard.Close(func() bool {
+		return cabi.UnregisterIfUnused(name, hasOpenFiles,
+			func() { rc = sqlite3.Xsqlite3_vfs_unregister(rv.tls, rv.cvfs) })
+	}) {
 		return fmt.Errorf("vfs: Unregister %q: %w", name, ErrInUse)
 	}
 
-	rc := sqlite3.Xsqlite3_vfs_unregister(rv.tls, rv.cvfs)
 	vfsRegistry.Unregister(rv.token)
 	libc.Xfree(rv.tls, rv.cvfs)
 	libc.Xfree(rv.tls, rv.cname)
@@ -231,6 +242,12 @@ func xOpenTrampoline(_ *libc.TLS, pVfs, zName, pFile uintptr, flags int32, pOutF
 	if rv == nil {
 		return sqlite3.SQLITE_INTERNAL
 	}
+	// Unregister must not free this VFS between here and the file's
+	// registration below.
+	if !rv.guard.BeginOpen() {
+		return sqlite3.SQLITE_CANTOPEN
+	}
+	defer rv.guard.EndOpen()
 	name := ""
 	if zName != 0 {
 		name = libc.GoString(zName)

@@ -100,6 +100,12 @@ func xOpenTrampoline(tls *libc.TLS, pVfs, zName, pFile uintptr, flags int32, pOu
 	if fs == nil {
 		return sqlite3.SQLITE_INTERNAL
 	}
+	// Close must not discard this VFS's state between here and storeHandle
+	// below.
+	if !fs.guard.BeginOpen() {
+		return sqlite3.SQLITE_CANTOPEN
+	}
+	defer fs.guard.EndOpen()
 
 	shared := false
 	var db *memDB
