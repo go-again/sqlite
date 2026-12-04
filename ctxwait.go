@@ -102,6 +102,20 @@ func ctxBusyCallback(_ *libc.TLS, pArg uintptr, count int32) int32 {
 	}
 }
 
+// settleCanceled resets canceled as a call ends, so a cancel of that call's
+// context does not stop anything after it: not a later call, and — when the
+// call was nested inside another on this connection, as SQL run from a Go
+// function is — not the outer statement either, unless outer, the outer
+// call's context, is itself done. Clearing first and checking outer second
+// cannot lose the outer cancel: its context reports Err before the goroutine
+// watching it sets canceled.
+func (c *conn) settleCanceled(outer context.Context) {
+	c.canceled.Store(0)
+	if c.cancelDepth > 0 && outer != nil && outer.Err() != nil {
+		c.canceled.Store(1)
+	}
+}
+
 // withWaitCtx runs f with ctx as the context of the call in progress, so a
 // wait for a lock in f ends once ctx is done; the outer call's context is
 // restored afterwards. A failure of f once ctx is done is reported as
@@ -116,11 +130,8 @@ func (c *conn) withWaitCtx(ctx context.Context, f func() error) error {
 	c.waitCtx = ctx
 	defer func() {
 		c.waitCtx = prev
-		// ctxBusyCallback may have set canceled; outside any cancelable call
-		// nothing reads it, so clear it rather than leave it for a later one.
-		if c.cancelDepth == 0 {
-			c.canceled.Store(0)
-		}
+		// ctxBusyCallback may have set canceled for this ctx.
+		c.settleCanceled(prev)
 	}()
 
 	c.ensureBusyHandler()

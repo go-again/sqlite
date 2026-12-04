@@ -159,7 +159,10 @@ func (s *stmt) exec(ctx context.Context, args []driver.NamedValue) (r driver.Res
 	}
 
 	defer func() {
-		if ctx != nil && (atomic.LoadInt32(&done) != 0 || (s.c.canceled.Load() != 0 && ctx.Err() != nil)) {
+		// A failure once ctx is done is reported as ctx.Err(); a success is
+		// not: the statement ran — a write is durable — whatever ctx did
+		// afterwards.
+		if err != nil && ctx != nil && (atomic.LoadInt32(&done) != 0 || (s.c.canceled.Load() != 0 && ctx.Err() != nil)) {
 			r, err = nil, ctx.Err()
 		}
 		if pstmt != 0 {
@@ -203,10 +206,11 @@ func (s *stmt) exec(ctx context.Context, args []driver.NamedValue) (r driver.Res
 				// Step to completion, matching C sqlite3_exec()
 				// semantics. Required for DML RETURNING correctness;
 				// also drains SELECT results if passed to Exec.
+				// No early return once ctx is done: the interrupt already
+				// fired makes the next step fail and roll the statement
+				// back, or the statement completes — returning here instead
+				// would let the reset commit a write reported as canceled.
 				for rc&0xff == sqlite3.SQLITE_ROW {
-					if atomic.LoadInt32(&done) != 0 {
-						return ctx.Err()
-					}
 					rc, err = s.c.step(s.pstmt)
 					if err != nil {
 						return err
@@ -232,13 +236,18 @@ func (s *stmt) exec(ctx context.Context, args []driver.NamedValue) (r driver.Res
 	}
 
 	// FALLBACK PATH: Multi-statement script
-	for psql := s.psql; *(*byte)(unsafe.Pointer(psql)) != 0 && atomic.LoadInt32(&done) == 0; {
+	for psql := s.psql; *(*byte)(unsafe.Pointer(psql)) != 0; {
 		if pstmt, err = s.c.prepareV2(&psql); err != nil {
 			return nil, err
 		}
 
 		if pstmt == 0 {
 			continue
+		}
+		if atomic.LoadInt32(&done) != 0 {
+			// ctx ended with statements still to run: the script did not
+			// complete, so it is not reported as a success.
+			return nil, ctx.Err()
 		}
 		// allocs outlives the closure: SQLite may read the bound buffers
 		// until pstmt is finalized below (a profile trace expands the SQL
@@ -269,9 +278,6 @@ func (s *stmt) exec(ctx context.Context, args []driver.NamedValue) (r driver.Res
 				// semantics. Required for DML RETURNING correctness;
 				// also drains SELECT results if passed to Exec.
 				for rc&0xff == sqlite3.SQLITE_ROW {
-					if atomic.LoadInt32(&done) != 0 {
-						return ctx.Err()
-					}
 					rc, err = s.c.step(pstmt)
 					if err != nil {
 						return err
@@ -358,7 +364,10 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 	}
 
 	defer func() {
-		if ctx != nil && (atomic.LoadInt32(&done) != 0 || (s.c.canceled.Load() != 0 && ctx.Err() != nil)) {
+		// Once ctx is done the query is reported as ctx.Err() — unless it
+		// succeeded and writes: its change is made and is committed when
+		// the rows are closed, so a cancel would misreport it.
+		if ctx != nil && (atomic.LoadInt32(&done) != 0 || (s.c.canceled.Load() != 0 && ctx.Err() != nil)) && (err != nil || !rowsWrite(r)) {
 			if r != nil {
 				r.Close()
 			}
@@ -439,7 +448,7 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 	}
 
 	// FALLBACK PATH: Multi-statement script
-	for psql := s.psql; *(*byte)(unsafe.Pointer(psql)) != 0 && atomic.LoadInt32(&done) == 0; {
+	for psql := s.psql; *(*byte)(unsafe.Pointer(psql)) != 0; {
 		if pstmt, err = s.c.prepareV2(&psql); err != nil {
 			if r != nil {
 				r.Close()
@@ -450,11 +459,19 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 		if pstmt == 0 {
 			continue
 		}
+		if atomic.LoadInt32(&done) != 0 {
+			// ctx ended with statements still to run (see exec).
+			if r != nil {
+				r.Close()
+			}
+			return nil, ctx.Err()
+		}
 
-		// allocs outlives the closure: SQLite may read the bound buffers
-		// until pstmt is finalized below (a profile trace expands the SQL
-		// then), so they are freed only after that. newRows takes them over
-		// with the statement.
+		// allocs outlives the closure and is freed only after pstmt is
+		// finalized below: the bound buffers must not be freed while the
+		// statement can still read them. (Here a statement that produced a
+		// row is handed to newRows, which takes the buffers over, so this is
+		// the same rule as the exec loop's rather than a fix of its own.)
 		var allocs []cBinding
 		// setRows replaces r with a new rows for pstmt; on failure r is left
 		// nil, not a typed-nil *rows a later r.Close() would call.
@@ -525,6 +542,12 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 		}
 	}
 	return r, err
+}
+
+// rowsWrite reports whether r is the rows of a statement that writes.
+func rowsWrite(r driver.Rows) bool {
+	rr, ok := r.(*rows)
+	return ok && rr != nil && rr.pstmt != 0 && sqlite3.Xsqlite3_stmt_readonly(rr.c.tls, rr.pstmt) == 0
 }
 
 // ExecContext implements driver.StmtExecContext

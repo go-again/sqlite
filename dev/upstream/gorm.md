@@ -1,28 +1,16 @@
 # Coverage: gorm upstream test suite
 
-The canonical compatibility proof for our `gorm` sub-package is running the
-full `gorm.io/gorm/tests` integration suite against our dialector. Last
-reviewed against `gorm.io/gorm v1.31.1` on 2026-05-26.
+The canonical compatibility proof for our `gorm` sub-package is running the full `gorm.io/gorm/tests` integration suite against our dialector. Last reviewed against `gorm.io/gorm v1.31.1` on 2026-05-26.
 
 ## Headline
 
-The gorm-upstream CI job clones gorm at the pinned version, wires
-the shim described below, and runs the full `gorm/tests` package
-against our dialector. It passes; the only skipped tests are the
-ones that opt out on `DB.Dialector.Name() == "sqlite"` or that need
-features SQLite doesn't expose (composite foreign keys, column
-comments, GaussDB/Postgres/TiDB/MySQL-specific variants).
+The gorm-upstream CI job clones gorm at the pinned version, wires the shim described below, and runs the full `gorm/tests` package against our dialector. It passes; the only skipped tests are the ones that opt out on `DB.Dialector.Name() == "sqlite"` or that need features SQLite doesn't expose (composite foreign keys, column comments, GaussDB/Postgres/TiDB/MySQL-specific variants).
 
 ## Reproduction recipe
 
-The upstream suite expects the dialector to live at the `gorm.io/driver/sqlite`
-import path. We re-export `gosqlite.org/gorm` under that
-path via a tiny shim module, then point gorm/tests's `go.mod` at the shim
-with a `replace` directive.
+The upstream suite expects the dialector to live at the `gorm.io/driver/sqlite` import path. We re-export `gosqlite.org/gorm` under that path via a tiny shim module, then point gorm/tests's `go.mod` at the shim with a `replace` directive.
 
-Set `REPO` to the absolute path of your checkout of this repository
-before running the snippet below — the `replace` directives need an
-absolute filesystem path, not a module path.
+Set `REPO` to the absolute path of your checkout of this repository before running the snippet below — the `replace` directives need an absolute filesystem path, not a module path.
 
 ```sh
 export REPO=$(pwd)  # run from this repo's root
@@ -97,59 +85,30 @@ rm -f /tmp/gorm.db /tmp/gorm.db-shm /tmp/gorm.db-wal
 
 ## Why the shim has extra flags
 
-`mattn/go-sqlite3`'s file-locking happens through libc, which serializes
-concurrent transactions implicitly. `modernc.org/sqlite`'s pure-Go locks
-return `SQLITE_BUSY` immediately on contention. The upstream gorm tests
-were written against mattn's behavior, so without `_busy_timeout` and WAL
-mode the suite hits ~5 BUSY failures within the first 50 tests.
+`mattn/go-sqlite3`'s file-locking happens through libc, which serializes concurrent transactions implicitly. `modernc.org/sqlite`'s pure-Go locks return `SQLITE_BUSY` immediately on contention. The upstream gorm tests were written against mattn's behavior, so without `_busy_timeout` and WAL mode the suite hits ~5 BUSY failures within the first 50 tests.
 
-Setting `_busy_timeout=5000` and `_journal=WAL` makes the concurrency model
-behave like mattn's from gorm's perspective. The flags live in the **shim**
-rather than our dialector because they're test-harness concerns, not
-ergonomics every user needs.
+Setting `_busy_timeout=5000` and `_journal=WAL` makes the concurrency model behave like mattn's from gorm's perspective. The flags live in the **shim** rather than our dialector because they're test-harness concerns, not ergonomics every user needs.
 
 ## What our dialector already injects
 
 `gosqlite.org/gorm` applies one DSN flag on every Open:
 
-- `_texttotime=1` — makes `ColumnTypeScanType` return `time.Time` for
-  DATE / DATETIME / TIMESTAMP columns. Without it, gorm's `Table(...).Find(&map)`
-  reads (where gorm has no schema info) get an RFC3339-formatted string
-  instead of a `time.Time`, which breaks the upstream
-  `TestFind/FirstMapWithTable/Birthday` assertion. The injection is
-  no-op if the caller already supplied `_texttotime` in the DSN.
+- `_texttotime=1` — makes `ColumnTypeScanType` return `time.Time` for DATE / DATETIME / TIMESTAMP columns. Without it, gorm's `Table(...).Find(&map)` reads (where gorm has no schema info) get an RFC3339-formatted string instead of a `time.Time`, which breaks the upstream `TestFind/FirstMapWithTable/Birthday` assertion. The injection is no-op if the caller already supplied `_texttotime` in the DSN.
 
-This is what allowed the suite to flip from 1 fail → 0 fail on the
-second local run.
+This is what allowed the suite to flip from 1 fail → 0 fail on the second local run.
 
 ## How this runs in CI
 
-This is a dedicated `gorm_upstream` job in `.github/workflows/ci.yml`,
-on every push and pull request to `main`. It's a separate job on
-purpose: the `gorm/tests` module pulls in ~20 indirect drivers
-(postgres, mysql, sqlserver, mssql, gaussdb) even though we only
-exercise SQLite, which adds 60–90s — isolating it keeps the main test
-matrix fast while still gating merges on the suite. The job pins
-`GORM_VERSION`, wires the shim above, runs the full `gorm/tests`, fails
-on any `--- FAIL`, and also fails if the `--- PASS` count regresses
-below its expected floor.
+This is a dedicated `gorm_upstream` job in `.github/workflows/ci.yml`, on every push and pull request to `main`. It's a separate job on purpose: the `gorm/tests` module pulls in ~20 indirect drivers (postgres, mysql, sqlserver, mssql, gaussdb) even though we only exercise SQLite, which adds 60–90s — isolating it keeps the main test matrix fast while still gating merges on the suite. The job pins `GORM_VERSION`, wires the shim above, runs the full `gorm/tests`, fails on any `--- FAIL`, and also fails if the `--- PASS` count regresses below its expected floor.
 
 When SQLite or gorm bumps, the steps to repeat:
 
-1. Re-run the recipe above with the new version pinned in the shim's
-   `go.mod`.
-2. If new tests appear, expect a one-time triage: classify each new failure
-   as (a) genuine driver gap or (b) other-dialect-specific (legit skip).
+1. Re-run the recipe above with the new version pinned in the shim's `go.mod`.
+2. If new tests appear, expect a one-time triage: classify each new failure as (a) genuine driver gap or (b) other-dialect-specific (legit skip).
 3. Update the counts at the top of this file.
 
 ## What we explicitly do not claim
 
-We don't run the gorm test suite under `-race`. modernc's
-`_sqlite3LoadExtension` does pointer arithmetic that Go's checkptr (enabled
-by `-race`) rejects, and several gorm tests touch extension-adjacent
-code. The race-free run is the contract.
+We don't run the gorm test suite under `-race`. modernc's `_sqlite3LoadExtension` does pointer arithmetic that Go's checkptr (enabled by `-race`) rejects, and several gorm tests touch extension-adjacent code. The race-free run is the contract.
 
-We don't claim parity with mattn's behavior on every test — only that
-the suite as written passes. Where modernc semantics differ (file
-locking, time formatting), we documented the adapter (shim flags +
-`_texttotime`) above so the difference is auditable rather than buried.
+We don't claim parity with mattn's behavior on every test — only that the suite as written passes. Where modernc semantics differ (file locking, time formatting), we documented the adapter (shim flags + `_texttotime`) above so the difference is auditable rather than buried.

@@ -17,7 +17,10 @@ Register your own SQL functions in Go, on a `*sqlite.Conn`:
 ```go
 sc, _ := db.Conn(ctx)
 sc.Raw(func(dc any) error {
-	c, _ := sqlite.AsConn(dc)
+	c, ok := sqlite.AsConn(dc)
+	if !ok {
+		return fmt.Errorf("not a gosqlite connection: %T", dc)
+	}
 	return c.RegisterFunc("clamp", func(x, lo, hi int64) int64 {
 		return min(max(x, lo), hi)
 	}, true /* deterministic */)

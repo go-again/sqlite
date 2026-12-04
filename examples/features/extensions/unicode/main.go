@@ -53,7 +53,7 @@ func main() {
 	sc, _ := db.Conn(ctx)
 	defer sc.Close()
 	_ = sc.Raw(func(driverConn any) error {
-		c, ok := driverConn.(*sqlite.Conn)
+		c, ok := sqlite.AsConn(driverConn)
 		if !ok {
 			return errors.New("not *sqlite.Conn")
 		}

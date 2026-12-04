@@ -29,7 +29,13 @@ import "gosqlite.org/vfs/cksm"
 name, fs, _ := cksm.New(cksm.Options{}); defer fs.Close()
 db, _ := sql.Open("sqlite", "file:db.db?vfs="+name)
 sc, _ := db.Conn(ctx)
-sc.Raw(func(d any) error { c, _ := sqlite.AsConn(d); return c.EnableChecksums("main") })
+sc.Raw(func(d any) error {
+	c, ok := sqlite.AsConn(d)
+	if !ok {
+		return fmt.Errorf("not a gosqlite connection: %T", d)
+	}
+	return c.EnableChecksums("main")
+})
 ```
 
 A flipped bit then surfaces as `SQLITE_IOERR_DATA` on read. Stack under crypto via `crypto.Options{WrapVFS: cksmName}` for checksum-then-encrypt.

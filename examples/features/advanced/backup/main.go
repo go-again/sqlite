@@ -66,9 +66,15 @@ func main() {
 		defer srcC.Close()
 
 		if err := dstC.Raw(func(dRaw any) error {
-			dstConn := dRaw.(*sqlite.Conn)
+			dstConn, ok := sqlite.AsConn(dRaw)
+			if !ok {
+				return fmt.Errorf("not a gosqlite connection: %T", dRaw)
+			}
 			return srcC.Raw(func(sRaw any) error {
-				srcConn := sRaw.(*sqlite.Conn)
+				srcConn, ok := sqlite.AsConn(sRaw)
+				if !ok {
+					return fmt.Errorf("not a gosqlite connection: %T", sRaw)
+				}
 				bk, err := dstConn.Backup("main", srcConn, "main")
 				if err != nil {
 					return err

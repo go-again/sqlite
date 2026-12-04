@@ -27,16 +27,16 @@
 //   - NewReader(io.ReaderAt, size int64) (name, *FS, error) — same shape
 //     but wraps any io.ReaderAt + known size as the single underlying
 //     file (named "db"); no fs.FS needed.
-//   - FS — type alias for modernc.org/sqlite/vfs.FS, a handle on the
-//     registered VFS for lifetime control.
+//   - FS — a handle on the registered VFS; its Close unregisters it and
+//     refuses with ErrInUse while the VFS is in use.
 //
 // See examples/features/vfs/embed/ for the runnable embed.FS demonstration.
 //
-// This surface is a thin re-export of modernc.org/sqlite/vfs; the C side
-// is transpiled per-target there, so platform coverage matches its
-// matrix. The VFS is read-only — any write the engine attempts is
-// rejected; append &mode=ro so SQLite refuses writes at open time and
-// you get a clear error rather than a surprise mid-query.
+// New is a [Register] of a read-only adapter over the fs.FS, so it runs on
+// the same dispatcher and close safety as any other VFS here. The VFS is
+// read-only — any write the engine attempts is rejected; append &mode=ro so
+// SQLite refuses writes at open time and you get a clear error rather than a
+// surprise mid-query.
 //
 // # User-implementable VFS
 //
@@ -71,8 +71,9 @@
 // connections to one Go-managed database within a process, not
 // cross-process WAL over a real disk).
 //
-// [Unregister] refuses to remove a VFS while any database is still open
-// against it — close every handle first.
+// [Unregister] refuses to remove a VFS while it is in use — a database
+// still open against it, or another VFS wrapping it — with an error
+// wrapping [ErrInUse]; close those first.
 //
 // # Instrumenting a VFS
 //

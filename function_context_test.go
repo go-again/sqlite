@@ -18,7 +18,8 @@ func auxDataLen() int {
 // ValueSubtype would surface 0 instead of the tag.
 func TestFunctionContext_Subtype(t *testing.T) {
 	const tag = 42
-	if err := RegisterFunction("fc_set_sub", &FunctionImpl{
+	set, get := uniqueName("fc_set_sub"), uniqueName("fc_get_sub")
+	if err := RegisterFunction(set, &FunctionImpl{
 		NArgs: 1,
 		Scalar: func(ctx *FunctionContext, args []driver.Value) (driver.Value, error) {
 			ctx.ResultSubtype(tag)
@@ -27,7 +28,7 @@ func TestFunctionContext_Subtype(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("RegisterFunction set: %v", err)
 	}
-	if err := RegisterFunction("fc_get_sub", &FunctionImpl{
+	if err := RegisterFunction(get, &FunctionImpl{
 		NArgs: 1,
 		Scalar: func(ctx *FunctionContext, _ []driver.Value) (driver.Value, error) {
 			return int64(ctx.ValueSubtype(0)), nil
@@ -43,7 +44,7 @@ func TestFunctionContext_Subtype(t *testing.T) {
 	defer db.Close()
 
 	var got int
-	if err := db.QueryRow(`SELECT fc_get_sub(fc_set_sub('x'))`).Scan(&got); err != nil {
+	if err := db.QueryRow(`SELECT ` + get + `(` + set + `('x'))`).Scan(&got); err != nil {
 		t.Fatalf("query: %v", err)
 	}
 	if got != tag {
@@ -57,7 +58,8 @@ func TestFunctionContext_Subtype(t *testing.T) {
 // finalized.
 func TestFunctionContext_AuxData(t *testing.T) {
 	var computes atomic.Int64
-	if err := RegisterFunction("fc_auxcache", &FunctionImpl{
+	auxcache := uniqueName("fc_auxcache")
+	if err := RegisterFunction(auxcache, &FunctionImpl{
 		NArgs: 1,
 		Scalar: func(ctx *FunctionContext, _ []driver.Value) (driver.Value, error) {
 			if v, ok := ctx.GetAuxData(0); ok {
@@ -81,7 +83,7 @@ func TestFunctionContext_AuxData(t *testing.T) {
 
 	// 50 rows, a constant argument: SQLite preserves the auxdata across rows, so
 	// the body computes exactly once.
-	rows, err := db.Query(`WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i < 50) SELECT fc_auxcache('const') FROM c`)
+	rows, err := db.Query(`WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i < 50) SELECT ` + auxcache + `('const') FROM c`)
 	if err != nil {
 		db.Close()
 		t.Fatalf("query: %v", err)
@@ -126,7 +128,8 @@ func TestFunctionContext_AuxData(t *testing.T) {
 // recomputes every row (SQLite only preserves auxdata for constant arguments).
 func TestFunctionContext_AuxData_NonConstant(t *testing.T) {
 	var computes atomic.Int64
-	if err := RegisterFunction("fc_auxvary", &FunctionImpl{
+	auxvary := uniqueName("fc_auxvary")
+	if err := RegisterFunction(auxvary, &FunctionImpl{
 		NArgs: 1,
 		Scalar: func(ctx *FunctionContext, args []driver.Value) (driver.Value, error) {
 			if _, ok := ctx.GetAuxData(0); !ok {
@@ -147,7 +150,7 @@ func TestFunctionContext_AuxData_NonConstant(t *testing.T) {
 
 	// The argument is the per-row value c.i, not a constant, so auxdata is never
 	// preserved → one compute per row.
-	rows, err := db.Query(`WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i < 20) SELECT fc_auxvary(i) FROM c`)
+	rows, err := db.Query(`WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i < 20) SELECT ` + auxvary + `(i) FROM c`)
 	if err != nil {
 		t.Fatal(err)
 	}

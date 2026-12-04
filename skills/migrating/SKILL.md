@@ -27,7 +27,7 @@ db, _ := gorm.Open(sqlite.Open("file:my.db?_pragma=foreign_keys(1)"), &gorm.Conf
 
 ## ncruces/go-sqlite3 (partial)
 
-`database/sql` + URI `_pragma=…` DSNs swap cleanly. **Needs rewriting:** any use of ncruces type names (`sqlite3.Conn`, `sqlite3.Context`, …) → move per-conn work to `db.Conn(ctx)` + `conn.Raw(func(dc any) error { c, _ := sqlite.AsConn(dc); … })`; UDF/hook callsites (`CreateFunction` → `Conn.RegisterFunc`, `UpdateHook` → `RegisterUpdateHook`, etc.); `vfs/readervfs` → `vfs.New`/`vfs.NewReader`; `vfs/adiantum`+`vfs/xts` → `vfs/crypto`.
+`database/sql` + URI `_pragma=…` DSNs swap cleanly. **Needs rewriting:** any use of ncruces type names (`sqlite3.Conn`, `sqlite3.Context`, …) → move per-conn work to `db.Conn(ctx)` + `conn.Raw(func(dc any) error { c, ok := sqlite.AsConn(dc); … })`; UDF/hook callsites (`CreateFunction` → `Conn.RegisterFunc`, `UpdateHook` → `RegisterUpdateHook`, etc.); `vfs/readervfs` → `vfs.New`/`vfs.NewReader`; `vfs/adiantum`+`vfs/xts` → `vfs/crypto`.
 
 ## Coexisting with mattn in one binary
 

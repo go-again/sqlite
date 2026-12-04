@@ -176,7 +176,7 @@ examples:
 
 # Cross-build every GOOS/GOARCH the CI matrix covers (compile-only).
 cross-build:
-    @set -e; \
+    @set -e; failed=0; \
     for triple in \
         darwin/amd64 darwin/arm64 \
         freebsd/386 freebsd/amd64 freebsd/arm freebsd/arm64 \
@@ -193,8 +193,9 @@ cross-build:
         ok=1; \
         go build ./ ./fts/... ./vfs/... ./vec/... 2>/dev/null || ok=0; \
         for d in {{pubmods}}; do (cd "$d" && go build ./ 2>/dev/null) || ok=0; done; \
-        [ "$ok" -eq 1 ] && echo "ok" || echo "FAILED"; \
-    done
+        if [ "$ok" -eq 1 ]; then echo "ok"; else echo "FAILED"; failed=1; fi; \
+    done; \
+    [ "$failed" -eq 0 ] || { echo "cross-build failed; see why with: GOOS=<os> GOARCH=<arch> go build ./ ./fts/... ./vfs/... ./vec/..."; exit 1; }
 
 # Print the discovered sub-modules, one per line (debugging the discovery above).
 submodules:

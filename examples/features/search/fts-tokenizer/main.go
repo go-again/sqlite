@@ -82,7 +82,11 @@ func main() {
 
 	// Register the Go tokenizer on the connection.
 	if err := sc.Raw(func(dc any) error {
-		return dc.(*sqlite.Conn).RegisterFTS5Tokenizer("ident",
+		c, ok := sqlite.AsConn(dc)
+		if !ok {
+			return fmt.Errorf("not a gosqlite connection: %T", dc)
+		}
+		return c.RegisterFTS5Tokenizer("ident",
 			func(args []string) (sqlite.FTS5Tokenizer, error) { return identTokenizer{}, nil })
 	}); err != nil {
 		log.Fatal(err)

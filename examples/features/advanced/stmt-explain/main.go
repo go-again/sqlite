@@ -50,7 +50,10 @@ func main() {
 
 	const q = `SELECT id, age FROM users WHERE city = ? ORDER BY age`
 	if err := conn.Raw(func(dc any) error {
-		c := dc.(*sqlite.Conn)
+		c, ok := sqlite.AsConn(dc)
+		if !ok {
+			return fmt.Errorf("not a gosqlite connection: %T", dc)
+		}
 		ds, err := c.Prepare(q)
 		if err != nil {
 			return err

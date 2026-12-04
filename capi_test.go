@@ -128,18 +128,19 @@ func TestConn_CacheFlushAndFileControl(t *testing.T) {
 // under trusted_schema=OFF, where a non-innocuous one is rejected as "unsafe".
 func TestRegisterFunc_InnocuousFlag(t *testing.T) {
 	one := func(*FunctionContext, []driver.Value) (driver.Value, error) { return int64(1), nil }
-	if err := RegisterFunction("flag_ni", &FunctionImpl{NArgs: 0, Scalar: one}); err != nil {
+	ni, inn := uniqueName("flag_ni"), uniqueName("flag_inn")
+	if err := RegisterFunction(ni, &FunctionImpl{NArgs: 0, Scalar: one}); err != nil {
 		t.Fatal(err)
 	}
-	if err := RegisterFunction("flag_inn", &FunctionImpl{NArgs: 0, Innocuous: true, Scalar: one}); err != nil {
+	if err := RegisterFunction(inn, &FunctionImpl{NArgs: 0, Innocuous: true, Scalar: one}); err != nil {
 		t.Fatal(err)
 	}
 	_, sc, c := withSQLite3Conn(t, ":memory:")
 	ctx := context.Background()
-	if _, err := sc.ExecContext(ctx, `CREATE VIEW v_ni AS SELECT flag_ni() AS x`); err != nil {
+	if _, err := sc.ExecContext(ctx, `CREATE VIEW v_ni AS SELECT `+ni+`() AS x`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sc.ExecContext(ctx, `CREATE VIEW v_inn AS SELECT flag_inn() AS x`); err != nil {
+	if _, err := sc.ExecContext(ctx, `CREATE VIEW v_inn AS SELECT `+inn+`() AS x`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.SetDBConfig(DBConfigTrustedSchema, false); err != nil {

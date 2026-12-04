@@ -4,23 +4,61 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"sync"
 	"time"
 
-	mvfs "modernc.org/sqlite/vfs"
+	sqlite3 "modernc.org/sqlite/lib"
+
+	"gosqlite.org/internal/cabi"
 )
 
-// FS is the type returned by New. It satisfies the SQLite VFS interface and
-// holds the registered name for the lifetime of the program.
-type FS = mvfs.FS
+// FS is a read-only VFS registered by [New] or [NewReader]. Close unregisters
+// it.
+type FS struct {
+	name   string
+	mu     sync.Mutex
+	closed bool
+}
 
-// New registers fs as a read-only SQLite VFS and returns the name to pass via
-// the DSN ?vfs=<name> parameter. The returned *FS retains the VFS for the
-// lifetime of the program.
+// Name returns the registered VFS name.
+func (f *FS) Name() string { return f.name }
+
+// Close unregisters the VFS. It refuses, with an error wrapping [ErrInUse],
+// while the VFS is in use — a database opened through it still has files
+// open, a connection this module's driver opened on it is still open, or
+// another VFS wraps it; close those first. Closing a closed FS returns nil.
+func (f *FS) Close() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.closed {
+		return nil
+	}
+	if err := Unregister(f.name); err != nil {
+		return err
+	}
+	f.closed = true
+	return nil
+}
+
+// New registers f as a read-only SQLite VFS and returns the name to pass via
+// the DSN ?vfs=<name> parameter, and the handle whose Close unregisters it.
+// SQLite's file names are passed to f.Open as they are, so they must be valid
+// io/fs paths ("seed.db", "data/seed.db"). Nothing is ever written: a journal
+// or temp file cannot be created, and a hot journal next to the database
+// fails the read with SQLITE_READONLY_ROLLBACK, as with mode=ro.
 //
 // New is concurrency-safe; multiple calls register independent VFS instances.
-// Open a database against this VFS by adding ?vfs=<name> to the DSN.
+// It is a [Register] of an adapter over f, so the close safety described
+// there applies.
 func New(f fs.FS) (string, *FS, error) {
-	return mvfs.New(f)
+	if f == nil {
+		return "", nil, errors.New("vfs: New: fs.FS is nil")
+	}
+	name := cabi.UniqueName("rovfs")
+	if err := Register(name, &roVFS{fsys: f}); err != nil {
+		return "", nil, err
+	}
+	return name, &FS{name: name}, nil
 }
 
 // NewReader registers an immutable single-file SQLite VFS backed by r,
@@ -44,9 +82,8 @@ func NewReader(r io.ReaderAt, size int64) (string, *FS, error) {
 	return New(&readerFS{r: r, size: size})
 }
 
-// readerFS adapts an io.ReaderAt + size into a one-file fs.FS so
-// modernc's existing VFS adapter can take over. The single file is
-// named "db".
+// readerFS adapts an io.ReaderAt + size into a one-file fs.FS for [New].
+// The single file is named "db".
 type readerFS struct {
 	r    io.ReaderAt
 	size int64
@@ -60,8 +97,8 @@ func (rf *readerFS) Open(name string) (fs.File, error) {
 }
 
 // readerFile is the fs.File for the synthetic "db" entry. It carries
-// a cursor for sequential Read calls and exposes ReadAt for the
-// hot-path random-access calls modernc's adapter prefers.
+// a cursor for sequential Read calls and exposes ReadAt, which roFile
+// prefers.
 type readerFile struct {
 	rf  *readerFS
 	pos int64
@@ -115,3 +152,74 @@ func (i *readerInfo) Mode() fs.FileMode  { return 0o444 }
 func (i *readerInfo) ModTime() time.Time { return time.Time{} }
 func (i *readerInfo) IsDir() bool        { return false }
 func (i *readerInfo) Sys() any           { return nil }
+
+// roVFS is the [VFS] that [New] registers: it opens SQLite's files from an
+// io/fs.FS, read-only.
+type roVFS struct{ fsys fs.FS }
+
+func (v *roVFS) Open(name string, _ OpenFlags) (File, OpenFlags, error) {
+	f, err := v.fsys.Open(name)
+	if err != nil {
+		return nil, 0, Errno(sqlite3.SQLITE_CANTOPEN)
+	}
+	// Reported read-only, SQLite never takes a write path to the file.
+	return &roFile{f: f}, OpenReadOnly, nil
+}
+
+// Delete fails: nothing is deleted through a read-only file system. SQLite
+// calls it without consulting the read-only flag, to remove a journal it no
+// longer needs, and tolerates the failure.
+func (v *roVFS) Delete(string, bool) error { return Errno(sqlite3.SQLITE_IOERR_DELETE) }
+
+func (v *roVFS) Access(name string, op AccessOp) (bool, error) {
+	if op == AccessReadWrite {
+		return false, nil
+	}
+	_, err := fs.Stat(v.fsys, name)
+	return err == nil, nil
+}
+
+// FullPathname returns name: names are resolved by the fs.FS.
+func (v *roVFS) FullPathname(name string) (string, error) { return name, nil }
+
+// roFile is a file of a [roVFS]. Reads use the file's io.ReaderAt if it has
+// one, and otherwise seek and read under mu.
+type roFile struct {
+	NoLock
+	f  fs.File
+	mu sync.Mutex
+}
+
+func (f *roFile) ReadAt(p []byte, off int64) (int, error) {
+	if ra, ok := f.f.(io.ReaderAt); ok {
+		return ra.ReadAt(p, off)
+	}
+	sk, ok := f.f.(io.Seeker)
+	if !ok {
+		return 0, Errno(sqlite3.SQLITE_IOERR_READ)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, err := sk.Seek(off, io.SeekStart); err != nil {
+		return 0, err
+	}
+	return io.ReadFull(f.f, p)
+}
+
+func (f *roFile) WriteAt([]byte, int64) (int, error) { return 0, Errno(sqlite3.SQLITE_READONLY) }
+func (f *roFile) Truncate(int64) error               { return Errno(sqlite3.SQLITE_READONLY) }
+
+// Sync succeeds: a file nothing can write to is always in sync.
+func (f *roFile) Sync(SyncFlags) error { return nil }
+
+func (f *roFile) Size() (int64, error) {
+	fi, err := f.f.Stat()
+	if err != nil {
+		return 0, Errno(sqlite3.SQLITE_IOERR_FSTAT)
+	}
+	return fi.Size(), nil
+}
+
+func (f *roFile) SectorSize() int                    { return 0 }
+func (f *roFile) DeviceCharacteristics() DeviceFlags { return 0 }
+func (f *roFile) Close() error                       { return f.f.Close() }

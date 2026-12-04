@@ -45,6 +45,9 @@ func TestOpenGuard(t *testing.T) {
 	if g.BeginOpen() {
 		t.Fatal("BeginOpen after Close succeeded")
 	}
+	if !g.Close(func() bool { t.Fatal("tryClose ran again on a closed guard"); return false }) {
+		t.Fatal("second Close reported false")
+	}
 
 	var r OpenGuard
 	if r.Close(func() bool { return false }) {

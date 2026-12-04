@@ -31,6 +31,8 @@
 | Short (1–3 byte) non-magic source rejected, no clobber | ✓ typed | `TestTinyJunkRejectedNoClobber` | `inflate` rejects empty-from-non-empty rather than adopting an empty DB and overwriting the original. |
 | Missing destination directory rejected at OpenSnapshot | ✓ typed | `TestMissingDestDirRejected` | Fail fast, not at Close. |
 | Double `Close` is idempotent | ✓ typed | `TestDoubleCloseIdempotent` | Second `Close` returns nil and leaves the on-disk file unchanged. |
+| `Open` validates `JournalMode` / `AutoVacuum` before registering anything | ✓ typed | `TestOpenRejectsInjectedPragmas` | Both run as SQL after the open, outside `sqlite.Open`'s own check; an injected statement or bad value fails with `ErrInvalidPragma` and the database is untouched. |
+| VFS `Close` refused while in use; concurrent `Close` safe | ✓ typed | `TestCloseRefusedWhileOpen`, `TestCloseConcurrent` | `vfs.ErrInUse` while a database is open; after the final Close the name is gone (`vfs.Find`). |
 | Empty (0-byte) file treated as fresh | ✓ typed | `TestEmptyFileTreatedAsFresh` | Writable; packed on Close. |
 | WAL session persists through Close→reopen | ✓ typed | `TestWALPersistence` | `consolidate` folds uncheckpointed frames into the main file before packing. |
 | `Options.MaxInflatedSize` caps inflation (bomb guard) | ✓ typed | `TestMaxInflatedSizeCapsInflation` | Untrusted-input safety: a tiny cap rejects a large inflation and leaves dest untouched; 0 = unlimited. |

@@ -68,7 +68,10 @@ func main() {
 	}
 	defer conn.Close()
 	if err := conn.Raw(func(dc any) error {
-		c := dc.(*sqlite.Conn)
+		c, ok := sqlite.AsConn(dc)
+		if !ok {
+			return fmt.Errorf("not a gosqlite connection: %T", dc)
+		}
 		if err := c.CreateEponymousModule("sensor",
 			func(cc *sqlite.Conn, _, _, _ string, _ []string) (sqlite.VTab, error) {
 				if err := cc.DeclareVTab(`CREATE TABLE x(raw INTEGER)`); err != nil {

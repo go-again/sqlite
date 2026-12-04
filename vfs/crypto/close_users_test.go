@@ -5,6 +5,10 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"modernc.org/libc"
+	sqlite3 "modernc.org/sqlite/lib"
 
 	sqlite "gosqlite.org"
 	"gosqlite.org/vfs"
@@ -62,4 +66,75 @@ func checkStack(t *testing.T, upperName string, closeLower, closeUpper func() er
 	if err := closeLower(); err != nil {
 		t.Fatalf("lower Close after the upper closed = %v, want nil", err)
 	}
+}
+
+// TestDefaultVFSCounted checks that crypto over the default VFS (no WrapVFS)
+// counts as a user of whichever VFS is the default — here a cksm VFS made the
+// default — so that one cannot close underneath it.
+func TestDefaultVFSCounted(t *testing.T) {
+	tls := libc.NewTLS()
+	defer tls.Close()
+	prevDefault := sqlite3.Xsqlite3_vfs_find(tls, 0)
+	defer sqlite3.Xsqlite3_vfs_register(tls, prevDefault, 1) // restore the process default
+
+	lowerName, lower, err := cksm.New(cksm.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lower.Close() })
+	cname, err := libc.CString(lowerName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := sqlite3.Xsqlite3_vfs_find(tls, cname)
+	libc.Xfree(tls, cname)
+	if rc := sqlite3.Xsqlite3_vfs_register(tls, p, 1); rc != sqlite3.SQLITE_OK {
+		t.Fatalf("making the cksm VFS the default: rc=%d", rc)
+	}
+
+	upperName, upper, err := crypto.New(crypto.Options{Key: make([]byte, 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = upper.Close() })
+	sqlite3.Xsqlite3_vfs_register(tls, prevDefault, 1)
+	checkStack(t, upperName, lower.Close, upper.Close)
+}
+
+// TestClosedVFSUnseenUserFailsCleanly: a temp database ATTACHed through the
+// crypto VFS opens no file until it spills, so nothing tells Close it is in
+// use. After Close the attachment must fail with an error when it reaches the
+// VFS, not read freed memory.
+func TestClosedVFSUnseenUserFailsCleanly(t *testing.T) {
+	name, fs, err := crypto.New(crypto.Options{Key: make([]byte, 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open(sqlite.DriverName, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`ATTACH 'file:?vfs=` + name + `' AS t; PRAGMA t.cache_size = 2; CREATE TABLE t.x(v)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.Close(); err != nil {
+		t.Fatalf("Close = %v (the temp attachment is not visible to it; want nil)", err)
+	}
+	spilled := make(chan error, 1)
+	go func() {
+		_, err := db.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 20000) INSERT INTO t.x SELECT randomblob(200) FROM n`)
+		spilled <- err
+	}()
+	select {
+	case err = <-spilled:
+	case <-time.After(30 * time.Second):
+		t.Fatal("spilling a temp database through a closed VFS hung")
+	}
+	var se *sqlite.Error
+	if !errors.As(err, &se) {
+		t.Fatalf("spilling a temp database through a closed VFS = %v, want a SQLite error", err)
+	}
+	_, _ = db.Exec(`DETACH t`)
 }

@@ -1,13 +1,8 @@
 # Coverage: mattn upstream test suite (vendored subset)
 
-We claim drop-in compatibility with `github.com/mattn/go-sqlite3` at the
-`database/sql` API surface. To prove that, we vendor a subset of mattn's
-own test suite into this repository under the `mattn_upstream` build
-tag. The tests live alongside our own (root package,
-`mattn_*_upstream_test.go`).
+We claim drop-in compatibility with `github.com/mattn/go-sqlite3` at the `database/sql` API surface. To prove that, we vendor a subset of mattn's own test suite into this repository under the `mattn_upstream` build tag. The tests live alongside our own (root package, `mattn_*_upstream_test.go`).
 
-Last reviewed against `github.com/mattn/go-sqlite3` master on
-2026-05-26.
+Last reviewed against `github.com/mattn/go-sqlite3` master on 2026-05-26.
 
 ## Reproduction
 
@@ -22,17 +17,11 @@ go test -tags=mattn_upstream -count=1 -timeout 5m .
 | `mattn_sqlite3_opt_math_functions_test_upstream_test.go` | ✓ passes |
 | `mattn_sqlite3_opt_unlock_notify_test_upstream_test.go` | ✓ passes |
 
-All vendored tests pass (excluding our own co-located tests that
-the tag also picks up).
+All vendored tests pass (excluding our own co-located tests that the tag also picks up).
 
 ## What's NOT vendored — and the divergences each surfaces
 
-Vendoring mattn's full suite revealed real API divergences between our
-package and mattn. These are honest gaps in our drop-in claim, not bugs
-in the tests. Where the divergence is benign (we use methods instead of
-fields, or different signatures), we don't break runtime compatibility
-of typical user code, but mattn's *tests for those specifics* won't
-compile against us.
+Vendoring mattn's full suite revealed real API divergences between our package and mattn. These are honest gaps in our drop-in claim, not bugs in the tests. Where the divergence is benign (we use methods instead of fields, or different signatures), we don't break runtime compatibility of typical user code, but mattn's *tests for those specifics* won't compile against us.
 
 | File | Why not vendored |
 |---|---|
@@ -57,32 +46,18 @@ compile against us.
 The 4 vendored tests confirm that:
 
 - mattn's math UDFs (`acos`, `floor`, etc.) work through our driver.
-- mattn's unlock-notify semantics (the `_unlock_notify=1` DSN flag plus
-  the busy-handler retry pattern) work through our driver under
-  contention, including the deadlock case.
+- mattn's unlock-notify semantics (the `_unlock_notify=1` DSN flag plus the busy-handler retry pattern) work through our driver under contention, including the deadlock case.
 
-That's a thin but real slice of coverage. Most of mattn's test suite
-ends up exercising *mattn-specific types*, not the `database/sql`
-interface, so the suite as written is brittle to any driver that
-isn't literally mattn. The work to adapt the other tests means either
-adding methods/fields to our types (which we won't do where we already
-have a cleaner API — `Error.Code()` is the right shape, not `Error.Code`)
-or rewriting the assertions, which defeats the "vendored unchanged"
-contract.
+That's a thin but real slice of coverage. Most of mattn's test suite ends up exercising *mattn-specific types*, not the `database/sql` interface, so the suite as written is brittle to any driver that isn't literally mattn. The work to adapt the other tests means either adding methods/fields to our types (which we won't do where we already have a cleaner API — `Error.Code()` is the right shape, not `Error.Code`) or rewriting the assertions, which defeats the "vendored unchanged" contract.
 
 ## What does the practical drop-in claim mean, then?
 
-What matters for migrating off mattn isn't whether mattn's tests run
-against us — it's whether *user code* that imports mattn and uses the
-`database/sql` interface keeps working. That's covered by:
+What matters for migrating off mattn isn't whether mattn's tests run against us — it's whether *user code* that imports mattn and uses the `database/sql` interface keeps working. That's covered by:
 
-1. `compat_test.go` in this repo, which exercises the
-   `&SQLiteDriver{...}` literal-struct pattern + the type aliases
-   (`SQLiteConn`, `SQLiteStmt`, `SQLiteError`, etc.).
+1. `compat_test.go` in this repo, which exercises the `&SQLiteDriver{...}` literal-struct pattern + the type aliases (`SQLiteConn`, `SQLiteStmt`, `SQLiteError`, etc.).
 2. The migration examples under `examples/migrating/from-mattn/`.
 3. The unlock-notify and math-functions tests vendored here.
-4. The DSN flag table in `dsn.go::translateMattnDSN` covering all
-   `_*` flags mattn defined.
+4. The DSN flag table in `dsn.go::translateMattnDSN` covering all `_*` flags mattn defined.
 
 The mattn-upstream lane is a **canary**, not a parity proof.
 
@@ -90,11 +65,6 @@ The mattn-upstream lane is a **canary**, not a parity proof.
 
 To refresh the vendored set:
 
-1. Pull the upstream tree at the target version:
-   `git clone --depth 1 --branch vX.Y.Z https://github.com/mattn/go-sqlite3 /tmp/mattn`
-2. Copy the test files you want into our root with the
-   `mattn_*_upstream_test.go` naming and a `//go:build mattn_upstream`
-   tag prepended; rewrite `package sqlite3` → `package sqlite`.
-3. Run `go test -tags=mattn_upstream .` and triage failures against
-   the divergence table above — entries where mattn changed shape may
-   now match ours, or vice versa.
+1. Pull the upstream tree at the target version: `git clone --depth 1 --branch vX.Y.Z https://github.com/mattn/go-sqlite3 /tmp/mattn`
+2. Copy the test files you want into our root with the `mattn_*_upstream_test.go` naming and a `//go:build mattn_upstream` tag prepended; rewrite `package sqlite3` → `package sqlite`.
+3. Run `go test -tags=mattn_upstream .` and triage failures against the divergence table above — entries where mattn changed shape may now match ours, or vice versa.

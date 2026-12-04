@@ -1,19 +1,14 @@
 # Coverage: raw SQL surface
 
-Comprehensive feature-by-feature test suite under `tests/sql/`. Every
-documented SQLite SQL surface this driver exposes is exercised by at
-least one test. Last reviewed against the SQLite + modernc/sqlite
-versions pinned in `go.mod` on 2026-07-03.
+Comprehensive feature-by-feature test suite under `tests/sql/`. Every documented SQLite SQL surface this driver exposes is exercised by at least one test. Last reviewed against the SQLite + modernc/sqlite versions pinned in `go.mod` on 2026-07-03.
 
 Run locally with `go test ./tests/sql/...`.
 
 ## Status legend
 
 - **✓ typed** — exercised by at least one test in `tests/sql/*_test.go`.
-- **⚠ inherited** — supported by underlying SQLite but no dedicated
-  test in this module. Carry-over from documentation.
-- **✗** — explicitly not supported (userauth, FTS3/FTS4), with
-  rationale.
+- **⚠ inherited** — supported by underlying SQLite but no dedicated test in this module. Carry-over from documentation.
+- **✗** — explicitly not supported (userauth, FTS3/FTS4), with rationale.
 
 ## Data types and affinity
 
@@ -347,8 +342,7 @@ Run locally with `go test ./tests/sql/...`.
 1. `just bump-modernc vX.Y.Z` (or whatever the upstream version is).
 2. `go test ./tests/sql/...` — should still be green.
 3. If new SQL features ship in the bump, add tests + extend this doc.
-4. If existing tests fail, classify: genuine SQL behavior change
-   (port the test) vs driver regression (fix the driver).
+4. If existing tests fail, classify: genuine SQL behavior change (port the test) vs driver regression (fix the driver).
 
 ---
 

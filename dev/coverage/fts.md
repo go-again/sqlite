@@ -1,18 +1,14 @@
 # Coverage: fts (SQLite FTS5)
 
-Last reviewed against SQLite FTS5 (via the modernc/sqlite pin in
-`go.mod`) on 2026-05-29.
+Last reviewed against SQLite FTS5 (via the modernc/sqlite pin in `go.mod`) on 2026-05-29.
 
 Underlying FTS5 docs: https://www.sqlite.org/fts5.html
 
 ## Status legend
 
-- **✓ typed** — exposed by this module's `fts/` package and exercised by
-  a test in `fts/*_test.go`.
-- **✓ raw** — works via raw SQL through this driver; a `raw_test.go` test
-  exercises the documented pattern.
-- **⚠ inherited** — present in the SQLite engine FTS5 ships with;
-  reachable via raw SQL, untested in this repo.
+- **✓ typed** — exposed by this module's `fts/` package and exercised by a test in `fts/*_test.go`.
+- **✓ raw** — works via raw SQL through this driver; a `raw_test.go` test exercises the documented pattern.
+- **⚠ inherited** — present in the SQLite engine FTS5 ships with; reachable via raw SQL, untested in this repo.
 - **✗** — not implemented or out of scope.
 
 ## Index creation
@@ -58,8 +54,7 @@ Underlying FTS5 docs: https://www.sqlite.org/fts5.html
 
 ## Query operators
 
-The MATCH right-hand side. Our query builder lives in `fts/query.go`;
-direct string assertions for each builder live in `fts/query_test.go`.
+The MATCH right-hand side. Our query builder lives in `fts/query.go`; direct string assertions for each builder live in `fts/query_test.go`.
 
 | Operator | Status | Test |
 |---|---|---|
@@ -95,9 +90,7 @@ Applied via `Search(ctx, query, opts...)` and `SearchSlice(...)`.
 
 ## Auxiliary SQL functions
 
-FTS5 exposes scalar/table-valued functions callable in SELECTs against an
-FTS5 table. We surface several via search options; others remain reachable
-through raw SQL.
+FTS5 exposes scalar/table-valued functions callable in SELECTs against an FTS5 table. We surface several via search options; others remain reachable through raw SQL.
 
 | Function | Status | Test |
 |---|---|---|
@@ -153,28 +146,15 @@ Typed `fts.Vocab` over `CREATE VIRTUAL TABLE … USING fts5vocab(index, kind)` �
 
 ## Known gaps worth flagging
 
-- **Custom Go tokenizers** are exposed via the root-package
-  `(*sqlite.Conn).RegisterFTS5Tokenizer` (the `fts5_api` `xCreateTokenizer`
-  binding) — not through this typed `fts/` package, since registration needs
-  the raw connection. The four built-in tokenizers (Unicode61, Ascii, Porter,
-  Trigram) remain typed here.
-- **`matchinfo()` is not an FTS5 function.** It existed in FTS3/FTS4 and
-  is intentionally not carried over; `bm25()` (or a custom rank
-  function) replaces it. Confirmed via probe: SQLite returns
-  `no such function: matchinfo`.
-- **No `integrity-check` typed wrapper.** Reachable via raw SQL
-  (`TestRaw_IntegrityCheck`); add a typed wrapper when there's a real
-  use case.
-- **No `delete-all` typed wrapper for contentless tables.** Reachable
-  via raw SQL (`TestRaw_ContentlessDeleteAll`).
-- **No typed Update.** FTS5 supports `UPDATE` on rowid
-  (`TestRaw_UpdateRow`); we don't surface it. Delete+Insert in a
-  transaction is the supported typed pattern today.
+- **Custom Go tokenizers** are exposed via the root-package `(*sqlite.Conn).RegisterFTS5Tokenizer` (the `fts5_api` `xCreateTokenizer` binding) — not through this typed `fts/` package, since registration needs the raw connection. The four built-in tokenizers (Unicode61, Ascii, Porter, Trigram) remain typed here.
+- **`matchinfo()` is not an FTS5 function.** It existed in FTS3/FTS4 and is intentionally not carried over; `bm25()` (or a custom rank function) replaces it. Confirmed via probe: SQLite returns `no such function: matchinfo`.
+- **No `integrity-check` typed wrapper.** Reachable via raw SQL (`TestRaw_IntegrityCheck`); add a typed wrapper when there's a real use case.
+- **No `delete-all` typed wrapper for contentless tables.** Reachable via raw SQL (`TestRaw_ContentlessDeleteAll`).
+- **No typed Update.** FTS5 supports `UPDATE` on rowid (`TestRaw_UpdateRow`); we don't surface it. Delete+Insert in a transaction is the supported typed pattern today.
 
 ## SQLType constraint
 
-`Index[K, V]` is generic over the key and value types. Both must satisfy
-`fts.SQLType`:
+`Index[K, V]` is generic over the key and value types. Both must satisfy `fts.SQLType`:
 
 ```go
 type SQLType interface {
@@ -182,8 +162,7 @@ type SQLType interface {
 }
 ```
 
-Pure compile-time constraint; no test needed (the type system enforces it).
-If you try `fts.New[struct{}, ...]`, the code doesn't compile.
+Pure compile-time constraint; no test needed (the type system enforces it). If you try `fts.New[struct{}, ...]`, the code doesn't compile.
 
 ## Verification recipe
 
@@ -192,11 +171,7 @@ just test ./fts/...
 just example fts-search
 ```
 
-When SQLite bumps inside modernc, FTS5 features can grow. The
-`MAJOR.MINOR` of the SQLite version that shipped a given feature is the
-trigger to revisit this matrix; check the
-[FTS5 changelog section](https://www.sqlite.org/fts5.html#changes) on each
-modernc bump.
+When SQLite bumps inside modernc, FTS5 features can grow. The `MAJOR.MINOR` of the SQLite version that shipped a given feature is the trigger to revisit this matrix; check the [FTS5 changelog section](https://www.sqlite.org/fts5.html#changes) on each modernc bump.
 
 ## See also
 

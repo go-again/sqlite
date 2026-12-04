@@ -20,7 +20,13 @@ defer fs.Close()
 
 db, _ := sql.Open("sqlite", "file:journal.db?vfs="+name)
 sc, _ := db.Conn(ctx)
-sc.Raw(func(d any) error { c, _ := sqlite.AsConn(d); return c.EnableChecksums("main") })
+sc.Raw(func(d any) error {
+	c, ok := sqlite.AsConn(d)
+	if !ok {
+		return fmt.Errorf("not a gosqlite connection: %T", d)
+	}
+	return c.EnableChecksums("main")
+})
 ```
 
 `(*sqlite.Conn).EnableChecksums("main")` sets `reserved_bytes=8` on the schema and `VACUUM`s so every existing page is rewritten with the trailer.

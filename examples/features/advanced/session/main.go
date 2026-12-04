@@ -87,7 +87,11 @@ func open(ctx context.Context) *pinned {
 // raw runs fn with the driver *sqlite.Conn behind the pinned connection.
 func (p *pinned) raw(fn func(*sqlite.Conn)) {
 	if err := p.sc.Raw(func(dc any) error {
-		fn(dc.(*sqlite.Conn))
+		c, ok := sqlite.AsConn(dc)
+		if !ok {
+			return fmt.Errorf("not a gosqlite connection: %T", dc)
+		}
+		fn(c)
 		return nil
 	}); err != nil {
 		log.Fatal(err)

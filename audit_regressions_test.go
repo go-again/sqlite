@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -185,13 +187,18 @@ func TestAudit_BackupCommitThenCloseIsSafe(t *testing.T) {
 	}
 }
 
+// auditSeq makes process-global names unique per run, so the tests pass
+// under go test -count=N.
+var auditSeq atomic.Int64
+
 // TestAudit_FunctionReturnValueHonorsIntegerTimeFormat pins m7: a UDF
 // returning time.Time has its result serialized using the connection's
 // integer time format (e.g. unix_nano) rather than always Unix()
 // seconds. Without the registerConn / connForDB plumbing the trampoline
 // has no conn context and silently falls back to seconds.
 func TestAudit_FunctionReturnValueHonorsIntegerTimeFormat(t *testing.T) {
-	if err := sqlite.RegisterFunction("test_time_now_audit", &sqlite.FunctionImpl{
+	fn := fmt.Sprintf("test_time_now_audit%d", auditSeq.Add(1))
+	if err := sqlite.RegisterFunction(fn, &sqlite.FunctionImpl{
 		NArgs:         0,
 		Deterministic: false,
 		Scalar: func(ctx *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
@@ -209,7 +216,7 @@ func TestAudit_FunctionReturnValueHonorsIntegerTimeFormat(t *testing.T) {
 	db.SetMaxOpenConns(1)
 
 	var got int64
-	if err := db.QueryRow(`SELECT test_time_now_audit()`).Scan(&got); err != nil {
+	if err := db.QueryRow(`SELECT ` + fn + `()`).Scan(&got); err != nil {
 		t.Fatal(err)
 	}
 	if got != 1_234_567_890 {

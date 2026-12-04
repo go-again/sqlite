@@ -43,7 +43,10 @@ func main() {
 
 	var updates, commits, traced int
 	if err := sc.Raw(func(driverConn any) error {
-		c := driverConn.(*sqlite.Conn)
+		c, ok := sqlite.AsConn(driverConn)
+		if !ok {
+			return fmt.Errorf("not a gosqlite connection: %T", driverConn)
+		}
 
 		c.RegisterUpdateHook(func(op int, dbName, table string, rowid int64) {
 			updates++

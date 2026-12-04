@@ -1,21 +1,14 @@
 # Coverage: vec (sqlite-vec)
 
-Last reviewed against `sqlite-vec` as bundled by `modernc.org/sqlite/vec`
-(per the `go.mod` pin) on 2026-05-29. The bundled build is what
-`vec_version()` reports at runtime; `TestRaw_VecVersion` asserts it
-loads.
+Last reviewed against `sqlite-vec` as bundled by `modernc.org/sqlite/vec` (per the `go.mod` pin) on 2026-05-29. The bundled build is what `vec_version()` reports at runtime; `TestRaw_VecVersion` asserts it loads.
 
 Underlying SQLite extension docs: https://alexgarcia.xyz/sqlite-vec/
 
 ## Status legend
 
-- **✓ typed** — exposed by this module's `vec/` package and exercised by
-  a test in `vec/*_test.go`.
-- **✓ raw** — works via raw SQL through this driver; a test in
-  `vec/raw_test.go` exercises the documented pattern.
-- **⚠ inherited** — present in `modernc.org/sqlite/vec`, reachable via raw
-  SQL, but not tested in this repository. Use is at your own risk; if it
-  breaks against future modernc bumps, we won't see it in CI.
+- **✓ typed** — exposed by this module's `vec/` package and exercised by a test in `vec/*_test.go`.
+- **✓ raw** — works via raw SQL through this driver; a test in `vec/raw_test.go` exercises the documented pattern.
+- **⚠ inherited** — present in `modernc.org/sqlite/vec`, reachable via raw SQL, but not tested in this repository. Use is at your own risk; if it breaks against future modernc bumps, we won't see it in CI.
 - **✗** — not supported or out of scope.
 
 ## vec0 virtual table
@@ -86,9 +79,7 @@ The core construct. `CREATE VIRTUAL TABLE name USING vec0(...)`.
 
 ## SQL helper functions
 
-sqlite-vec exposes a set of scalar SQL functions. These work via raw SQL
-through this driver because the extension is auto-registered on every
-connection via the `vec.go` blank import.
+sqlite-vec exposes a set of scalar SQL functions. These work via raw SQL through this driver because the extension is auto-registered on every connection via the `vec.go` blank import.
 
 | Function | Status | Test |
 |---|---|---|
@@ -122,21 +113,12 @@ connection via the `vec.go` blank import.
 
 ## Platform availability
 
-sqlite-vec is transpiled per-target by `modernc.org/sqlite/vec`. Not every
-GOOS/GOARCH combination is available upstream. Our CI's `build_all_targets`
-job tolerates failures on excluded targets via `|| echo skipping`. We do
-not maintain a curated list; treat modernc's release matrix as
-authoritative.
+sqlite-vec is transpiled per-target by `modernc.org/sqlite/vec`. Not every GOOS/GOARCH combination is available upstream. Our CI's `build_all_targets` job tolerates failures on excluded targets via `|| echo skipping`. We do not maintain a curated list; treat modernc's release matrix as authoritative.
 
 ## Known gaps worth flagging
 
-- **No typed change of metadata column values after insert.** `Table.Update`
-  rewrites only the embedding; to change a metadata/partition/auxiliary value,
-  use a raw `UPDATE` or delete-and-reinsert via `InsertRow`.
-- **No matrix / streaming KNN iteration beyond `iter.Seq2`.** If you need
-  to stream millions of rows out of a single query, the iterator handles
-  it but you cannot pre-emptively cancel partway through except by
-  breaking the range loop.
+- **No typed change of metadata column values after insert.** `Table.Update` rewrites only the embedding; to change a metadata/partition/auxiliary value, use a raw `UPDATE` or delete-and-reinsert via `InsertRow`.
+- **No matrix / streaming KNN iteration beyond `iter.Seq2`.** If you need to stream millions of rows out of a single query, the iterator handles it but you cannot pre-emptively cancel partway through except by breaking the range loop.
 
 ## Verification recipe
 
@@ -145,10 +127,7 @@ just test ./vec/...
 just example vec-search
 ```
 
-When `modernc.org/sqlite` bumps and `modernc.org/sqlite/vec` follows,
-re-run the recipe and watch for changes in `TestRaw_SqliteVecSample`'s
-distance assertions. Those assertions reproduce the upstream documentation
-fixture verbatim; a delta there means upstream changed numeric output.
+When `modernc.org/sqlite` bumps and `modernc.org/sqlite/vec` follows, re-run the recipe and watch for changes in `TestRaw_SqliteVecSample`'s distance assertions. Those assertions reproduce the upstream documentation fixture verbatim; a delta there means upstream changed numeric output.
 
 ## See also
 

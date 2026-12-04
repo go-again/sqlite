@@ -50,4 +50,6 @@ sqlite.DefaultDriver().RegisterConnectionHook(
 	})
 ```
 
+A connection hook always receives the driver's own connection, never an observability wrapper, so the plain type assertion is safe here (elsewhere, reach the `*sqlite.Conn` with `sqlite.AsConn`).
+
 The same shape works for `lines.RegisterFS` and `fileio.RegisterFS` (`fileio` provides sandboxed file read/write SQL functions). `blobio` is not filesystem-bound: it registers with plain `blobio.Register(conn)` and provides incremental BLOB I/O over database columns, not an `fs.FS`.

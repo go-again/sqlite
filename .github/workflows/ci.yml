@@ -148,8 +148,8 @@ jobs:
           # Cross-build every PUBLISHED sub-module (own go.mod, module path
           # gosqlite.org/<sub> — gorm, blobstore, vfs/crypto). Discovered, not
           # hand-listed; mirrors `just cross-build`'s pubmods loop. Build the
-          # package (`./`), not `./...`: some module examples import
-          # gosqlite.org/vec, which isn't transpiled on every target.
+          # package (`./`), not `./...`, so module examples stay out of the
+          # cross-build matrix.
           for f in $(find . -mindepth 2 -name go.mod -not -path './.*/*' -not -path './examples/*'); do
             grep -q '^module gosqlite[.]org/' "$f" || continue
             (cd "$(dirname "$f")" && go build ./)

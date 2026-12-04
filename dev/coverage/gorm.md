@@ -2,26 +2,17 @@
 
 Last reviewed against `gorm.io/gorm v1.31.1` on 2026-05-29.
 
-The version is pinned in this module's `go.mod`. When you bump it, walk
-this file top to bottom; the public interfaces are stable but methods do
-get added across minor releases. Compile-time satisfaction is enforced by
-`gorm/interfaces_test.go`; if gorm grows a method we haven't implemented,
-that test fails to build with the method name in the error.
+The version is pinned in this module's `go.mod`. When you bump it, walk this file top to bottom; the public interfaces are stable but methods do get added across minor releases. Compile-time satisfaction is enforced by `gorm/interfaces_test.go`; if gorm grows a method we haven't implemented, that test fails to build with the method name in the error.
 
 ## Status legend
 
-- **✓ typed** — implemented in this module's `gorm/` package and exercised
-  by a test in `gorm/*_test.go`.
-- **⚠ inherited** — implemented upstream in `gorm.io/gorm/migrator`, used
-  unchanged by the embedded `migrator.Migrator` field in our `Migrator`.
-  Works because the upstream code works. Not exercised by a test we own.
-- **✗** — not implemented; calling it returns whatever the embedded
-  upstream default returns (typically an error).
+- **✓ typed** — implemented in this module's `gorm/` package and exercised by a test in `gorm/*_test.go`.
+- **⚠ inherited** — implemented upstream in `gorm.io/gorm/migrator`, used unchanged by the embedded `migrator.Migrator` field in our `Migrator`. Works because the upstream code works. Not exercised by a test we own.
+- **✗** — not implemented; calling it returns whatever the embedded upstream default returns (typically an error).
 
 ## gorm.Dialector
 
-The primary contract. Every method below is implemented on our `Dialector`
-type in `gorm/sqlite.go`.
+The primary contract. Every method below is implemented on our `Dialector` type in `gorm/sqlite.go`.
 
 | Method | Status | Test | Notes |
 |---|---|---|---|
@@ -36,9 +27,7 @@ type in `gorm/sqlite.go`.
 
 ## gorm.Migrator
 
-Returned by `Dialector.Migrator(db)`. We embed `gorm.io/gorm/migrator.Migrator`
-to inherit the long tail of methods and override the SQLite-specific ones.
-Tests live in `gorm/integration_test.go`.
+Returned by `Dialector.Migrator(db)`. We embed `gorm.io/gorm/migrator.Migrator` to inherit the long tail of methods and override the SQLite-specific ones. Tests live in `gorm/integration_test.go`.
 
 ### Schema
 
@@ -115,9 +104,7 @@ Translation table:
 | `SQLITE_CONSTRAINT_FOREIGNKEY` (787) | `gorm.ErrForeignKeyViolated` |
 | Everything else | passes through unchanged |
 
-Other `SQLITE_CONSTRAINT_*` codes (CHECK, NOTNULL, TRIGGER, ROWID) intentionally
-do not map because gorm has no equivalent sentinel. Surface as the original
-`*sqlite.Error`.
+Other `SQLITE_CONSTRAINT_*` codes (CHECK, NOTNULL, TRIGGER, ROWID) intentionally do not map because gorm has no equivalent sentinel. Surface as the original `*sqlite.Error`.
 
 ## gorm.SavePointerDialectorInterface
 
@@ -131,17 +118,12 @@ Optional interface. Activated when gorm needs nested transactions.
 ## Optional interfaces we don't currently implement
 
 - `gorm.ParamsFilter` — for filtering query parameters; rare, not needed.
-- `gorm.MigratorIndexInterface` — doesn't exist in v1.31.1 as a separate
-  interface; index methods are part of `gorm.Migrator`.
+- `gorm.MigratorIndexInterface` — doesn't exist in gorm as a separate interface; index methods are part of `gorm.Migrator`.
 
 ## Known behaviour differences from glebarez
 
-- `gorm.ErrorTranslator.Translate` prefers `interface{ ExtendedCode() int }`
-  (this module) over `interface{ Code() int }` (glebarez). Both produce
-  `gorm.ErrDuplicatedKey` for unique violations; glebarez does it via the
-  full extended code, we do it via the same code. End-state is identical.
-- Receiver name typo fix: `SavePoint` and `RollbackTo` had a `dialectopr`
-  receiver in glebarez; we corrected to `dialector` per `ST1016`.
+- `gorm.ErrorTranslator.Translate` prefers `interface{ ExtendedCode() int }` (this module) over `interface{ Code() int }` (glebarez). Both produce `gorm.ErrDuplicatedKey` for unique violations; glebarez does it via the full extended code, we do it via the same code. End-state is identical.
+- Receiver name typo fix: `SavePoint` and `RollbackTo` had a `dialectopr` receiver in glebarez; we corrected to `dialector` per `ST1016`.
 
 ## Verification recipe
 
@@ -153,18 +135,11 @@ go test -c -o /dev/null ./gorm/
 just test
 ```
 
-If gorm bumps and the first command fails, the error message names the
-method that was added; decide whether to implement, stub, or document the
-gap.
+If gorm bumps and the first command fails, the error message names the method that was added; decide whether to implement, stub, or document the gap.
 
 ## Upstream suite
 
-Beyond the per-method matrix above, the full `gorm.io/gorm/tests`
-integration suite runs against this dialector via a thin shim,
-pinned to the same gorm version go.mod
-depends on. The setup, reproduction recipe, and reasoning for each
-shim flag live in [gorm-upstream.md](../upstream/gorm.md). The same
-recipe is enforced by the `gorm-upstream` CI job.
+Beyond the per-method matrix above, the full `gorm.io/gorm/tests` integration suite runs against this dialector via a thin shim, pinned to the same gorm version go.mod depends on. The setup, reproduction recipe, and reasoning for each shim flag live in [gorm-upstream.md](../upstream/gorm.md). The same recipe is enforced by the `gorm-upstream` CI job.
 
 ## Virtual-table extensions through gorm
 

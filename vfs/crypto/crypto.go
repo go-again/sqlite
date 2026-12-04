@@ -3,7 +3,6 @@ package crypto
 import (
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"unsafe"
 
 	"modernc.org/libc"
@@ -87,7 +86,6 @@ type FS struct {
 	pageSize int32
 	recorder Recorder // optional; nil = no observability
 	token    uintptr  // registry handle, stored in pVfs->FpAppData
-	closed   atomic.Bool
 
 	// ourIoMethods lives in its own heap allocation rather than
 	// inline on FS. Go's checkptr (-race) is happier when the
@@ -115,8 +113,8 @@ type FS struct {
 
 const defaultPageSize = 4096
 
-// stateMu serializes [New] and [FS.Close] so libc TLS setup and the
-// global VFS registration table aren't raced.
+// stateMu serializes [New] so libc TLS setup and the global VFS
+// registration table aren't raced.
 var stateMu sync.Mutex
 
 // fsRegistry maps the opaque token stored in pVfs->FpAppData (and
@@ -179,11 +177,20 @@ func New(opts Options) (name string, fs *FS, err error) {
 			return "", nil, fmt.Errorf("crypto: WrapVFS %q not registered", opts.WrapVFS)
 		}
 	} else {
-		defaultVfsPtr = sqlite3.Xsqlite3_vfs_find(tls, 0)
+		// The default VFS may be one vfs.Register installed with
+		// WithMakeDefault: count as its user too, so it cannot close
+		// underneath this one (undone below if New fails). Finding it and
+		// counting it is one step, so it cannot close in between.
+		defaultVfsPtr, opts.WrapVFS = cabi.AcquireRegisteredVFS(tls, 0)
 		if defaultVfsPtr == 0 {
 			tls.Close()
-			return "", nil, fmt.Errorf("crypto: Xsqlite3_vfs_find(NULL) returned 0; no default VFS registered")
+			return "", nil, fmt.Errorf("crypto: no default VFS registered")
 		}
+		defer func() {
+			if err != nil {
+				cabi.ReleaseVFS(opts.WrapVFS)
+			}
+		}()
 	}
 	defaultVfs := (*sqlite3.Tsqlite3_vfs)(unsafe.Pointer(defaultVfsPtr))
 
@@ -275,51 +282,40 @@ func New(opts Options) (name string, fs *FS, err error) {
 // DSN at the point of sql.Open.
 func (fs *FS) Name() string { return fs.name }
 
-// Close unregisters the VFS and frees its libc allocations. It refuses, with
-// an error wrapping [vfs.ErrInUse], while the VFS is in use: a database opened
-// through it still has files open, a connection this module's driver opened on
-// it is still open (even an in-memory one, with no file), or another VFS
-// wraps it. Close those first; the VFS stays usable. Idempotent once it has
-// succeeded.
+// Close unregisters the VFS. It refuses, with an error wrapping
+// [vfs.ErrInUse], while the VFS is in use: a database opened through it still
+// has files open, a connection this module's driver opened on it is still open
+// (even an in-memory one, with no file), or another VFS wraps it. Close those
+// first; the VFS stays usable. Idempotent once it has succeeded, and safe for
+// concurrent use.
+//
+// The VFS's C struct, name and method table are not freed, so a user Close
+// could not see — such as a temp database another connection ATTACHed through
+// it — gets an error from it afterwards rather than reading freed memory (a few
+// hundred bytes per closed VFS).
 func (fs *FS) Close() error {
-	stateMu.Lock()
-	defer stateMu.Unlock()
-	if fs.closed.Load() {
-		return nil
-	}
-	// Open files call through ourIoMethods and the C VFS struct, and every
-	// user reaches the C struct; all are freed below. The guard waits out an
-	// xOpen in progress and fails later ones.
+	// The guard waits out an xOpen in progress and fails later ones; the
+	// teardown runs once, under it. stateMu is not held, so a slow xOpen
+	// being waited for does not stall New.
 	var rc int32
 	if !fs.guard.Close(func() bool {
-		return cabi.UnregisterIfUnused(fs.name,
+		if !cabi.UnregisterIfUnused(fs.name,
 			func() bool { return fileMap.Any(func(o *FS) bool { return o == fs }) },
-			func() { rc = sqlite3.Xsqlite3_vfs_unregister(fs.tls, fs.cvfs) })
+			func() { rc = sqlite3.Xsqlite3_vfs_unregister(fs.tls, fs.cvfs) }) {
+			return false
+		}
+		unregisterFS(fs.token)
+		fs.tls.Close()
+		if fs.wrapName != "" {
+			cabi.ReleaseVFS(fs.wrapName)
+		}
+		return true
 	}) {
 		return fmt.Errorf("crypto: Close %q: %w", fs.name, vfs.ErrInUse)
 	}
-	fs.closed.Store(true)
-
-	unregisterFS(fs.token)
-	libc.Xfree(fs.tls, fs.cvfs)
-	libc.Xfree(fs.tls, fs.cname)
-	if fs.ourIoMethods != nil {
-		libc.Xfree(fs.tls, uintptr(unsafe.Pointer(fs.ourIoMethods)))
-		fs.ourIoMethods = nil
-	}
-	fs.tls.Close()
-	if fs.wrapName != "" {
-		cabi.ReleaseVFS(fs.wrapName)
-	}
-	// NOTE: we deliberately do NOT zero out fs.cipher here. A previous
-	// version did, motivated by "shorten the GC window before the key
-	// bytes become reclaimable", but it opened a race: a trampoline
-	// that resolved its *FS via fsFor() just before Close ran would
-	// later dereference fs.cipher inside readEncrypted / writeEncrypted
-	// and hit a nil-receiver panic. The threat model already excludes
-	// live-memory attacks (see doc.go); the GC reclaims the cipher
-	// (and the defensive-copied key inside it) when the *FS itself
-	// becomes unreachable, which is good enough.
+	// fs.cipher is deliberately not zeroed: a trampoline that resolved this
+	// *FS just before Close may still use it, and the threat model excludes
+	// live-memory attacks (see doc.go); the GC reclaims it with the *FS.
 	if rc != sqlite3.SQLITE_OK {
 		return fmt.Errorf("crypto: Xsqlite3_vfs_unregister rc=%d", rc)
 	}

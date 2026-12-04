@@ -50,12 +50,13 @@ func TestDSNScheme(t *testing.T) {
 
 func TestRegisterRemoteSchemeDispatch(t *testing.T) {
 	var seen string
-	RegisterRemoteScheme("faketest", func(dsn string) (driver.Conn, error) {
+	scheme := uniqueName("faketest")
+	RegisterRemoteScheme(scheme, func(dsn string) (driver.Conn, error) {
 		seen = dsn
 		return fakeRemoteConn{dsn: dsn}, nil
 	})
 
-	const dsn = "faketest://host:9/appdb?token=abc"
+	dsn := scheme + "://host:9/appdb?token=abc"
 	c, err := newDriver().Open(dsn)
 	if err != nil {
 		t.Fatalf("Open(%q): %v", dsn, err)
@@ -96,8 +97,9 @@ func TestRegisterRemoteSchemePanics(t *testing.T) {
 	mustPanic(t, "empty scheme", func() { RegisterRemoteScheme("", op) })
 	mustPanic(t, "reserved file scheme", func() { RegisterRemoteScheme("file", op) })
 
-	RegisterRemoteScheme("dupscheme", op)
-	mustPanic(t, "duplicate scheme", func() { RegisterRemoteScheme("dupscheme", op) })
+	dup := uniqueName("dupscheme")
+	RegisterRemoteScheme(dup, op)
+	mustPanic(t, "duplicate scheme", func() { RegisterRemoteScheme(dup, op) })
 }
 
 func mustPanic(t *testing.T, what string, fn func()) {

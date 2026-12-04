@@ -430,6 +430,11 @@ func pragmaPairs(p Pragmas, fkOn string, emit func(name, value string)) {
 // [ApplyPragmas] call it before any file is opened or any PRAGMA runs; call it
 // directly to check a Pragmas built from configuration up front, or before
 // running one of its values as SQL yourself.
+//
+// One rule is left to the connection: a schema-qualified Extra key (such as
+// "aux.cache_size") passes here, since [ApplyPragmas] runs on databases that
+// may have attached schemas, but a connection opening rejects any schema
+// other than main and temp.
 func (p Pragmas) Validate() error {
 	for _, v := range pragmaURLValues(p) {
 		if err := validatePragma(v); err != nil {

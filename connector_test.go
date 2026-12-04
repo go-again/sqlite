@@ -162,7 +162,7 @@ func TestDriverOpenConnector(t *testing.T) {
 		hooked++
 		return c.RegisterFunc("triple_oc", func(x int64) int64 { return 3 * x }, true)
 	}}
-	name := "sqlite3_openconnector_" + t.Name()
+	name := uniqueName("sqlite3_openconnector_" + t.Name())
 	sql.Register(name, dr)
 
 	db, err := sql.Open(name, ":memory:")

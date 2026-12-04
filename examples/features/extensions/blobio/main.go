@@ -89,7 +89,15 @@ func main() {
 
 	// Use the typed Conn.OpenBlob API for the same data from Go.
 	var c *sqlite.Conn
-	_ = sc.Raw(func(driverConn any) error { c = driverConn.(*sqlite.Conn); return nil })
+	if err := sc.Raw(func(driverConn any) error {
+		var ok bool
+		if c, ok = sqlite.AsConn(driverConn); !ok {
+			return fmt.Errorf("not a gosqlite connection: %T", driverConn)
+		}
+		return nil
+	}); err != nil {
+		log.Fatal(err)
+	}
 	b, err := c.OpenBlob("main", "pages", "body", id, false)
 	if err != nil {
 		log.Fatalf("OpenBlob: %v", err)

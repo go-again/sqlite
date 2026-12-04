@@ -94,9 +94,14 @@ func (t *tx) exec(ctx context.Context, sql string) (err error) {
 		}
 	}()
 
-	if s.pstmt == 0 { // not a single statement, which BEGIN, COMMIT and ROLLBACK are
-		_, err = s.exec(ctx, nil)
-		return err
+	if s.pstmt == 0 {
+		// Defensive: BEGIN, COMMIT and ROLLBACK always prepare as a single
+		// statement, so this script path is not reached today. Same rule as
+		// below: ctx bounds the waits, never interrupts.
+		return t.c.withWaitCtx(ctx, func() error {
+			_, err := s.exec(context.Background(), nil)
+			return err
+		})
 	}
 
 	return t.c.withWaitCtx(ctx, func() error {

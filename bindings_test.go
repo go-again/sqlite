@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"strings"
@@ -196,10 +197,14 @@ func TestArgFinderMatchesScan(t *testing.T) {
 }
 
 // TestMultiStatementBindingsOutliveFinalize: in a multi-statement Exec, SQLite
-// fires the profile trace of a statement stopped early (by a context cancel)
-// while finalizing it, and expands its SQL from the bound values then. The
-// text buffers must still be live: the expanded SQL shows the bound value, not
-// freed (reused or zeroed) memory.
+// fires the profile trace of a statement abandoned between rows (its context
+// ended) while finalizing it, and expands its SQL from the bound values then.
+// The text buffers must still be live: the expanded SQL shows the bound value,
+// not freed (reused or zeroed) memory.
+//
+// cancel_now() ends the context while the first row is computed and waits until
+// the driver has seen it, so the statement is always abandoned between rows —
+// never stopped inside a step, where the trace would fire before any free.
 func TestMultiStatementBindingsOutliveFinalize(t *testing.T) {
 	_, _, c := withSQLite3Conn(t, ":memory:")
 	const marker = "MARKER-0123456789-abcdefghijklmnopqrstuvwxyz"
@@ -214,15 +219,26 @@ func TestMultiStatementBindingsOutliveFinalize(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	const q = `WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM n WHERE v < 50000000) SELECT v, ?1 FROM n; SELECT 1`
-	_, _ = c.ExecContext(ctx, q, []driver.NamedValue{{Ordinal: 1, Value: marker}})
+	if err := c.RegisterFunc("cancel_now", func() int64 {
+		cancel()
+		for deadline := time.Now().Add(5 * time.Second); c.canceled.Load() == 0 && time.Now().Before(deadline); {
+			time.Sleep(time.Millisecond)
+		}
+		return 1
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	const q = `SELECT cancel_now(), ?1 FROM (SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3); SELECT 1`
+	if _, err := c.ExecContext(ctx, q, []driver.NamedValue{{Ordinal: 1, Value: marker}}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ExecContext = %v, want context.Canceled", err)
+	}
 
 	found := false
 	for _, e := range expanded {
-		if strings.Contains(e, "WITH RECURSIVE") {
+		if strings.Contains(e, "cancel_now()") {
 			found = true
 			if !strings.Contains(e, marker) {
 				t.Fatalf("expanded SQL after finalize = %q, want it to carry the bound %q", e, marker)
@@ -230,6 +246,6 @@ func TestMultiStatementBindingsOutliveFinalize(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("no profile event for the canceled statement (events: %q)", expanded)
+		t.Fatalf("no profile event for the abandoned statement (events: %q)", expanded)
 	}
 }

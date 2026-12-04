@@ -122,6 +122,7 @@ func interruptOnDone(
 	// donemu prevents a TOCTOU logical race between checking the done flag and
 	// calling interrupt in the select statement below.
 	var donemu sync.Mutex
+	var fired bool // set under donemu by the goroutine below
 
 	donech := make(chan struct{})
 
@@ -135,6 +136,7 @@ func interruptOnDone(
 			if atomic.CompareAndSwapInt32(done, 0, 1) {
 				c.canceled.Store(1)
 				c.interrupt(c.db)
+				fired = true
 			}
 			donemu.Unlock()
 		case <-donech:
@@ -151,12 +153,20 @@ func interruptOnDone(
 		close(donech)
 		c.disarmCancelProgress()
 		c.waitCtx = prevWaitCtx
-		// done is set, so the goroutine above can no longer set canceled.
-		// Clear it once the outermost cancelable call ends, so it cannot
-		// leak into a later call.
-		if c.cancelDepth == 0 {
-			c.canceled.Store(0)
+		// SQLite clears an interrupt only once no statement is active, so with
+		// another statement still open — a Rows being iterated — the one fired
+		// for this call would stop every later statement, and that Rows too.
+		// This call has ended and the goroutine can no longer fire (done is
+		// set under donemu), so take back the interrupt it delivered. The
+		// driver is the only caller of sqlite3_interrupt, so no other
+		// interrupt is lost; an outer call still being canceled keeps its
+		// canceled flag, which the progress handler honors.
+		if fired && c.db != 0 {
+			db := (*sqlite3.Tsqlite3)(unsafe.Pointer(c.db))
+			atomic.StoreInt32(&db.Fu1.FisInterrupted, 0)
 		}
+		// done is set, so the goroutine above can no longer set canceled.
+		c.settleCanceled(prevWaitCtx)
 	}
 }
 

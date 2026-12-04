@@ -49,7 +49,11 @@ func main() {
 
 	// ...install a real case-insensitive comparator on demand for "de_DE".
 	if err := sc.Raw(func(dc any) error {
-		return dc.(*sqlite.Conn).CollationNeeded(func(conn *sqlite.Conn, name string) {
+		c, ok := sqlite.AsConn(dc)
+		if !ok {
+			return fmt.Errorf("not a gosqlite connection: %T", dc)
+		}
+		return c.CollationNeeded(func(conn *sqlite.Conn, name string) {
 			if name == "de_DE" {
 				_ = conn.RegisterCollation(name, func(a, b string) int {
 					return strings.Compare(strings.ToLower(a), strings.ToLower(b))
@@ -65,7 +69,13 @@ func main() {
 
 	// AnyCollationNeeded would satisfy *every* unknown collation as byte-wise
 	// (uppercase before lowercase) — handy for opening a foreign schema:
-	if err := sc.Raw(func(dc any) error { return dc.(*sqlite.Conn).AnyCollationNeeded() }); err != nil {
+	if err := sc.Raw(func(dc any) error {
+		c, ok := sqlite.AsConn(dc)
+		if !ok {
+			return fmt.Errorf("not a gosqlite connection: %T", dc)
+		}
+		return c.AnyCollationNeeded()
+	}); err != nil {
 		log.Fatal(err)
 	}
 	fmt.Println("\n  AnyCollationNeeded byte-wise for an arbitrary unknown collation 'xx_YY':")

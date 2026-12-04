@@ -97,10 +97,15 @@ func main() {
 	// (or want an int64 sentinel you can pass through other code
 	// paths), array.Bind returns a token + release closure.
 	var conn *sqlite.Conn
-	_ = sc.Raw(func(driverConn any) error {
-		conn = driverConn.(*sqlite.Conn)
+	if err := sc.Raw(func(driverConn any) error {
+		var ok bool
+		if conn, ok = sqlite.AsConn(driverConn); !ok {
+			return fmt.Errorf("not a gosqlite connection: %T", driverConn)
+		}
 		return nil
-	})
+	}); err != nil {
+		log.Fatal(err)
+	}
 
 	token, release := array.Bind(conn, []string{"alpha", "beta", "gamma"})
 	defer release()

@@ -60,7 +60,11 @@ func main() {
 	}
 	defer scB.Close()
 	if err := scB.Raw(func(dc any) error {
-		dc.(*sqlite.Conn).RegisterBusyHandler(func(attempts int) bool {
+		c, ok := sqlite.AsConn(dc)
+		if !ok {
+			return fmt.Errorf("not a gosqlite connection: %T", dc)
+		}
+		c.RegisterBusyHandler(func(attempts int) bool {
 			if attempts >= 4 {
 				return false // give up → SQLITE_BUSY
 			}

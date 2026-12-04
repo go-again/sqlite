@@ -60,7 +60,10 @@ func main() {
 	defer sc.Close()
 
 	if err := sc.Raw(func(dc any) error {
-		c := dc.(*sqlite.Conn)
+		c, ok := sqlite.AsConn(dc)
+		if !ok {
+			return fmt.Errorf("not a gosqlite connection: %T", dc)
+		}
 		return c.RegisterWindowFunction("rsum", 1,
 			func() sqlite.WindowAccumulator { return &runningSum{} }, true)
 	}); err != nil {

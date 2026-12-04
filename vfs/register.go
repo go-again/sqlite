@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -8,27 +9,30 @@ import (
 
 	"modernc.org/libc"
 	sqlite3 "modernc.org/sqlite/lib"
-	mvfs "modernc.org/sqlite/vfs"
 
 	"gosqlite.org/internal/cabi"
 )
 
 // ErrInUse is returned, wrapped, when a VFS is asked to close or unregister
-// while it is in use: a database opened through it still has files open, a
-// connection this module's driver opened on it is still open (even an
+// while it is visibly in use: a database opened through it still has files
+// open, a connection this module's driver opened on it is still open (even an
 // in-memory one, with no file), or another VFS wraps it. The VFS stays
-// registered and usable; close those first, then the VFS. Closing it anyway
-// would free memory they still call through, so this is refused rather than
-// deferred. Every VFS in this module tree reports it: [Unregister] here, the
-// Close methods of vfs/crypto, vfs/cksm, vfs/memdb, vfs/mvcc and vfs/vault, and
-// the FS that [New] and [NewReader] return (it is the same value as
-// modernc.org/sqlite/vfs.ErrInUse, which that FS reports).
-var ErrInUse = mvfs.ErrInUse
+// registered and usable; close those first, then the VFS. Every VFS in this
+// module tree reports it: [Unregister] here, [FS.Close] for the FS that [New]
+// and [NewReader] return, and the Close methods of vfs/crypto, vfs/cksm,
+// vfs/memdb, vfs/mvcc and vfs/vault.
+//
+// A closed VFS's C struct and name are never freed, so a user that check
+// cannot see — such as a temp database another connection ATTACHed through
+// the VFS before it spilled to a file — gets an error from the VFS afterwards
+// instead of reading freed memory.
+var ErrInUse = errors.New("vfs: file system is in use")
 
 // registeredVFS is the Go-side state behind one [Register]ed name. The
 // token in its FpAppData slot recovers it inside every VFS-method
 // trampoline; the C VFS struct (cvfs) and name (cname) are owned here
-// and freed on Unregister. tls is a dedicated libc thread-local the
+// and never freed once registered (see ErrInUse) — only when Register
+// fails. tls is a dedicated libc thread-local the
 // alloc/register calls run on, matching every other VFS sub-package.
 type registeredVFS struct {
 	impl  VFS
@@ -85,7 +89,8 @@ func vfsFor(pVfs uintptr) *registeredVFS {
 
 // Register installs impl as a named SQLite VFS. Open a database against
 // it with `?vfs=<name>` in the DSN (or sqlite.Config.VFS). The name
-// must be unique and non-empty. Call [Unregister] to remove it.
+// must be non-empty and not already known to SQLite — not one of its
+// built-in VFSes, nor one registered by this or another package. Call [Unregister] to remove it.
 //
 // Register is safe for concurrent use; each call installs an
 // independent VFS. impl may back many open databases at once, so it
@@ -124,6 +129,14 @@ func Register(name string, impl VFS, opts ...Option) error {
 	if err != nil {
 		tls.Close()
 		return fmt.Errorf("vfs: Register: alloc name: %w", err)
+	}
+	// A name SQLite already has — its own (unix, memdb) or another VFS
+	// package's — would make which VFS a DSN reaches depend on list order,
+	// and merge the two VFSes' users (see ErrInUse).
+	if sqlite3.Xsqlite3_vfs_find(tls, cname) != 0 {
+		libc.Xfree(tls, cname)
+		tls.Close()
+		return fmt.Errorf("vfs: Register: %q already registered with SQLite", name)
 	}
 	cvfs := libc.Xmalloc(tls, libc.Tsize_t(unsafe.Sizeof(sqlite3.Tsqlite3_vfs{})))
 	if cvfs == 0 {
@@ -183,13 +196,16 @@ func Register(name string, impl VFS, opts ...Option) error {
 }
 
 // Unregister removes a VFS previously installed by [Register]. It fails, with
-// an error wrapping [ErrInUse], while the VFS is in use (see there) — closing
-// those users first is the caller's responsibility, and unregistering anyway
-// would dangle the C VFS struct they still reference.
+// an error wrapping [ErrInUse], while the VFS is in use (see there): close
+// those users first. A name that is not registered — including one already
+// unregistered — is an error.
 func Unregister(name string) error {
+	// stateMu is held only to look the name up and, at the end, to drop it:
+	// not while waiting for an xOpen in progress, which may call Find,
+	// Register or Unregister (of another VFS) itself.
 	stateMu.Lock()
-	defer stateMu.Unlock()
 	rv := byName[name]
+	stateMu.Unlock()
 	if rv == nil {
 		return fmt.Errorf("vfs: Unregister: %q not registered", name)
 	}
@@ -205,20 +221,31 @@ func Unregister(name string) error {
 		})
 		return open
 	}
-	// The guard waits out an xOpen in progress and fails later ones.
+	// The guard waits out an xOpen in progress and fails later ones; the
+	// teardown runs once, under it. The C struct and name are not freed (see
+	// ErrInUse).
 	var rc int32
+	unregistered := false
 	if !rv.guard.Close(func() bool {
-		return cabi.UnregisterIfUnused(name, hasOpenFiles,
-			func() { rc = sqlite3.Xsqlite3_vfs_unregister(rv.tls, rv.cvfs) })
+		if !cabi.UnregisterIfUnused(name, hasOpenFiles,
+			func() { rc = sqlite3.Xsqlite3_vfs_unregister(rv.tls, rv.cvfs) }) {
+			return false
+		}
+		vfsRegistry.Unregister(rv.token)
+		rv.tls.Close()
+		stateMu.Lock()
+		if byName[name] == rv {
+			delete(byName, name)
+		}
+		stateMu.Unlock()
+		unregistered = true
+		return true
 	}) {
 		return fmt.Errorf("vfs: Unregister %q: %w", name, ErrInUse)
 	}
-
-	vfsRegistry.Unregister(rv.token)
-	libc.Xfree(rv.tls, rv.cvfs)
-	libc.Xfree(rv.tls, rv.cname)
-	rv.tls.Close()
-	delete(byName, name)
+	if !unregistered { // a concurrent Unregister got there first
+		return fmt.Errorf("vfs: Unregister: %q not registered", name)
+	}
 	if rc != sqlite3.SQLITE_OK {
 		return fmt.Errorf("vfs: Unregister: vfs_unregister rc=%d", rc)
 	}

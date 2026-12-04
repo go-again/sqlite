@@ -60,17 +60,18 @@ type conn struct {
 	// the interrupt goroutine or by ctxBusyCallback. The progress handler
 	// reads it, so a cancel that lands before the statement's VM starts —
 	// which SQLite would discard as an interrupt — still stops it. It counts
-	// only while cancelDepth is positive, and is cleared when the outermost
-	// cancelable call (or wait-only scope) ends, so it never reaches a later
-	// call.
+	// only while cancelDepth is positive, and is reset as each cancelable
+	// call (or wait-only scope) ends — see settleCanceled — so it never
+	// reaches a later call or an outer one that was not canceled.
 	canceled atomic.Int32
 
 	// waitRegistered records that waitConns holds this conn (see ctxwait.go).
 	waitRegistered bool
 
 	// vfsUser is the name of the VFS this conn counts as a user of (see
-	// cabi.AcquireVFS), or "" for the default VFS. The VFS cannot close while
-	// the conn is open, even with no file of its own (:memory:).
+	// cabi.AcquireVFS): the DSN's vfs parameter until the open, then the VFS
+	// the connection actually opened on (see cabi.AcquireRegisteredVFS). The VFS refuses to close while the
+	// conn is open, even with no file of its own (:memory:).
 	vfsUser string
 
 	// cancelDepth counts nested calls with a cancelable context in progress;
@@ -216,6 +217,23 @@ func newConn(dsn string) (*conn, error) {
 	}
 
 	c.db = db
+	// Count the VFS the connection actually opened on: SQLite parses a file:
+	// URI's vfs parameter itself (decoding differs from url.ParseQuery's, as
+	// for '+'), and with no vfs parameter it uses the default VFS, which
+	// vfs.Register can replace.
+	// That VFS was not counted before the open, so it may have closed since
+	// SQLite found it: it is counted only if still registered, and otherwise
+	// the open fails rather than leave a connection on a closed VFS.
+	if p := (*sqlite3.Tsqlite3)(unsafe.Pointer(db)).FpVfs; p != 0 {
+		if actual := libc.GoString((*sqlite3.Tsqlite3_vfs)(unsafe.Pointer(p)).FzName); actual != c.vfsUser {
+			if q, _ := cabi.AcquireRegisteredVFS(c.tls, p); q == 0 {
+				c.Close()
+				return nil, fmt.Errorf("sqlite: open: VFS %q was closed while the connection opened", actual)
+			}
+			c.releaseVFS()
+			c.vfsUser = actual
+		}
+	}
 	// Cache whether this is a memory-only database (sqlite3_db_filename
 	// returns "" for any non-file-backed DB) so usable() can keep an
 	// interrupted in-memory conn in the pool instead of dropping the sole
@@ -413,11 +431,11 @@ func (c *conn) columnName(pstmt uintptr, n int) (string, error) {
 // Sample usage:
 //
 //	err := conn.Raw(func(driverConn any) error {
-//		ci, ok := driverConn.(interface{ ColumnInfo(query string) ([]sqlite.ColumnInfo, error) })
+//		c, ok := sqlite.AsConn(driverConn)
 //		if !ok {
-//			return fmt.Errorf("driver does not support ColumnInfo")
+//			return fmt.Errorf("not a gosqlite connection: %T", driverConn)
 //		}
-//		info, err := ci.ColumnInfo(query)
+//		info, err := c.ColumnInfo(query)
 //		if err != nil {
 //			return err
 //		}

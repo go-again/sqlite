@@ -120,7 +120,7 @@
 // pool to one with db.SetMaxOpenConns(1), grab a *sql.Conn, and use
 // Conn.Raw to reach the underlying *sqlite.Conn — through [AsConn], which
 // also sees through observability wrappers (otelsql and the like) that expose
-// Unwrap. See examples/migrating/from-mattn for the canonical pattern.
+// Unwrap. See examples/features/advanced/hooks for the canonical pattern.
 //
 // [NewConnector] (and [Driver.OpenConnector]) return a driver.Connector for
 // sql.OpenDB, the hook such wrappers build on.
@@ -221,9 +221,10 @@
 // [Pointer] wraps an arbitrary Go value so it can be bound as a SQL
 // parameter and ferry through to a UDF's args slice or a vtab's Filter
 // callback as the original Go object (rather than a SQLite primitive).
-// SQLite drives the binding lifetime through a destructor callback — no
-// caller-side Release is needed. See [ext/array] for the canonical use
-// case.
+// The binding lasts one execution: the driver releases it when the
+// query or exec finishes (for a query, when its rows close), through
+// SQLite's destructor callback — no caller-side Release is needed. See
+// [ext/array] for the canonical use case.
 //
 // # SQLite version, libc pin
 //

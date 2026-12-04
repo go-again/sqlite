@@ -42,7 +42,7 @@ func main() {
 	defer sc.Close()
 
 	if err := sc.Raw(func(driverConn any) error {
-		c, ok := driverConn.(*sqlite.Conn)
+		c, ok := sqlite.AsConn(driverConn)
 		if !ok {
 			return errors.New("not *sqlite.Conn")
 		}

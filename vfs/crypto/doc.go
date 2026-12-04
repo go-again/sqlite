@@ -26,14 +26,11 @@
 //
 // Call [New] once per process per encryption configuration. The
 // returned *FS owns the cipher state and an underlying libc TLS;
-// call [FS.Close] only AFTER every sql.DB / sql.Conn that opened
-// against this VFS has been closed. Closing the VFS while a query
-// is still in flight is undefined behavior — the io-method
-// trampolines hold a reference to the cipher that the GC won't
-// reclaim until the FS itself becomes unreachable, but the unregister
-// call invalidates the VFS slot in SQLite's global table, so the next
-// trampoline invocation against this VFS will see corrupted struct
-// pointers. Order shutdowns: drain DBs first, then Close the FS.
+// call [FS.Close] after every sql.DB / sql.Conn that opened against
+// this VFS has been closed. While one is still open, or another VFS
+// wraps this one, Close refuses with an error wrapping vfs.ErrInUse
+// and the VFS stays usable. Order shutdowns: drain DBs first, then
+// Close the FS (with stacked VFSes, the top layer first).
 //
 // # Crypto contract
 //

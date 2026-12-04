@@ -33,4 +33,4 @@ A custom VFS runs in rollback-journal mode by default. To unlock WAL, have your 
 
 `vfs.Wrap(base, recorder)` decorates any VFS (yours or a built-in) so every Open/Read/Write/Sync reports its latency, byte count, and error to a `vfs.Recorder`. `vfs.NewSlogRecorder` logs each op via `log/slog`; a nil recorder returns the base unchanged, so tracing toggles cleanly. The `vfs-custom` example prints I/O stats this way.
 
-`vfs.Unregister` refuses to remove a VFS while any database is still open against it — close every handle first. Coverage + the on-interface contract: [`dev/coverage/vfs.md`](../../dev/coverage/vfs.md) and `vfs/doc.go`.
+`vfs.Unregister` refuses to remove a VFS while it is in use — a database still open against it, or another VFS (cksm, crypto) wrapping it — with an error wrapping `vfs.ErrInUse`; close those first. Coverage + the on-interface contract: [`dev/coverage/vfs.md`](../../dev/coverage/vfs.md) and `vfs/doc.go`.

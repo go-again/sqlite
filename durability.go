@@ -132,7 +132,10 @@ func OFDLocking(on bool) (prev bool, err error) {
 		}
 		return false, ErrOFDLockingUnavailable
 	case -2:
-		// Frozen: asking for the mode already in effect still succeeds.
+		// The C switch already succeeds for the mode in effect, so -2 means
+		// a different mode was asked for — unless the mode changed in
+		// between (the kernel fallback to POSIX), which this re-check
+		// covers.
 		if cur := OFDLockingEnabled(); cur == on {
 			return cur, nil
 		}

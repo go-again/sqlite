@@ -525,3 +525,42 @@ func TestDegenerate_EmptyRaw(t *testing.T) {
 		t.Errorf("Raw(\"\") matches=%d, want 0", len(matches))
 	}
 }
+
+// TestOpen_ExistingTable binds an Index to an FTS5 table created earlier (by
+// New, or by hand) without re-creating it: Open sees the existing rows and its
+// writes and searches go to the same table.
+func TestOpen_ExistingTable(t *testing.T) {
+	db := openDB(t)
+	ctx := context.Background()
+	orig := newIdx(t, db, fts.Options{})
+	if err := orig.Insert(ctx, fixtureCorpus...); err != nil {
+		t.Fatal(err)
+	}
+
+	idx, err := fts.Open[int64, string](db, "docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	matches, err := idx.SearchSlice(ctx, fts.Term("fox"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) != 1 || matches[0].Key != 1 {
+		t.Fatalf("Term('fox') through Open = %+v, want [{Key:1}]", matches)
+	}
+
+	// Writes through the opened handle land in the same table.
+	if err := idx.Insert(ctx, fts.Attr[int64, string]{Key: 6, Value: "an arctic fox in the snow"}); err != nil {
+		t.Fatal(err)
+	}
+	if matches, err = orig.SearchSlice(ctx, fts.Term("arctic")); err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) != 1 || matches[0].Key != 6 {
+		t.Fatalf("Term('arctic') after Insert through Open = %+v, want [{Key:6}]", matches)
+	}
+
+	if _, err := fts.Open[int64, string](db, "no such"); err == nil {
+		t.Fatal("Open accepted an invalid table name")
+	}
+}

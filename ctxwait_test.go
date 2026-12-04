@@ -6,8 +6,12 @@ import (
 	"database/sql/driver"
 	"errors"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
+
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // These tests pin that a call waiting for a lock — under busy_timeout, or for
@@ -345,18 +349,17 @@ func TestCommitAfterCanceledStatementCommits(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	_, _ = tx.ExecContext(ctx, `WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM n WHERE v < 50000000) SELECT count(*) FROM n`)
+	if _, err := tx.ExecContext(ctx, `WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM n WHERE v < 50000000) SELECT count(*) FROM n`); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("long statement = %v, want DeadlineExceeded (the setup this test needs)", err)
+	}
 	commitErr := tx.Commit()
 
 	var n int
 	if err := sc.QueryRowContext(context.Background(), `SELECT count(*) FROM t WHERE x = 77`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if commitErr != nil && n == 1 {
-		t.Fatalf("Commit = %v, but the row was committed", commitErr)
-	}
-	if commitErr != nil {
-		t.Fatalf("Commit = %v, want nil", commitErr)
+	if commitErr != nil || n != 1 {
+		t.Fatalf("Commit = %v with %d committed rows, want nil and 1", commitErr, n)
 	}
 }
 
@@ -392,9 +395,284 @@ func TestQueryPrepareWaitEndsWithContext(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	rows, err := b.QueryContext(ctx, `SELECT * FROM t`)
-	if err == nil {
-		rows.Close()
+	// Run the query aside so a regression — a wait that ignores ctx — fails
+	// the test instead of hanging it: the lock is only released by the
+	// deferred ROLLBACK above.
+	done := make(chan error, 1)
+	go func() {
+		rows, err := b.QueryContext(ctx, `SELECT * FROM t`)
+		if err == nil {
+			rows.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		assertCtxEnded(t, "QueryContext prepare wait", start, err, context.DeadlineExceeded)
+	case <-time.After(waitBound):
+		_, _ = ca.ExecContext(context.Background(), `ROLLBACK`) // unblock the query
+		<-done
+		t.Fatalf("QueryContext prepare wait ran past its context (%v)", waitBound)
 	}
-	assertCtxEnded(t, "QueryContext prepare wait", start, err, context.DeadlineExceeded)
+}
+
+// TestAutocommitWriteNotReportedCanceledAfterCommit: an autocommit write (or a
+// COMMIT sent as SQL) whose context ends just as it commits must not report
+// the context's error for a write that is durable. The commit hook cancels the
+// context and waits for the interrupt to be delivered, so it lands after the
+// commit decision.
+func TestAutocommitWriteNotReportedCanceledAfterCommit(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func(c *conn, ctx context.Context) error
+	}{
+		{"autocommit INSERT", func(c *conn, ctx context.Context) error {
+			_, err := c.ExecContext(ctx, `INSERT INTO t VALUES (1)`, nil)
+			return err
+		}},
+		{"COMMIT as SQL", func(c *conn, ctx context.Context) error {
+			if _, err := c.ExecContext(context.Background(), `BEGIN; INSERT INTO t VALUES (1)`, nil); err != nil {
+				return err
+			}
+			_, err := c.ExecContext(ctx, `COMMIT`, nil)
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, c := withSQLite3Conn(t, filepath.Join(t.TempDir(), "x.db"))
+			if _, err := c.ExecContext(context.Background(), `CREATE TABLE t(x)`, nil); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			c.RegisterCommitHook(func() int32 {
+				cancel()
+				waitInterrupted(c)
+				return 0
+			})
+			err := tc.run(c, ctx)
+			c.RegisterCommitHook(nil)
+
+			var n int64
+			rows, qerr := c.QueryContext(context.Background(), `SELECT count(*) FROM t`, nil)
+			if qerr != nil {
+				t.Fatal(qerr)
+			}
+			dest := []driver.Value{nil}
+			if err := rows.Next(dest); err != nil {
+				t.Fatal(err)
+			}
+			rows.Close()
+			n = dest[0].(int64)
+			if n == 1 && err != nil {
+				t.Fatalf("write is durable but reported %v", err)
+			}
+			if n != 1 {
+				t.Fatalf("row count %d (err %v), want the write committed", n, err)
+			}
+		})
+	}
+}
+
+// TestCanceledCallDoesNotInterruptOpenRows: a streaming export iterates rows
+// on one connection and enriches each with a lookup bounded by its own
+// timeout. One lookup times out. SQLite clears an interrupt only once no
+// statement is active, so unless the driver takes back the interrupt it fired
+// for the lookup, the open Rows and every later lookup fail with it too.
+func TestCanceledCallDoesNotInterruptOpenRows(t *testing.T) {
+	db := ctxTestDB(t, filepath.Join(t.TempDir(), "x.db"), "")
+	if _, err := db.Exec(`CREATE TABLE orders(id INTEGER PRIMARY KEY);
+		WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 10) INSERT INTO orders SELECT i FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	sc, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sc.Close()
+	rows, err := sc.QueryContext(ctx, `SELECT id FROM orders ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	seen, timedOut := 0, 0
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		seen++
+		q := `SELECT ? * 2`
+		if id == 3 {
+			q = `SELECT ? + (WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM n WHERE v < 50000000) SELECT count(*) FROM n)`
+		}
+		timeout := time.Minute // only order 3's lookup is meant to time out
+		if id == 3 {
+			timeout = 50 * time.Millisecond
+		}
+		lctx, cancel := context.WithTimeout(ctx, timeout)
+		var v int
+		err := sc.QueryRowContext(lctx, q, id).Scan(&v)
+		cancel()
+		switch {
+		case err == nil:
+		case errors.Is(err, context.DeadlineExceeded) && id == 3:
+			timedOut++
+		default:
+			t.Fatalf("lookup for order %d = %v; only order 3's lookup should time out", id, err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("outer rows failed after another call's timeout: %v", err)
+	}
+	if seen != 10 || timedOut != 1 {
+		t.Fatalf("saw %d orders (%d timed out), want 10 with 1 timeout", seen, timedOut)
+	}
+}
+
+// waitInterrupted waits, for up to a few seconds, until the interrupt fired
+// for c's canceled call has reached SQLite. It runs inside a callback, so it
+// cannot fail the test itself; the caller's assertions do.
+func waitInterrupted(c *conn) {
+	db := (*sqlite3.Tsqlite3)(unsafe.Pointer(c.db))
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if atomic.LoadInt32(&db.Fu1.FisInterrupted) != 0 {
+			return
+		}
+	}
+}
+
+func countT(t *testing.T, c *Conn) int64 {
+	t.Helper()
+	rows, err := c.QueryContext(context.Background(), `SELECT count(*) FROM t`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	dest := []driver.Value{nil}
+	if err := rows.Next(dest); err != nil {
+		t.Fatal(err)
+	}
+	return dest[0].(int64)
+}
+
+// TestScriptCutShortReportsCancel: a multi-statement Exec whose context ends
+// after its first statement commits must not report success — the rest of
+// the script never ran.
+func TestScriptCutShortReportsCancel(t *testing.T) {
+	_, _, c := withSQLite3Conn(t, filepath.Join(t.TempDir(), "x.db"))
+	if _, err := c.ExecContext(context.Background(), `CREATE TABLE t(x)`, nil); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c.RegisterCommitHook(func() int32 {
+		cancel()
+		waitInterrupted(c)
+		return 0
+	})
+	_, err := c.ExecContext(ctx, `INSERT INTO t VALUES (1); INSERT INTO t VALUES (2); INSERT INTO t VALUES (3)`, nil)
+	c.RegisterCommitHook(nil)
+	n := countT(t, c)
+	if n == 3 {
+		t.Fatalf("the whole script ran (err %v); the cancel did not stop it", err)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("script stopped after %d of 3 statements but reported %v, want context.Canceled", n, err)
+	}
+}
+
+// TestCanceledWriteReportsWhatHappened: a write with RETURNING whose context
+// ends while it runs is either rolled back and reported as canceled, or saved
+// and reported as a success — never saved and reported as canceled. Both the
+// Exec path (which drains the RETURNING rows) and the Query path are covered.
+func TestCanceledWriteReportsWhatHappened(t *testing.T) {
+	for _, q := range []string{
+		`INSERT INTO t VALUES (cancel_now(1)) RETURNING x`,
+		`INSERT INTO t VALUES (1) RETURNING cancel_now(x)`,
+		`INSERT INTO t SELECT cancel_now(v) FROM (SELECT 1 v UNION ALL SELECT 2 UNION ALL SELECT 3) RETURNING x`,
+		`INSERT INTO t SELECT v FROM (SELECT 1 v UNION ALL SELECT 2 UNION ALL SELECT 3) RETURNING cancel_now(x)`,
+	} {
+		for _, path := range []string{"exec", "query"} {
+			t.Run(path+"/"+q, func(t *testing.T) {
+				_, _, c := withSQLite3Conn(t, filepath.Join(t.TempDir(), "x.db"))
+				if _, err := c.ExecContext(context.Background(), `CREATE TABLE t(x)`, nil); err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				if err := c.RegisterFunc("cancel_now", func(v int64) int64 {
+					cancel()
+					waitInterrupted(c)
+					return v
+				}, false); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				if path == "exec" {
+					_, err = c.ExecContext(ctx, q, nil)
+				} else {
+					var r driver.Rows
+					if r, err = c.QueryContext(ctx, q, nil); err == nil {
+						if cerr := r.Close(); cerr != nil {
+							t.Fatalf("closing the rows: %v", cerr)
+						}
+					}
+				}
+				n := countT(t, c)
+				switch {
+				case err == nil && n == 0:
+					t.Fatal("reported success but nothing was saved")
+				case err != nil && n != 0:
+					t.Fatalf("saved %d rows but reported %v", n, err)
+				case err != nil && !errors.Is(err, context.Canceled):
+					t.Fatalf("err = %v, want context.Canceled", err)
+				}
+			})
+		}
+	}
+}
+
+// TestNestedCancelDoesNotStopOuter: SQL run from a Go function on the same
+// connection, with its own context that ends, must not stop the outer
+// statement, whose context is still live.
+func TestNestedCancelDoesNotStopOuter(t *testing.T) {
+	_, _, c := withSQLite3Conn(t, ":memory:")
+	if err := c.RegisterFunc("inner_times_out", func(v int64) int64 {
+		if v != 1 {
+			return v
+		}
+		ictx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		if err := c.RegisterFunc("cancel_inner", func() int64 {
+			cancel()
+			waitInterrupted(c)
+			return 0
+		}, false); err != nil {
+			panic(err)
+		}
+		r, err := c.QueryContext(ictx, `SELECT cancel_inner()`, nil)
+		if err == nil {
+			r.Close()
+		}
+		return v
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	outer, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rows, err := c.QueryContext(outer,
+		`WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM n WHERE v < 20000) SELECT sum(inner_times_out(v)) FROM n`, nil)
+	if err != nil {
+		t.Fatalf("outer statement: %v", err)
+	}
+	defer rows.Close()
+	dest := []driver.Value{nil}
+	if err := rows.Next(dest); err != nil {
+		t.Fatalf("outer statement stopped by the inner call's cancel: %v", err)
+	}
+	if got := dest[0].(int64); got != 20000*20001/2 {
+		t.Fatalf("sum = %d", got)
+	}
 }
