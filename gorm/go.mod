@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	gorm.io/gorm v1.31.1
 	gosqlite.org v0.14.0
-	modernc.org/sqlite v1.63.0
+	modernc.org/sqlite v1.64.0
 )
 
 require (

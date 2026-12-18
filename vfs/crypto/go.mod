@@ -7,7 +7,7 @@ require (
 	gosqlite.org v0.14.0
 	lukechampine.com/adiantum v1.1.1
 	modernc.org/libc v1.80.1
-	modernc.org/sqlite v1.63.0
+	modernc.org/sqlite v1.64.0
 )
 
 require (

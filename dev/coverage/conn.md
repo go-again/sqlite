@@ -92,6 +92,14 @@ A call's context ends not just a running statement (via `sqlite3_interrupt`) but
 | Cancel landing before the statement's VM starts (e.g. while binding) — SQLite discards that interrupt | progress handler checks a canceled flag every 1000 VM steps during a cancelable call, sharing the slot with `SetProgressHandler`; the flag counts only during a cancelable call and is cleared when it ends, so it cannot interrupt a later call | `TestCanceledStopsStatementViaProgress`, `TestUserProgressHandlerSharesSlot`, `TestCancelDoesNotLeakIntoNextCall` |
 | Shared-cache table lock (`SQLITE_LOCKED_SHAREDCACHE`), where `busy_timeout` does not apply | `retry`'s unlock-notify wait is also woken by `context.AfterFunc`; BEGIN/COMMIT/ROLLBACK go through the statement path, so BEGIN waits instead of failing with 262 | `TestSharedCacheWaitEndsWithContext` |
 
+## Statement lifecycle & row scanning — [`conn.go`](../../conn.go), [`stmt.go`](../../stmt.go), [`rows.go`](../../rows.go), [`rows_go127.go`](../../rows_go127.go)
+
+| Behavior | Mechanism | Test |
+|---|---|---|
+| Closing a connection with a statement or rows still open (driver used directly) | the conn records every statement it prepares until `finalize`; `Close` finalizes the cached and still-open ones right after `sqlite3_close_v2`, so the connection does not live on as a zombie holding its lock, file descriptors and VFS; a stmt or rows closed afterwards does nothing, one used afterwards returns `driver.ErrBadConn` | `TestCloseFinalizesOpenStatements` |
+| Statements `Prepare` returns, and those the statement cache keeps | prepared with `SQLITE_PREPARE_PERSISTENT`, so kept statements take no lookaside memory; one-shot `Query` statements and script statements are not | `TestPreparedStatementsKeepLookaside` |
+| `Rows.Scan` on Go 1.27 | `driver.RowsColumnScanner`: `ScanColumn` stores INTEGER, FLOAT, TEXT and NULL columns into the common destinations (`*int64`, `*int`, `*int32`, `*float64`, `**float64`, `*bool`, `*string`, `sql.Null*`) without boxing, and falls back to `Next`'s value and `sql.ConvertAssign` wherever the result could differ | `TestScanColumnMatchesNext` |
+
 ## Lazy collation registration — [`collation_needed.go`](../../collation_needed.go)
 
 | Method | C symbol | Notes | Test |

@@ -9,7 +9,7 @@ require (
 	golang.org/x/text v0.38.0
 	lukechampine.com/blake3 v1.4.1
 	modernc.org/libc v1.80.1
-	modernc.org/sqlite v1.63.0
+	modernc.org/sqlite v1.64.0
 )
 
 require (

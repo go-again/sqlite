@@ -91,6 +91,15 @@ type conn struct {
 	// conn at a time so no locking is needed around the cache itself.
 	stmts *stmtCache
 
+	// prepared holds the statements prepareV3 made that finalize has not
+	// finalized yet, the newest last, so Close can finalize the ones still
+	// open (see Close). Only the driver's own: a virtual table such as FTS5
+	// keeps statements of its own on the handle and finalizes them itself
+	// when sqlite3_close_v2 disconnects it. A connection has few statements
+	// open at a time and finalizes the newest most often, so finalize
+	// searches from the end.
+	prepared []uintptr
+
 	// fnIDs, collIDs, aggIDs hold the ids this conn minted in the three
 	// process-global UDF/collation/aggregate maps so (*conn).Close can
 	// drain them. Without this drain the closures (and their captured
@@ -450,7 +459,7 @@ func (c *conn) ColumnInfo(query string) (_ []ColumnInfo, err error) {
 	defer c.free(p)
 
 	psql := p
-	pstmt, err := c.prepareV2(&psql)
+	pstmt, err := c.prepareV3(&psql, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -603,7 +612,10 @@ type cBinding struct {
 	idx int32
 }
 
-func (c *conn) bind(pstmt uintptr, n int, args []driver.NamedValue) (allocs []cBinding, err error) {
+// bind binds args to the n parameters of pstmt and returns the C buffers it
+// allocated, appended to buf[:0]. On error it frees them and returns nil.
+func (c *conn) bind(pstmt uintptr, n int, args []driver.NamedValue, buf []cBinding) (allocs []cBinding, err error) {
+	allocs = buf[:0]
 	defer func() {
 		if err == nil {
 			return
@@ -895,6 +907,14 @@ func (c *conn) bindParameterCount(pstmt uintptr) (_ int, err error) {
 //
 //	int sqlite3_finalize(sqlite3_stmt *pStmt);
 func (c *conn) finalize(pstmt uintptr) error {
+	for i := len(c.prepared) - 1; i >= 0; i-- {
+		if c.prepared[i] == pstmt {
+			last := len(c.prepared) - 1
+			c.prepared[i] = c.prepared[last]
+			c.prepared = c.prepared[:last]
+			break
+		}
+	}
 	if rc := sqlite3.Xsqlite3_finalize(c.tls, pstmt); rc != sqlite3.SQLITE_OK {
 		return c.errstr(rc)
 	}
@@ -904,14 +924,18 @@ func (c *conn) finalize(pstmt uintptr) error {
 
 // C documentation
 //
-//	int sqlite3_prepare_v2(
+//	int sqlite3_prepare_v3(
 //	sqlite3 *db,            /* Database handle */
 //	const char *zSql,       /* SQL statement, UTF-8 encoded */
 //	int nByte,              /* Maximum length of zSql in bytes. */
+//	unsigned int prepFlags, /* Zero or more SQLITE_PREPARE_ flags */
 //	sqlite3_stmt **ppStmt,  /* OUT: Statement handle */
 //	const char **pzTail     /* OUT: Pointer to unused portion of zSql */
 //	);
-func (c *conn) prepareV2(zSQL *uintptr) (pstmt uintptr, err error) {
+//
+// With prepFlags 0 it is sqlite3_prepare_v2. The statement is recorded in
+// c.prepared until finalize.
+func (c *conn) prepareV3(zSQL *uintptr, prepFlags uint32) (pstmt uintptr, err error) {
 	var ppstmt, pptail uintptr
 
 	defer func() {
@@ -929,11 +953,14 @@ func (c *conn) prepareV2(zSQL *uintptr) (pstmt uintptr, err error) {
 
 	for {
 		// https://gitlab.com/cznic/sqlite/-/issues/236
-		// trc("Xsqlite3_prepare_v2(`%s`)", libc.GoString(*zSQL))
-		switch rc := sqlite3.Xsqlite3_prepare_v2(c.tls, c.db, *zSQL, -1, ppstmt, pptail); rc {
+		switch rc := sqlite3.Xsqlite3_prepare_v3(c.tls, c.db, *zSQL, -1, prepFlags, ppstmt, pptail); rc {
 		case sqlite3.SQLITE_OK:
 			*zSQL = *(*uintptr)(unsafe.Pointer(pptail))
-			return *(*uintptr)(unsafe.Pointer(ppstmt)), nil
+			pstmt = *(*uintptr)(unsafe.Pointer(ppstmt))
+			if pstmt != 0 {
+				c.prepared = append(c.prepared, pstmt)
+			}
+			return pstmt, nil
 		case sqliteLockedSharedcache:
 			if err := c.retry(0); err != nil {
 				return 0, err
@@ -1130,15 +1157,31 @@ func (c *conn) Close() (err error) {
 	defer c.Unlock()
 
 	if c.db != 0 {
-		// Finalize cached prepared statements before closeV2; otherwise
-		// sqlite3_close returns SQLITE_BUSY due to outstanding stmts.
+		closeErr := c.closeV2(c.db)
+		// With a statement still open, sqlite3_close_v2 leaves the connection
+		// a zombie that keeps the whole database, its file descriptors, its
+		// VFS and its transaction with its lock alive until the statement is
+		// finalized; finalizing the last one completes the close. So the
+		// cached statements and every other statement the driver prepared
+		// that is still open are finalized now. database/sql closes its
+		// statements before it closes a connection; the others are a
+		// statement the driver's user left open. This runs after close_v2,
+		// not before, because close_v2 disconnects the virtual tables first,
+		// and a Go one (ext/statement) closes a statement of its own then,
+		// which may go to the cache. Hooks, functions and the VFS are released
+		// only after it, since the zombie's close calls their destructors. A
+		// stmt or rows of the connection closed afterwards does nothing, and
+		// one used afterwards returns driver.ErrBadConn (see closed).
 		if c.stmts != nil {
 			for _, e := range c.stmts.drainAll() {
 				_ = c.finalize(e.pstmt)
 				c.free(e.psql)
 			}
 		}
-		closeErr := c.closeV2(c.db)
+		for _, pstmt := range c.prepared {
+			sqlite3.Xsqlite3_finalize(c.tls, pstmt)
+		}
+		c.prepared = nil
 		c.dropHookHandlers()
 		unregisterConn(c.db)
 		c.db = 0
@@ -1154,6 +1197,14 @@ func (c *conn) Close() (err error) {
 	}
 	return nil
 }
+
+// cacheEnabled reports whether the statement cache keeps statements.
+func (c *conn) cacheEnabled() bool { return c.stmts != nil && c.stmts.enabled() }
+
+// closed reports whether Close has released the database handle. The
+// statements prepared on it were finalized then, so the pstmt of a stmt or rows
+// of this connection must not be touched any more.
+func (c *conn) closed() bool { return c.db == 0 }
 
 // releaseVFS ends the conn's use of its VFS (see vfsUser), once.
 func (c *conn) releaseVFS() {
@@ -1285,7 +1336,10 @@ func (c *conn) Exec(query string, args []driver.Value) (dr driver.Result, err er
 }
 
 func (c *conn) exec(ctx context.Context, query string, args []driver.NamedValue) (r driver.Result, err error) {
-	s, err := c.prepare(ctx, query)
+	// Not c.prepare: the statement is closed before exec returns, so it is
+	// kept, and persistent, only if the statement cache takes it (see
+	// newStmt).
+	s, err := c.newStmtContext(ctx, query, c.cacheEnabled())
 	if err != nil {
 		return nil, err
 	}
@@ -1296,7 +1350,7 @@ func (c *conn) exec(ctx context.Context, query string, args []driver.NamedValue)
 		}
 	}()
 
-	return s.(*stmt).exec(ctx, args)
+	return s.exec(ctx, args)
 }
 
 // Prepare returns a prepared statement, bound to this connection.
@@ -1309,8 +1363,11 @@ func (c *conn) Prepare(query string) (ds driver.Stmt, err error) {
 	return c.prepare(context.Background(), query)
 }
 
+// prepare prepares query as the statement Prepare and PrepareContext return,
+// which database/sql keeps for reuse (*sql.Stmt), so it is prepared with
+// SQLITE_PREPARE_PERSISTENT (see newStmt).
 func (c *conn) prepare(ctx context.Context, query string) (driver.Stmt, error) {
-	s, err := c.newStmtContext(ctx, query)
+	s, err := c.newStmtContext(ctx, query, true)
 	if err != nil {
 		return nil, err
 	}
@@ -1320,14 +1377,18 @@ func (c *conn) prepare(ctx context.Context, query string) (driver.Stmt, error) {
 // newStmtContext is newStmt for a call with a context: an already-done ctx
 // fails at once with ctx.Err(), and preparing — which can wait for a lock
 // under busy_timeout, or for a shared-cache lock — ends that wait once ctx is
-// done, reporting ctx.Err(). Only the waits watch ctx.
-func (c *conn) newStmtContext(ctx context.Context, query string) (*stmt, error) {
+// done, reporting ctx.Err(). Only the waits watch ctx. On a closed connection
+// it returns driver.ErrBadConn.
+func (c *conn) newStmtContext(ctx context.Context, query string, persistent bool) (*stmt, error) {
+	if c.closed() {
+		return nil, driver.ErrBadConn
+	}
 	if err := ctxDone(ctx); err != nil {
 		return nil, err
 	}
 	var s *stmt
 	err := c.withWaitCtx(ctx, func() (err error) {
-		s, err = newStmt(c, query)
+		s, err = newStmt(c, query, persistent)
 		return err
 	})
 	if err != nil {
@@ -1356,8 +1417,9 @@ func (c *conn) Query(query string, args []driver.Value) (dr driver.Rows, err err
 func (c *conn) query(ctx context.Context, query string, args []driver.NamedValue) (r driver.Rows, err error) {
 	// Use newStmtContext directly, not c.prepare: we need the concrete *stmt type
 	// to manipulate the handle ownership below. The prepare's lock waits end
-	// with ctx, as ExecContext's do.
-	s, err := c.newStmtContext(ctx, query)
+	// with ctx, as ExecContext's do. The rows finalize the statement when
+	// they close, so it is not persistent (see newStmt).
+	s, err := c.newStmtContext(ctx, query, false)
 	if err != nil {
 		return nil, err
 	}

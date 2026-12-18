@@ -25,9 +25,24 @@ type stmt struct {
 	// donation back to c.stmts on Close (single-statement, non-script, with
 	// caching enabled). Empty cacheKey means Close should finalize + free.
 	cacheKey string
+
+	// bindBuf is reused by exec for the bindings of pstmt it frees after
+	// each run.
+	bindBuf []cBinding
 }
 
-func newStmt(c *conn, sql string) (*stmt, error) {
+// newStmt prepares sql. With persistent set its statement is prepared with
+// SQLITE_PREPARE_PERSISTENT, SQLite's flag for a statement kept and run many
+// times: callers set it for a statement that is kept after the call — the
+// one Prepare returns, which database/sql keeps as a *sql.Stmt, and one Exec
+// hands to the statement cache. Without the flag SQLite allocates the
+// statement from the connection's lookaside memory, as for one finalized soon
+// after it runs, and the statement holds those slots until it is finalized:
+// a few dozen kept statements fill the lookaside, and every small allocation
+// of the statements the connection runs then goes to malloc. A script's
+// statements, prepared again one at a time as it runs, are prepared without
+// it.
+func newStmt(c *conn, sql string, persistent bool) (*stmt, error) {
 	// Fast path: cache hit. Take the cached entry, reset its pstmt, and hand
 	// it back wrapped in a *stmt whose Close will donate it back to the cache
 	// instead of finalizing.
@@ -57,8 +72,12 @@ func newStmt(c *conn, sql string) (*stmt, error) {
 	}
 	s := &stmt{c: c, psql: p}
 
+	var prepFlags uint32
+	if persistent {
+		prepFlags = sqlite3.SQLITE_PREPARE_PERSISTENT
+	}
 	psql := p
-	pstmt, err := c.prepareV2(&psql)
+	pstmt, err := c.prepareV3(&psql, prepFlags)
 	if err != nil {
 		c.free(p)
 		return nil, err
@@ -94,6 +113,14 @@ func newStmt(c *conn, sql string) (*stmt, error) {
 //
 // As of Go 1.1, a Stmt will not be closed if it's in use by any queries.
 func (s *stmt) Close() (err error) {
+	if s.c.closed() {
+		// Close finalized the statement with the connection; only the SQL
+		// text is left to free, and free does not need the connection.
+		s.pstmt = 0
+		s.c.free(s.psql)
+		s.psql = 0
+		return nil
+	}
 	if s.pstmt != 0 && s.cacheKey != "" && s.c.stmts != nil && s.c.stmts.enabled() {
 		// Donate back. Reset clears any execution state. No clear_bindings:
 		// every run already unbound and freed its text, blob and Pointer
@@ -145,6 +172,9 @@ func toNamedValues(vals []driver.Value) (r []driver.NamedValue) {
 }
 
 func (s *stmt) exec(ctx context.Context, args []driver.NamedValue) (r driver.Result, err error) {
+	if s.c.closed() {
+		return nil, driver.ErrBadConn
+	}
 	var pstmt uintptr
 	var done int32
 	if ctx != nil {
@@ -187,7 +217,7 @@ func (s *stmt) exec(ctx context.Context, args []driver.NamedValue) (r driver.Res
 				return err
 			}
 			if n != 0 {
-				if allocs, err = s.c.bind(s.pstmt, n, args); err != nil {
+				if allocs, err = s.c.bind(s.pstmt, n, args, s.bindBuf); err != nil {
 					return err
 				}
 			}
@@ -232,12 +262,13 @@ func (s *stmt) exec(ctx context.Context, args []driver.NamedValue) (r driver.Res
 		if relErr := s.c.releaseBindings(s.pstmt, allocs); relErr != nil && err == nil {
 			err = relErr
 		}
+		s.bindBuf = allocs[:0]
 		return r, err
 	}
 
 	// FALLBACK PATH: Multi-statement script
 	for psql := s.psql; *(*byte)(unsafe.Pointer(psql)) != 0; {
-		if pstmt, err = s.c.prepareV2(&psql); err != nil {
+		if pstmt, err = s.c.prepareV3(&psql, 0); err != nil {
 			return nil, err
 		}
 
@@ -260,7 +291,7 @@ func (s *stmt) exec(ctx context.Context, args []driver.NamedValue) (r driver.Res
 			}
 
 			if n != 0 {
-				if allocs, err = s.c.bind(pstmt, n, args); err != nil {
+				if allocs, err = s.c.bind(pstmt, n, args, nil); err != nil {
 					return err
 				}
 			}
@@ -342,6 +373,9 @@ func (s *stmt) Query(args []driver.Value) (driver.Rows, error) { //TODO StmtQuer
 // that need mid-iteration cancellability must poll
 // (*Conn).IsInterrupted between SQLite calls.
 func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Rows, err error) {
+	if s.c.closed() {
+		return nil, driver.ErrBadConn
+	}
 	// Registered first so it runs last, once the deferred cleanup below has
 	// settled r: the rows keep the query's context, so a lock wait while
 	// stepping or closing them ends once it is done (see rows.step).
@@ -398,7 +432,7 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 			return nil, err
 		}
 		if n != 0 {
-			if allocs, err = s.c.bind(s.pstmt, n, args); err != nil {
+			if allocs, err = s.c.bind(s.pstmt, n, args, nil); err != nil {
 				return nil, err
 			}
 		}
@@ -449,7 +483,7 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 
 	// FALLBACK PATH: Multi-statement script
 	for psql := s.psql; *(*byte)(unsafe.Pointer(psql)) != 0; {
-		if pstmt, err = s.c.prepareV2(&psql); err != nil {
+		if pstmt, err = s.c.prepareV3(&psql, 0); err != nil {
 			if r != nil {
 				r.Close()
 			}
@@ -494,7 +528,7 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 			}
 
 			if n != 0 {
-				if allocs, err = s.c.bind(pstmt, n, args); err != nil {
+				if allocs, err = s.c.bind(pstmt, n, args, nil); err != nil {
 					return err
 				}
 			}
@@ -543,6 +577,10 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 	}
 	return r, err
 }
+
+// live reports whether s has a statement that is not finalized: a script has
+// none, and Close of the connection finalized it.
+func (s *stmt) live() bool { return s.pstmt != 0 && !s.c.closed() }
 
 // rowsWrite reports whether r is the rows of a statement that writes.
 func rowsWrite(r driver.Rows) bool {
@@ -617,7 +655,7 @@ func (c *conn) releaseBindings(pstmt uintptr, allocs []cBinding) error {
 // vtab xCreate callbacks (ext/statement, ext/pivot) where the schema
 // has to be discovered before any row is stepped.
 func (s *stmt) ColumnCount() int {
-	if s.pstmt == 0 {
+	if !s.live() {
 		return 0
 	}
 	return int(sqlite3.Xsqlite3_column_count(s.c.tls, s.pstmt))
@@ -627,7 +665,7 @@ func (s *stmt) ColumnCount() int {
 // index, equivalent to sqlite3_column_name. Returns "" for out-of-
 // range indices.
 func (s *stmt) ColumnName(i int) string {
-	if s.pstmt == 0 {
+	if !s.live() {
 		return ""
 	}
 	p := sqlite3.Xsqlite3_column_name(s.c.tls, s.pstmt, int32(i))
@@ -642,7 +680,7 @@ func (s *stmt) ColumnName(i int) string {
 // Returns "" for expression columns (no underlying declared type) or
 // out-of-range indices.
 func (s *stmt) ColumnDeclType(i int) string {
-	if s.pstmt == 0 {
+	if !s.live() {
 		return ""
 	}
 	p := sqlite3.Xsqlite3_column_decltype(s.c.tls, s.pstmt, int32(i))
@@ -655,7 +693,7 @@ func (s *stmt) ColumnDeclType(i int) string {
 // BindCount returns the number of bound parameters in the statement,
 // equivalent to sqlite3_bind_parameter_count.
 func (s *stmt) BindCount() int {
-	if s.pstmt == 0 {
+	if !s.live() {
 		return 0
 	}
 	return int(sqlite3.Xsqlite3_bind_parameter_count(s.c.tls, s.pstmt))
@@ -665,7 +703,7 @@ func (s *stmt) BindCount() int {
 // 1-based index (matching SQLite's convention), or "" for anonymous
 // `?` parameters. Equivalent to sqlite3_bind_parameter_name.
 func (s *stmt) BindName(i int) string {
-	if s.pstmt == 0 {
+	if !s.live() {
 		return ""
 	}
 	p := sqlite3.Xsqlite3_bind_parameter_name(s.c.tls, s.pstmt, int32(i))
@@ -679,7 +717,7 @@ func (s *stmt) BindName(i int) string {
 // the database file — useful for routing reads vs writes. Equivalent to
 // sqlite3_stmt_readonly; a finalized statement is reported read-only.
 func (s *stmt) Readonly() bool {
-	if s.pstmt == 0 {
+	if !s.live() {
 		return true
 	}
 	return sqlite3.Xsqlite3_stmt_readonly(s.c.tls, s.pstmt) != 0
@@ -705,7 +743,7 @@ const (
 // rows, VM steps, …) from sqlite3_stmt_status. Pass reset=true to zero the
 // counter after reading. Returns 0 for a finalized statement.
 func (s *stmt) Status(op StmtStatus, reset bool) int {
-	if s.pstmt == 0 {
+	if !s.live() {
 		return 0
 	}
 	return int(sqlite3.Xsqlite3_stmt_status(s.c.tls, s.pstmt, int32(op), libc.Bool32(reset)))
@@ -728,7 +766,7 @@ const (
 
 // IsExplain reports the statement's current EXPLAIN mode (sqlite3_stmt_isexplain).
 func (s *stmt) IsExplain() ExplainMode {
-	if s.pstmt == 0 {
+	if !s.live() {
 		return ExplainOff
 	}
 	return ExplainMode(sqlite3.Xsqlite3_stmt_isexplain(s.c.tls, s.pstmt))
@@ -742,7 +780,7 @@ func (s *stmt) IsExplain() ExplainMode {
 // it in the new mode. It must be called when the statement is reset / not
 // mid-run; SQLite returns an error otherwise.
 func (s *stmt) Explain(mode ExplainMode) error {
-	if s.pstmt == 0 {
+	if !s.live() {
 		return errors.New("sqlite: Explain on a finalized statement")
 	}
 	if rc := sqlite3.Xsqlite3_stmt_explain(s.c.tls, s.pstmt, int32(mode)); rc != sqlite3.SQLITE_OK {
