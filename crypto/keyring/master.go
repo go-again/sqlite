@@ -112,7 +112,8 @@ func (m masterIdentity) masterSigner() ed25519.PrivateKey { return m.priv }
 // rejected.
 func SSHMasterRecipient(authorizedKeyLine []byte) (MasterRecipient, error) {
 	line := bytes.TrimSpace(authorizedKeyLine)
-	r, err := agessh.ParseRecipient(string(line))
+	//lint:ignore SA1019 SSH keys have no post-quantum form; age keeps parsing them, and hybrid recipients cannot share a Wrap with SSH ones (staticcheck CLI)
+	r, err := agessh.ParseRecipient(string(line)) //nolint:staticcheck // golangci-lint
 	if err != nil {
 		return nil, fmt.Errorf("keyring: master recipient: %w", err)
 	}

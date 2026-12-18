@@ -61,7 +61,8 @@ func (i identity) ageIdentity() age.Identity { return i.i }
 // ssh-rsa) — e.g. the contents of a colleague's id_ed25519.pub.
 func SSHRecipient(authorizedKeyLine []byte) (Recipient, error) {
 	line := bytes.TrimSpace(authorizedKeyLine)
-	r, err := agessh.ParseRecipient(string(line))
+	//lint:ignore SA1019 SSH keys have no post-quantum form; age keeps parsing them, and hybrid recipients cannot share a Wrap with SSH ones (staticcheck CLI)
+	r, err := agessh.ParseRecipient(string(line)) //nolint:staticcheck // golangci-lint
 	if err != nil {
 		return nil, fmt.Errorf("keyring: SSH recipient: %w", err)
 	}
@@ -116,7 +117,8 @@ func SSHIdentity(pemPrivateKey, passphrase []byte) (Identity, error) {
 // access and the Identity to recover it — key-based access without SSH or a
 // shared passphrase (and the building block for tests).
 func GenerateX25519() (Recipient, Identity, error) {
-	id, err := age.GenerateX25519Identity()
+	//lint:ignore SA1019 X25519 keys mix with SSH recipients in one Wrap; age's post-quantum hybrid keys do not (staticcheck CLI)
+	id, err := age.GenerateX25519Identity() //nolint:staticcheck // golangci-lint
 	if err != nil {
 		return nil, nil, fmt.Errorf("keyring: generate X25519: %w", err)
 	}
