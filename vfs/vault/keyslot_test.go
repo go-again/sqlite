@@ -15,11 +15,11 @@ import (
 // (right beside the age envelope it wraps, which carries age's own marker), and
 // the superblock carries the VAULTv01 magic.
 func TestKeyslotBannerVisible(t *testing.T) {
-	aR, _, err := keyring.GenerateX25519()
+	aR, _, err := keyring.GeneratePostQuantum()
 	if err != nil {
 		t.Fatal(err)
 	}
-	bR, _, err := keyring.GenerateX25519()
+	bR, _, err := keyring.GeneratePostQuantum()
 	if err != nil {
 		t.Fatal(err)
 	}

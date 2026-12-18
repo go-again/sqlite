@@ -292,19 +292,21 @@ func readCount(path string, opts vault.Options) int {
 	return n
 }
 
-// genRecipient returns a fresh X25519 recipient/identity pair. In practice an SSH
-// key (keyring.SSHRecipient) or a passphrase (keyring.PassphraseRecipient) works
-// the same way.
+// genRecipient returns a fresh post-quantum recipient/identity pair. In practice
+// the key comes from `age-keygen -pq` (keyring.PostQuantumRecipient /
+// PostQuantumIdentity); SSH keys and passphrases work the same way but are
+// classic, and a keyslot cannot mix the two kinds.
 func genRecipient() (keyring.Recipient, keyring.Identity) {
-	r, id, err := keyring.GenerateX25519()
+	r, id, err := keyring.GeneratePostQuantum()
 	fatal(err)
 	return r, id
 }
 
-// genMaster returns a fresh ed25519 keypair usable as an admin (master) or a
-// writer — the recipient to pin and the identity to sign with.
+// genMaster returns a fresh post-quantum master — an ed25519 signing key paired
+// with an age post-quantum key — usable as an admin (master) or a writer: the
+// recipient to pin and the identity to sign with.
 func genMaster() (keyring.MasterRecipient, keyring.MasterIdentity) {
-	r, id, err := keyring.GenerateMaster()
+	r, id, err := keyring.GeneratePostQuantumMaster()
 	fatal(err)
 	return r, id
 }

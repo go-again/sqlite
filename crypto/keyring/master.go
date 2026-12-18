@@ -12,9 +12,11 @@ package keyring
 //     recipients: a recipient with no writer key can read but cannot produce a
 //     write that a reader will accept.
 //
-// A master/writer is an ed25519 key — both an age recipient and a signer; build
-// one with the SSH or Generate constructors here. X25519 / passphrase recipients
-// can be members (read-only), not masters or writers.
+// A master/writer signs with an ed25519 key and receives the data key like any
+// recipient: a classic master uses its SSH ed25519 key for both, a post-quantum
+// master pairs the ed25519 key with an age post-quantum key (see
+// PostQuantumMasterRecipient). Other recipients can be members (read-only), not
+// masters or writers.
 //
 // The signature prevents FORGING a new membership or a new committed state; it
 // does not by itself prevent rolling on-disk bytes back to a prior signed state
@@ -32,6 +34,7 @@ import (
 	"fmt"
 	"strings"
 
+	"filippo.io/age"
 	"filippo.io/age/agessh"
 	"golang.org/x/crypto/ssh"
 )
@@ -48,8 +51,9 @@ var ErrNotMaster = errors.New("keyring: identity is not a current master of this
 
 // MasterRecipient is a recipient who is also pinned as an authorized administrator
 // of the keyslot: only a holder of a corresponding [MasterIdentity] can add or
-// remove recipients, writers, and masters. Build one with [SSHMasterRecipient] or
-// [GenerateMaster]. The interface is sealed.
+// remove recipients, writers, and masters. Build one with
+// [PostQuantumMasterRecipient], [GeneratePostQuantumMaster] or
+// [SSHMasterRecipient]. The interface is sealed.
 type MasterRecipient interface {
 	Recipient
 	masterPub() ed25519.PublicKey
@@ -57,7 +61,8 @@ type MasterRecipient interface {
 
 // MasterIdentity recovers access and can authorize (sign) keyslot changes; it is
 // also the type used to sign committed states as a writer (see [SignState]).
-// Build one with [SSHMasterIdentity] or [GenerateMaster]. The interface is sealed.
+// Build one with [PostQuantumMasterIdentity], [GeneratePostQuantumMaster] or
+// [SSHMasterIdentity]. The interface is sealed.
 type MasterIdentity interface {
 	Identity
 	masterPub() ed25519.PublicKey
@@ -107,35 +112,94 @@ type masterIdentity struct {
 func (m masterIdentity) masterPub() ed25519.PublicKey     { return m.priv.Public().(ed25519.PublicKey) }
 func (m masterIdentity) masterSigner() ed25519.PrivateKey { return m.priv }
 
-// SSHMasterRecipient builds a master (or writer) recipient from an ssh-ed25519
-// authorized_keys line. Only ed25519 keys can sign; an RSA or other key is
-// rejected.
+// SSHMasterRecipient builds a classic master (or writer) recipient from an
+// ssh-ed25519 authorized_keys line: the same key signs and receives the data key.
+// Only ed25519 keys can sign; an RSA or other key is rejected. For a
+// post-quantum keyslot use [PostQuantumMasterRecipient].
 func SSHMasterRecipient(authorizedKeyLine []byte) (MasterRecipient, error) {
 	line := bytes.TrimSpace(authorizedKeyLine)
-	//lint:ignore SA1019 SSH keys have no post-quantum form; age keeps parsing them, and hybrid recipients cannot share a Wrap with SSH ones (staticcheck CLI)
+	//lint:ignore SA1019 existing SSH keys have no post-quantum form; they stay supported as the classic option (staticcheck CLI)
 	r, err := agessh.ParseRecipient(string(line)) //nolint:staticcheck // golangci-lint
 	if err != nil {
 		return nil, fmt.Errorf("keyring: master recipient: %w", err)
 	}
-	sshPub, comment, _, _, err := ssh.ParseAuthorizedKey(line)
+	edpub, pub, comment, err := parseSigningKey(line)
 	if err != nil {
-		return nil, fmt.Errorf("keyring: master recipient: %w", err)
+		return nil, err
 	}
-	cpk, ok := sshPub.(ssh.CryptoPublicKey)
-	if !ok {
-		return nil, errors.New("keyring: master recipient: unsupported SSH key")
-	}
-	edpub, ok := cpk.CryptoPublicKey().(ed25519.PublicKey)
-	if !ok {
-		return nil, errors.New("keyring: a master or writer must be an ssh-ed25519 key")
-	}
-	pub := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub)))
 	return masterRecipient{recipient{r: r, pub: pub, label: comment}, edpub}, nil
 }
 
-// SSHMasterIdentity builds a master (or writer) identity from an ed25519 SSH
-// private key in PEM form (with its passphrase if encrypted; nil otherwise).
+// PostQuantumMasterRecipient builds a post-quantum master (or writer) recipient
+// from two public keys: an ssh-ed25519 authorized_keys line, which is pinned and
+// signs, and an age post-quantum public key (age1pq1…, as for
+// [PostQuantumRecipient]), which receives the data key. [Members] lists it by its
+// signing key. The signature itself is ed25519 and not post-quantum; what the
+// post-quantum key protects is the data key, against being recorded now and
+// decrypted later.
+func PostQuantumMasterRecipient(authorizedKeyLine, publicKey []byte) (MasterRecipient, error) {
+	edpub, pub, comment, err := parseSigningKey(bytes.TrimSpace(authorizedKeyLine))
+	if err != nil {
+		return nil, err
+	}
+	r, err := parsePostQuantumRecipient(publicKey)
+	if err != nil {
+		return nil, fmt.Errorf("keyring: master recipient: %w", err)
+	}
+	return masterRecipient{recipient{r: r, pub: pub, label: comment, pq: true}, edpub}, nil
+}
+
+// parseSigningKey extracts the ed25519 key a master or writer signs with from an
+// authorized_keys line, plus its comment-free public form and its comment.
+func parseSigningKey(line []byte) (edpub ed25519.PublicKey, pub, comment string, err error) {
+	sshPub, comment, _, _, err := ssh.ParseAuthorizedKey(line)
+	if err != nil {
+		return nil, "", "", fmt.Errorf("keyring: master recipient: %w", err)
+	}
+	cpk, ok := sshPub.(ssh.CryptoPublicKey)
+	if !ok {
+		return nil, "", "", errors.New("keyring: master recipient: unsupported SSH key")
+	}
+	edpub, ok = cpk.CryptoPublicKey().(ed25519.PublicKey)
+	if !ok {
+		return nil, "", "", errors.New("keyring: a master or writer must be an ssh-ed25519 key")
+	}
+	return edpub, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub))), comment, nil
+}
+
+// SSHMasterIdentity builds a classic master (or writer) identity from an ed25519
+// SSH private key in PEM form (with its passphrase if encrypted; nil otherwise).
 func SSHMasterIdentity(pemPrivateKey, passphrase []byte) (MasterIdentity, error) {
+	priv, err := parseSigningPrivateKey(pemPrivateKey, passphrase)
+	if err != nil {
+		return nil, err
+	}
+	ageID, err := agessh.NewEd25519Identity(priv)
+	if err != nil {
+		return nil, fmt.Errorf("keyring: master identity: %w", err)
+	}
+	return masterIdentity{identity{ageID}, priv}, nil
+}
+
+// PostQuantumMasterIdentity builds the identity matching
+// [PostQuantumMasterRecipient] from the ed25519 SSH private key in PEM form (with
+// its passphrase if encrypted; nil otherwise) and the age post-quantum secret key
+// (as for [PostQuantumIdentity]).
+func PostQuantumMasterIdentity(pemPrivateKey, passphrase, secretKey []byte) (MasterIdentity, error) {
+	priv, err := parseSigningPrivateKey(pemPrivateKey, passphrase)
+	if err != nil {
+		return nil, err
+	}
+	ageID, err := parsePostQuantumIdentity(secretKey)
+	if err != nil {
+		return nil, fmt.Errorf("keyring: master identity: %w", err)
+	}
+	return masterIdentity{identity{ageID}, priv}, nil
+}
+
+// parseSigningPrivateKey decodes the ed25519 private key a master or writer signs
+// with from an SSH private key in PEM form.
+func parseSigningPrivateKey(pemPrivateKey, passphrase []byte) (ed25519.PrivateKey, error) {
 	var raw any
 	var err error
 	if len(passphrase) == 0 {
@@ -146,24 +210,24 @@ func SSHMasterIdentity(pemPrivateKey, passphrase []byte) (MasterIdentity, error)
 	if err != nil {
 		return nil, fmt.Errorf("keyring: master identity: %w", err)
 	}
-	var priv ed25519.PrivateKey
 	switch k := raw.(type) {
 	case *ed25519.PrivateKey:
-		priv = *k
+		return *k, nil
 	case ed25519.PrivateKey:
-		priv = k
+		return k, nil
 	default:
 		return nil, fmt.Errorf("keyring: a master or writer must be an ed25519 key, got %T", raw)
 	}
-	ageID, err := agessh.NewEd25519Identity(priv)
-	if err != nil {
-		return nil, fmt.Errorf("keyring: master identity: %w", err)
-	}
-	return masterIdentity{identity{ageID}, priv}, nil
 }
 
-// GenerateMaster returns a fresh ed25519 keypair usable as a master or a writer:
-// the recipient to pin and the identity to authorize changes / sign states.
+// GenerateMaster returns a fresh classic ed25519 keypair usable as a master or a
+// writer: the recipient to pin and the identity to authorize changes / sign
+// states.
+//
+// Deprecated: the key it generates receives the data key classically, not
+// post-quantum. Use [GeneratePostQuantumMaster]; for a keyslot that must stay
+// classic because it holds SSH keys, load the master from an SSH key
+// ([SSHMasterRecipient]).
 func GenerateMaster() (MasterRecipient, MasterIdentity, error) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -186,6 +250,30 @@ func GenerateMaster() (MasterRecipient, MasterIdentity, error) {
 		return nil, nil, err
 	}
 	return mr, mi, nil
+}
+
+// GeneratePostQuantumMaster returns a fresh post-quantum master or writer: an
+// ed25519 signing key paired with an age post-quantum key (see
+// [PostQuantumMasterRecipient]). The keys live only in memory; for a master that
+// outlives the process, load its two keys with [PostQuantumMasterRecipient] /
+// [PostQuantumMasterIdentity].
+func GeneratePostQuantumMaster() (MasterRecipient, MasterIdentity, error) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, nil, fmt.Errorf("keyring: generate master: %w", err)
+	}
+	sshPub, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		return nil, nil, fmt.Errorf("keyring: generate master: %w", err)
+	}
+	id, err := age.GenerateHybridIdentity()
+	if err != nil {
+		return nil, nil, fmt.Errorf("keyring: generate master: %w", err)
+	}
+	rec := id.Recipient()
+	line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub)))
+	return masterRecipient{recipient{r: rec, pub: line, pq: true}, pub},
+		masterIdentity{identity{id}, priv}, nil
 }
 
 // SignState signs a committed-state message (the caller's canonical superblock
@@ -431,17 +519,24 @@ func pubIn(pub ed25519.PublicKey, set []ed25519.PublicKey) bool {
 // Member is one entry of a container's membership, for enumeration or display by
 // an admin (see [Members]): the Role, the public Key form (an authorized_keys
 // line or an age1… recipient), and an optional human Label (e.g. the SSH key
-// comment).
+// comment). A post-quantum master or writer is listed by its signing key, with
+// the age post-quantum key that receives the data key in PostQuantumKey, so
+// [PostQuantumMasterRecipient](Key, PostQuantumKey) rebuilds it.
 type Member struct {
-	Role  string // "master" | "writer" | "member"
-	Key   string
-	Label string
+	Role           string // "master" | "writer" | "member"
+	Key            string
+	Label          string
+	PostQuantumKey string // a post-quantum master's or writer's age1pq1… key; empty otherwise
 }
 
 const (
 	roleMaster byte = 0
 	roleWriter byte = 1
 	roleMember byte = 2
+
+	// rolePostQuantumKey flags an entry that carries a third string, the
+	// post-quantum key of a master or writer (see Member.PostQuantumKey).
+	rolePostQuantumKey byte = 0x80
 )
 
 func roleName(b byte) string {
@@ -493,19 +588,32 @@ func Members(blob []byte, by MasterIdentity) ([]Member, error) {
 // marshalMembers serialises the public forms of m's parties — the plaintext
 // [SealKeyslot] seals to the masters. Recipients with no enumerable public form
 // (passphrase) are skipped. Layout: uint16 count, then per entry a role byte and
-// two uint16-length-prefixed strings (key, label). It errors rather than silently
-// truncate when the count or any field would overflow its uint16 length — so the
-// wire format can never misframe itself (an over-long SSH key comment, say).
+// two uint16-length-prefixed strings (key, label) — three (key, label,
+// post-quantum key) when the role byte has rolePostQuantumKey set. It errors
+// rather than silently truncate when the count or any field would overflow its
+// uint16 length — so the wire format can never misframe itself (an over-long SSH
+// key comment, say).
 func marshalMembers(m Membership) ([]byte, error) {
 	type ent struct {
-		role       byte
-		key, label string
+		role              byte
+		key, label, pqKey string
 	}
 	var ents []ent
 	add := func(role byte, r Recipient) {
-		if k, l := r.publicForm(); k != "" {
-			ents = append(ents, ent{role, k, l})
+		k, l := r.publicForm()
+		if k == "" {
+			return
 		}
+		e := ent{role: role, key: k, label: l}
+		// A post-quantum master or writer is listed by its signing key; record
+		// the post-quantum key that receives the data key alongside it.
+		if role != roleMember && r.postQuantum() {
+			if pq, ok := r.ageRecipient().(fmt.Stringer); ok {
+				e.role |= rolePostQuantumKey
+				e.pqKey = pq.String()
+			}
+		}
+		ents = append(ents, e)
 	}
 	for _, r := range m.Masters {
 		add(roleMaster, r)
@@ -522,12 +630,15 @@ func marshalMembers(m Membership) ([]byte, error) {
 	buf := make([]byte, 2)
 	binary.LittleEndian.PutUint16(buf, uint16(len(ents)))
 	for _, e := range ents {
-		if len(e.key) > 65535 || len(e.label) > 65535 {
+		if len(e.key) > 65535 || len(e.label) > 65535 || len(e.pqKey) > 65535 {
 			return nil, errors.New("keyring: member key or label exceeds 65535 bytes")
 		}
 		buf = append(buf, e.role)
 		buf = appendString16(buf, e.key)
 		buf = appendString16(buf, e.label)
+		if e.role&rolePostQuantumKey != 0 {
+			buf = appendString16(buf, e.pqKey)
+		}
 	}
 	return buf, nil
 }
@@ -575,7 +686,13 @@ func unmarshalMembers(b []byte) ([]Member, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, Member{Role: roleName(role), Key: key, Label: label})
+		var pqKey string
+		if role&rolePostQuantumKey != 0 {
+			if pqKey, err = readStr(); err != nil {
+				return nil, err
+			}
+		}
+		out = append(out, Member{Role: roleName(role &^ rolePostQuantumKey), Key: key, Label: label, PostQuantumKey: pqKey})
 	}
 	return out, nil
 }

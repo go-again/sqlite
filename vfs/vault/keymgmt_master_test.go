@@ -50,10 +50,10 @@ func openCountTrusting(path string, id keyring.Identity, trusted []keyring.Maste
 // is rejected; a member cannot administer; a master adds a member; a master
 // rekey removes a member cryptographically.
 func TestMasterModel(t *testing.T) {
-	m1R, m1ID, _ := keyring.GenerateMaster()
-	_, m2ID, _ := keyring.GenerateMaster() // a different, untrusted master
-	m2R, _, _ := keyring.GenerateMaster()
-	aliceR, aliceID, _ := keyring.GenerateX25519()
+	m1R, m1ID, _ := keyring.GeneratePostQuantumMaster()
+	_, m2ID, _ := keyring.GeneratePostQuantumMaster() // a different, untrusted master
+	m2R, _, _ := keyring.GeneratePostQuantumMaster()
+	aliceR, aliceID, _ := keyring.GeneratePostQuantum()
 
 	path := makeMasterDB(t, []keyring.MasterRecipient{m1R}, m1ID, []keyring.Recipient{aliceR})
 	trustM1 := []keyring.MasterRecipient{m1R}
@@ -67,7 +67,7 @@ func TestMasterModel(t *testing.T) {
 		t.Fatal("pinning the wrong master: want rejection")
 	}
 	// A member cannot administer.
-	bobR, bobID, _ := keyring.GenerateX25519()
+	bobR, bobID, _ := keyring.GeneratePostQuantum()
 	if err := Rewrap(path, aliceID, nil, keyring.Membership{Masters: trustM1, Members: []keyring.Recipient{aliceR, bobR}}); !errors.Is(err, ErrNotMaster) {
 		t.Fatalf("member Rewrap = %v, want ErrNotMaster", err)
 	}
@@ -94,9 +94,9 @@ func TestMasterModel(t *testing.T) {
 // TestRemoveMaster: with two masters, one can rekey the other out — afterward the
 // removed master can neither read nor administer.
 func TestRemoveMaster(t *testing.T) {
-	m1R, m1ID, _ := keyring.GenerateMaster()
-	m2R, m2ID, _ := keyring.GenerateMaster()
-	aliceR, _, _ := keyring.GenerateX25519()
+	m1R, m1ID, _ := keyring.GeneratePostQuantumMaster()
+	m2R, m2ID, _ := keyring.GeneratePostQuantumMaster()
+	aliceR, _, _ := keyring.GeneratePostQuantum()
 
 	path := makeMasterDB(t, []keyring.MasterRecipient{m1R, m2R}, m1ID, []keyring.Recipient{aliceR})
 

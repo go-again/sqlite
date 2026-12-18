@@ -18,15 +18,15 @@ import (
 // re-specifying the whole recipient set.
 func TestCompactPreservesMembership(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "shared.db")
-	alice, aliceID, err := keyring.GenerateX25519()
+	alice, aliceID, err := keyring.GeneratePostQuantum()
 	if err != nil {
 		t.Fatal(err)
 	}
-	bob, bobID, err := keyring.GenerateX25519()
+	bob, bobID, err := keyring.GeneratePostQuantum()
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, strangerID, err := keyring.GenerateX25519()
+	_, strangerID, err := keyring.GeneratePostQuantum()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,11 +207,11 @@ func TestCompactEncryptedAuthenticated(t *testing.T) {
 // TestCompactRecipients: compacting a multi-recipient database round-trips — the
 // fresh keyslot is re-wrapped to the same recipients, who can still open it.
 func TestCompactRecipients(t *testing.T) {
-	alice, aliceID, err := keyring.GenerateX25519()
+	alice, aliceID, err := keyring.GeneratePostQuantum()
 	if err != nil {
 		t.Fatal(err)
 	}
-	bob, bobID, err := keyring.GenerateX25519()
+	bob, bobID, err := keyring.GeneratePostQuantum()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,11 +296,11 @@ func TestReservedPathRefusesOpen(t *testing.T) {
 // for a raw-key source, which has no keyslot to preserve, still refuses without the
 // Key — covered by the rewrite guard.)
 func TestCompactPreserveStaysEncrypted(t *testing.T) {
-	alice, aliceID, err := keyring.GenerateX25519()
+	alice, aliceID, err := keyring.GeneratePostQuantum()
 	if err != nil {
 		t.Fatal(err)
 	}
-	bob, bobID, err := keyring.GenerateX25519()
+	bob, bobID, err := keyring.GeneratePostQuantum()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,11 +388,11 @@ func TestCompactPreservesGeometry(t *testing.T) {
 // TestCompactWriterSigned: a writer-signed database compacts (with the writer
 // identity) and reopens verifiably for a read-only recipient.
 func TestCompactWriterSigned(t *testing.T) {
-	admin, adminID, err := keyring.GenerateMaster()
+	admin, adminID, err := keyring.GeneratePostQuantumMaster()
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader, readerID, err := keyring.GenerateX25519()
+	reader, readerID, err := keyring.GeneratePostQuantum()
 	if err != nil {
 		t.Fatal(err)
 	}

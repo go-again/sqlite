@@ -14,11 +14,11 @@ import (
 // path, re-sealed to a DIFFERENT recipient; the new recipient opens it, the old one
 // does not, no plaintext lands on disk, and the source is untouched.
 func TestSnapshotReseal(t *testing.T) {
-	aR, aID, err := keyring.GenerateX25519()
+	aR, aID, err := keyring.GeneratePostQuantum()
 	if err != nil {
 		t.Fatal(err)
 	}
-	bR, bID, err := keyring.GenerateX25519()
+	bR, bID, err := keyring.GeneratePostQuantum()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestSnapshotReseal(t *testing.T) {
 // (no Key or Recipients in writeOpts) refuses rather than write a plaintext copy,
 // and creates no destination file.
 func TestSnapshotRefusesPlaintext(t *testing.T) {
-	aR, aID, err := keyring.GenerateX25519()
+	aR, aID, err := keyring.GeneratePostQuantum()
 	if err != nil {
 		t.Fatal(err)
 	}

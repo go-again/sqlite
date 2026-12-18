@@ -52,9 +52,9 @@ func openCountAs(path string, id keyring.Identity) (int, error) {
 // an added recipient gains access, a removed one loses it, and the data is
 // intact under the unchanged key.
 func TestRewrap(t *testing.T) {
-	aliceR, aliceID, _ := keyring.GenerateX25519()
-	bobR, bobID, _ := keyring.GenerateX25519()
-	carolR, carolID, _ := keyring.GenerateX25519()
+	aliceR, aliceID, _ := keyring.GeneratePostQuantum()
+	bobR, bobID, _ := keyring.GeneratePostQuantum()
+	carolR, carolID, _ := keyring.GeneratePostQuantum()
 
 	path := makeRecipientsDB(t, aliceR, bobR)
 
@@ -80,8 +80,8 @@ func TestRewrap(t *testing.T) {
 // TestRekey re-encrypts under a fresh key: the kept recipient still reads the
 // data, and the removed recipient is locked out cryptographically.
 func TestRekey(t *testing.T) {
-	aliceR, aliceID, _ := keyring.GenerateX25519()
-	bobR, bobID, _ := keyring.GenerateX25519()
+	aliceR, aliceID, _ := keyring.GeneratePostQuantum()
+	bobR, bobID, _ := keyring.GeneratePostQuantum()
 
 	path := makeRecipientsDB(t, aliceR, bobR)
 
@@ -103,7 +103,7 @@ func TestRekey(t *testing.T) {
 // TestKeyMgmtErrors covers the guards: empty recipient set, a raw-key database,
 // and a database that is currently open.
 func TestKeyMgmtErrors(t *testing.T) {
-	aliceR, aliceID, _ := keyring.GenerateX25519()
+	aliceR, aliceID, _ := keyring.GeneratePostQuantum()
 
 	t.Run("no recipients", func(t *testing.T) {
 		path := makeRecipientsDB(t, aliceR)

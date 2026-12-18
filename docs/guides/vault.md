@@ -48,22 +48,26 @@ Each compressed block, the page directory, and the transient journal/WAL are enc
 
 ### Several recipients, no shared secret
 
-To let several parties open one database, each with their own key and no shared secret, set `Options.Recipients` instead of `Options.Key`: a random data key encrypts the container and is wrapped once per recipient — an SSH key, a passphrase, or a generated X25519 pair (the age model) built with [`crypto/keyring`](https://pkg.go.dev/gosqlite.org/crypto/keyring) — into a keyslot inside the file that any one of them can open. Reopen with `Options.Identities`. `Key` and `Recipients` are mutually exclusive and set at create time only.
+To let several parties open one database, each with their own key and no shared secret, set `Options.Recipients` instead of `Options.Key`: a random data key encrypts the container and is wrapped once per recipient — an age post-quantum key, an SSH key, or a passphrase, built with [`crypto/keyring`](https://pkg.go.dev/gosqlite.org/crypto/keyring) — into a keyslot inside the file that any one of them can open. Reopen with `Options.Identities`. `Key` and `Recipients` are mutually exclusive and set at create time only.
 
 ```go
-alice, aliceID, _ := keyring.GenerateX25519() // or keyring.SSHRecipient / keyring.PassphraseRecipient
-bob, bobID, _ := keyring.GenerateX25519()
+alice, aliceID, _ := keyring.GeneratePostQuantum() // or keyring.PostQuantumRecipient(the age1pq1… line `age-keygen -y key.txt` prints)
+bob, bobID, _ := keyring.GeneratePostQuantum()
 
 db, _ := vault.Open(sqlite.Config{Path: "shared.db"}, vault.Options{Recipients: []keyring.Recipient{alice, bob}})
 db.Close()
 db, _ = vault.Open(sqlite.Config{Path: "shared.db"}, vault.Options{Identities: []keyring.Identity{aliceID}})
 ```
 
-`keyring.ParseAuthorizedKeys` turns a multi-line `authorized_keys` file into a recipient set in one call (and `ParseAuthorizedMasterKeys` for masters/writers), so a deployment can grant access from a key file directly.
+**Post-quantum or classic.** Post-quantum keys (age's ML-KEM-768 + X25519) keep the data key safe from an attacker who records the file now and decrypts it later with a quantum computer; SSH keys and passphrases are classic. A keyslot holds one kind or the other, masters and writers included: mixing them fails with `keyring.ErrMixedPostQuantum`, since the data key would only be as safe as the weakest recipient. To move a classic database over, `vault.Rekey` it to an all-post-quantum membership; a `Rewrap` alone leaves the old data key exposed to anyone who kept the classic keyslot.
+
+For a classic keyslot, `keyring.ParseAuthorizedKeys` turns a multi-line `authorized_keys` file into a recipient set in one call (and `ParseAuthorizedMasterKeys` for masters/writers), so a deployment can grant access from a key file directly.
 
 ### Masters and writers
 
-By default every recipient is an administrator (any of them can change the membership). To restrict that, pin one or more **masters** with `Options.Masters` (ed25519 keys, plus `Options.SignWith` at create): the keyslot's membership is then signed, and only a master may add or remove recipients and masters. A reader enforces this by pinning the masters it trusts at open — a membership not signed by a trusted master is rejected with `vault.ErrUnauthorized`, and a non-master that tries to administer gets `vault.ErrNotMaster`.
+By default every recipient is an administrator (any of them can change the membership). To restrict that, pin one or more **masters** with `Options.Masters` (plus `Options.SignWith` at create): the keyslot's membership is then signed, and only a master may add or remove recipients and masters. A reader enforces this by pinning the masters it trusts at open — a membership not signed by a trusted master is rejected with `vault.ErrUnauthorized`, and a non-master that tries to administer gets `vault.ErrNotMaster`.
+
+A master signs with an ed25519 key. `keyring.PostQuantumMasterRecipient` pairs an SSH ed25519 key with an age post-quantum key, which receives the data key; `keyring.SSHMasterRecipient` uses the SSH key alone, for a classic keyslot. Keeping the SSH key when moving to post-quantum keeps the master's pinned identity, so readers that trust it need no change.
 
 Pin **writers** with `Options.Writers` (ed25519, requires `Masters`) for read-only recipients: every commit is then signed by a writer, so a recipient that is not a writer can read and verify but cannot produce a write others accept. A connection opened with `Options.WriteAs` (one of the writers) may write; without one it is read-only and the VFS refuses writes with `vault.ErrReadOnlyRecipient`.
 

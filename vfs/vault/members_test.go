@@ -12,11 +12,11 @@ import (
 // TestMembers: a master enumerates a recipients database's membership; a read-only
 // member cannot; the set tracks a Rewrap with no drift; a raw-key database has none.
 func TestMembers(t *testing.T) {
-	admin, adminID, err := keyring.GenerateMaster()
+	admin, adminID, err := keyring.GeneratePostQuantumMaster()
 	if err != nil {
 		t.Fatal(err)
 	}
-	member, memberID, err := keyring.GenerateX25519()
+	member, memberID, err := keyring.GeneratePostQuantum()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestMembers(t *testing.T) {
 	}
 
 	// Adding a member via Rewrap is reflected with no drift.
-	member2, _, err := keyring.GenerateX25519()
+	member2, _, err := keyring.GeneratePostQuantum()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestMembers(t *testing.T) {
 // TestMembersRawKeyDatabase: a raw-key (Options.Key) database has no keyslot and no
 // membership record.
 func TestMembersRawKeyDatabase(t *testing.T) {
-	_, adminID, err := keyring.GenerateMaster()
+	_, adminID, err := keyring.GeneratePostQuantumMaster()
 	if err != nil {
 		t.Fatal(err)
 	}

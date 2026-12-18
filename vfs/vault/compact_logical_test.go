@@ -84,15 +84,15 @@ func TestCompactLogicalOLive(t *testing.T) {
 // still opens the result, a non-member does not, no plaintext leaks.
 func TestCompactLogicalPreservesMembership(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "shared.db")
-	alice, aliceID, err := keyring.GenerateX25519()
+	alice, aliceID, err := keyring.GeneratePostQuantum()
 	if err != nil {
 		t.Fatal(err)
 	}
-	bob, bobID, err := keyring.GenerateX25519()
+	bob, bobID, err := keyring.GeneratePostQuantum()
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, strangerID, err := keyring.GenerateX25519()
+	_, strangerID, err := keyring.GeneratePostQuantum()
 	if err != nil {
 		t.Fatal(err)
 	}

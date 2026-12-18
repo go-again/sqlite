@@ -48,18 +48,19 @@ func roundTrip(dir string) (int, error) {
 	path := filepath.Join(dir, "shared.db")
 	payload := []byte("the quick brown fox jumps over the lazy dog — secret, shared by two parties")
 
-	// Each recipient is an age-style key — here a generated X25519 pair; in
-	// practice an SSH key (keyring.SSHRecipient) or a passphrase
-	// (keyring.PassphraseRecipient) works the same way.
-	alice, aliceID, err := keyring.GenerateX25519()
+	// Each recipient is an age key — here a generated post-quantum pair; in
+	// practice one made by `age-keygen -pq` (keyring.PostQuantumRecipient). SSH
+	// keys and passphrases work the same way but are classic, and a keyslot
+	// cannot mix the two kinds.
+	alice, aliceID, err := keyring.GeneratePostQuantum()
 	if err != nil {
 		return 0, err
 	}
-	bob, bobID, err := keyring.GenerateX25519()
+	bob, bobID, err := keyring.GeneratePostQuantum()
 	if err != nil {
 		return 0, err
 	}
-	_, strangerID, err := keyring.GenerateX25519() // not a recipient
+	_, strangerID, err := keyring.GeneratePostQuantum() // not a recipient
 	if err != nil {
 		return 0, err
 	}

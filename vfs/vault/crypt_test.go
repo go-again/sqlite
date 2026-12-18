@@ -214,11 +214,11 @@ func TestLiveEncryptionWAL(t *testing.T) {
 // hits disk.
 func TestLiveEncryptionRecipients(t *testing.T) {
 	const marker = "RECIPIENTS_SECRET_42"
-	aliceR, aliceID, err := keyring.GenerateX25519()
+	aliceR, aliceID, err := keyring.GeneratePostQuantum()
 	if err != nil {
 		t.Fatal(err)
 	}
-	bobR, bobID, err := keyring.GenerateX25519()
+	bobR, bobID, err := keyring.GeneratePostQuantum()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +255,7 @@ func TestLiveEncryptionRecipients(t *testing.T) {
 	}
 
 	// An unlisted identity, or none, cannot.
-	_, eveID, _ := keyring.GenerateX25519()
+	_, eveID, _ := keyring.GeneratePostQuantum()
 	if db, err := Open(sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{eveID}}); err == nil {
 		_ = db.Close()
 		t.Error("open with an unlisted identity: want error")
@@ -274,8 +274,8 @@ func TestLiveEncryptionRecipients(t *testing.T) {
 // database is rejected unless it holds the matching key — it cannot silently
 // inherit the first opener's cipher through the shared container registry.
 func TestRegistryKeyReuse(t *testing.T) {
-	aliceR, aliceID, _ := keyring.GenerateX25519()
-	_, eveID, _ := keyring.GenerateX25519()
+	aliceR, aliceID, _ := keyring.GeneratePostQuantum()
+	_, eveID, _ := keyring.GeneratePostQuantum()
 	path := filepath.Join(t.TempDir(), "shared.dbz")
 
 	db1, err := Open(sqlite.Config{Path: path}, Options{Recipients: []keyring.Recipient{aliceR}})

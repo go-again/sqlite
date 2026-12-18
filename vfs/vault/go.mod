@@ -3,15 +3,15 @@ module gosqlite.org/vfs/vault
 go 1.26.0
 
 require (
+	filippo.io/age v1.4.0
 	github.com/go-again/az v0.5.0
+	golang.org/x/crypto v0.62.0
 	gosqlite.org v0.15.0
 )
 
 require (
-	filippo.io/age v1.4.0 // indirect
 	filippo.io/edwards25519 v1.2.0 // indirect
 	filippo.io/hpke v0.4.0 // indirect
-	golang.org/x/crypto v0.62.0 // indirect
 	lukechampine.com/adiantum v1.1.1 // indirect
 )
 

@@ -17,9 +17,9 @@ import (
 // verifies it but cannot write, the writer appends more (signed), and a reader
 // pinning the wrong master is rejected.
 func TestAuthenticatedReadOnly(t *testing.T) {
-	master, masterID, _ := keyring.GenerateMaster() // master is also the writer here
-	reader, readerID, _ := keyring.GenerateX25519() // read-only member
-	wrong, _, _ := keyring.GenerateMaster()
+	master, masterID, _ := keyring.GeneratePostQuantumMaster() // master is also the writer here
+	reader, readerID, _ := keyring.GeneratePostQuantum()       // read-only member
+	wrong, _, _ := keyring.GeneratePostQuantumMaster()
 	path := filepath.Join(t.TempDir(), "auth.dbz")
 
 	create := Options{
@@ -88,8 +88,8 @@ func TestAuthenticatedReadOnly(t *testing.T) {
 // authenticated database and confirms reopen is rejected (the writer-signed
 // directory hash no longer matches).
 func TestAuthenticatedTamperRejected(t *testing.T) {
-	master, masterID, _ := keyring.GenerateMaster()
-	reader, readerID, _ := keyring.GenerateX25519()
+	master, masterID, _ := keyring.GeneratePostQuantumMaster()
+	reader, readerID, _ := keyring.GeneratePostQuantum()
 	path := filepath.Join(t.TempDir(), "tamper.dbz")
 
 	db, err := Open(sqlite.Config{Path: path}, Options{
@@ -150,8 +150,8 @@ func TestAuthenticatedTamperRejected(t *testing.T) {
 // master-signed keyslot, and confirms a reader pinning the master rejects it —
 // a keyslot that authorizes writers must be in authenticated mode.
 func TestAuthDowngradeRejected(t *testing.T) {
-	master, masterID, _ := keyring.GenerateMaster()
-	reader, readerID, _ := keyring.GenerateX25519()
+	master, masterID, _ := keyring.GeneratePostQuantumMaster()
+	reader, readerID, _ := keyring.GeneratePostQuantum()
 	path := filepath.Join(t.TempDir(), "downgrade.dbz")
 
 	db, err := Open(sqlite.Config{Path: path}, Options{
@@ -208,8 +208,8 @@ func TestAuthDowngradeRejected(t *testing.T) {
 // writer already has open is refused, rather than inheriting the writer's role
 // through the shared container registry.
 func TestRoleMismatchConcurrent(t *testing.T) {
-	master, masterID, _ := keyring.GenerateMaster()
-	reader, readerID, _ := keyring.GenerateX25519()
+	master, masterID, _ := keyring.GeneratePostQuantumMaster()
+	reader, readerID, _ := keyring.GeneratePostQuantum()
 	path := filepath.Join(t.TempDir(), "role.dbz")
 
 	wdb, err := Open(sqlite.Config{Path: path}, Options{

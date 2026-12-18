@@ -192,7 +192,7 @@ func TestCommitCrashAtEveryStep(t *testing.T) {
 // generation, never a torn mix. This exercises the signed superblock + the
 // extension CRC fallback on the crash-critical path.
 func TestAuthCommitCrash(t *testing.T) {
-	master, masterID, err := keyring.GenerateMaster()
+	master, masterID, err := keyring.GeneratePostQuantumMaster()
 	if err != nil {
 		t.Fatal(err)
 	}

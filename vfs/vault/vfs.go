@@ -58,9 +58,13 @@ type VFS struct {
 	// create) or re-sealing under a fresh key. preserve is that captured key material,
 	// taken from the source open and applied to the target create; both are guarded by
 	// cipherMu.
-	cipherMu         sync.Mutex
-	cipher           crypto.PageCipher
-	mainReadOnly     bool // resolved read-only state of the main-DB open (guarded by cipherMu)
+	cipherMu     sync.Mutex
+	cipher       crypto.PageCipher
+	mainReadOnly bool // resolved read-only state of the main-DB open (guarded by cipherMu)
+	// mainOpenErr is the error of the last failed main-DB open (guarded by
+	// cipherMu). SQLite reduces it to a result code, so Open returns it from
+	// here — ErrNoIdentity, ErrWrongKey and the like stay testable with errors.Is.
+	mainOpenErr      error
 	preserveNewFiles bool
 	preserve         *preservedKey
 
@@ -107,6 +111,9 @@ func (v *VFS) Open(name string, flags vfs.OpenFlags) (vfs.File, vfs.OpenFlags, e
 		}
 		f, err := openMain(name, flags, v.blockSize, v.pageSize, v.segEntries, v.codec, kc)
 		if err != nil {
+			v.cipherMu.Lock()
+			v.mainOpenErr = err
+			v.cipherMu.Unlock()
 			return nil, 0, err
 		}
 		// Cache the resolved data-key cipher so the journal/WAL pass-through files
@@ -876,6 +883,14 @@ func openThroughVault(cfg sqlite.Config, opts Options, preserveNewFiles bool) (*
 
 	db, err := sqlite.Open(cfg)
 	if err != nil {
+		// SQLite reports a failed main-DB open as a bare result code; return the
+		// container's own error instead, so callers can match ErrNoIdentity,
+		// ErrWrongKey, keyring.ErrMixedPostQuantum and the rest.
+		v.cipherMu.Lock()
+		if v.mainOpenErr != nil {
+			err = v.mainOpenErr
+		}
+		v.cipherMu.Unlock()
 		// sqlite.Open closes cfg.VFSCloser on its error paths; Close again
 		// defensively (idempotent) in case it didn't.
 		_ = v.Close()

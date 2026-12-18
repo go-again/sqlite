@@ -135,14 +135,16 @@
 //
 // To let several parties open one database, each with their own key and no shared
 // secret, set [Options.Recipients] instead of [Options.Key]: a random data key
-// encrypts the container and is wrapped once per recipient — an SSH key, a
-// passphrase, or an age recipient built with [gosqlite.org/crypto/keyring] — into
+// encrypts the container and is wrapped once per recipient — an age post-quantum
+// key, an SSH key, or a passphrase, built with [gosqlite.org/crypto/keyring] — into
 // a keyslot any one of them can open. Reopen with [Options.Identities]; the first
 // identity that matches a keyslot unlocks the database. Key and Recipients are
-// mutually exclusive and set only at create time.
+// mutually exclusive and set only at create time. A keyslot holds post-quantum
+// keys or classic ones (SSH, passphrase), not both, masters and writers included
+// ([keyring.ErrMixedPostQuantum]).
 //
-//	alice, _ := keyring.SSHRecipient(alicePubKey)
-//	bob, _ := keyring.SSHRecipient(bobPubKey)
+//	alice, _ := keyring.PostQuantumRecipient(alicePubKey) // age1pq1…, from `age-keygen -y key.txt`
+//	bob, _ := keyring.PostQuantumRecipient(bobPubKey)
 //	db, err := vault.Open(sqlite.Config{Path: "app.db"}, vault.Options{Recipients: []keyring.Recipient{alice, bob}})
 //
 // The recipient set changes on a closed database without re-encrypting via
@@ -151,7 +153,8 @@
 // O(database size)).
 //
 // By default every recipient is an administrator (any of them can [Rewrap]). To
-// restrict that, pin one or more masters with [Options.Masters] (ed25519 keys, plus
+// restrict that, pin one or more masters with [Options.Masters] (ed25519 signing
+// keys, paired with an age post-quantum key in a post-quantum keyslot, plus
 // [Options.SignWith] at create): the keyslot's membership is then signed, and only
 // a master can add or remove recipients and masters. A reader enforces this by
 // pinning the masters it trusts in [Options.Masters] at open — a membership not
@@ -160,7 +163,7 @@
 // another master (a fresh data key, so the removed party — and any rolled-back old
 // keyslot — can read nothing).
 //
-//	master, masterID, _ := keyring.GenerateMaster()
+//	master, masterID, _ := keyring.GeneratePostQuantumMaster()
 //	db, _ := vault.Open(cfg, vault.Options{Masters: []keyring.MasterRecipient{master}, SignWith: masterID, Recipients: []keyring.Recipient{alice}})
 //	// later, on the closed database, only a master may change membership:
 //	err := vault.Rewrap(path, masterID, nil, keyring.Membership{Masters: []keyring.MasterRecipient{master}, Members: []keyring.Recipient{alice, bob}})
