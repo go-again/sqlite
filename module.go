@@ -39,6 +39,21 @@ type VTabRenamer = vtab.Renamer
 // implement it to receive Begin / Sync / Commit / Rollback callbacks.
 type VTabTransactional = vtab.Transactional
 
+// VTabVolatileArgs is the optional interface a [VTab] (or the module behind
+// it) implements to opt into zero-copy TEXT and BLOB arguments for
+// [VTabCursor].Filter and [VTabUpdater].Insert / Update: when VolatileArgs
+// returns true, string and []byte values in those calls are views into
+// SQLite's memory instead of Go-allocated copies, saving one allocation per
+// TEXT or BLOB argument per call. It is read once, when the table is created
+// or connected.
+//
+// The contract is [FunctionImpl.VolatileArgs]'s: the values are valid only for
+// the duration of the call — a Filter that keeps a constraint value for its
+// cursor's later Next/Column calls, or an Insert that stores a column value,
+// must copy it (strings.Clone, append([]byte(nil), b...)) — and the call must
+// not re-enter SQLite on the same connection while one is in scope.
+type VTabVolatileArgs = vtab.VolatileArgsOpter
+
 // VTabFunctionFinder is the optional interface a [VTab] implements to override a
 // SQL function applied to the table's columns — SQLite's xFindFunction hook, and
 // the mechanism behind operators like MATCH. During prepare, for a function

@@ -7,7 +7,7 @@ Last reviewed against the `modernc.org/sqlite` pin in `go.mod` on 2026-12-18.
 ## Reproduction
 
 ```sh
-go test -tags=modernc_upstream -count=1 -timeout 5m .
+go test -tags=modernc_upstream -count=1 -timeout 12m .
 ```
 
 ## Vendored test files
@@ -19,6 +19,8 @@ go test -tags=modernc_upstream -count=1 -timeout 5m .
 | `fcntl_upstream_test.go` | ✓ runs clean |
 | `module_upstream_test.go` | ✓ runs clean |
 | `pre_update_hook_upstream_test.go` | ✓ runs clean |
+| `func_upstream_test.go` | ✓ runs clean; its two `… with context expiring` subtests run for 200 s each by design (1000 tries × 200 ms), hence the 12-minute timeout |
+| `module_volatile_upstream_test.go` | ✓ runs clean (from `module_volatile_test.go`: `VolatileArgsOpter` modules registered through `vtab.RegisterModule`) |
 
 Each file was copied verbatim from the corresponding upstream `modernc.org/sqlite` source at the snapshot pinned in `go.mod`, with two mechanical edits:
 
@@ -30,13 +32,12 @@ Each file was copied verbatim from the corresponding upstream `modernc.org/sqlit
 | File | Reason |
 |---|---|
 | `all_test.go` (4525 lines, 64 tests) | Re-execs `go test ... -inner` for `TestConcurrentGoroutines`; pulls `modernc.org/fileutil/ccgo` and `modernc.org/mathutil`; embeds two SQLite test databases. Porting these means rewriting the self-exec machinery to honor our build tag, which is more harness adaptation than driver-validation work. |
-| `func_test.go` (1216 lines) | Contains `TestRegisteredFunctions/QueryContext_with_context_expiring`, which hangs against our driver — the test expects context cancellation to interrupt a long-running UDF promptly, and our `interruptOnDone` path doesn't fire fast enough on that exact pattern. Flagged as a real driver gap to investigate; the rest of `func_test.go` was deferred until that's understood. |
 | `vec_test.go` | Already covered by our own `vec/raw_test.go`, which mirrors the same fixture (rowids 2,1; distances 2.38687, 2.38978) plus exercises every documented sqlite-vec helper. Vendoring would just duplicate. |
 | `leak_test.go` | Uses pprof-driven leak detection that's brittle to harness changes. Low-value validation for our fork. |
 
-## Known bug surfaced by vendoring
+## `func_test.go`: the "hang" was the test's own length
 
-While porting `func_test.go`, the sub-test `QueryContext_with_context_expiring` hung for 30+ seconds rather than completing the cancellation handshake. Our driver does install a goroutine to call `sqlite3_interrupt` when the context fires (see `sqlite.go::interruptOnDone`), but this test reveals that path doesn't fire fast enough in at least one case — probably because the UDF call path itself doesn't check the interrupt flag at the right granularity. **TODO**: fix and then drop `func_test.go` back into the vendor set.
+An earlier port left `func_test.go` out because `QueryContext_with_context_expiring` seemed to hang against this driver. It does not: the subtest loops 1000 times for 200 ms each, cancelling the context mid-loop, so it takes 200 s by design (as does its `ExecContext` twin), against modernc too. Vendored on 2026-12-18 and green; the suite's timeout accounts for it.
 
 ## Why we keep these vendored rather than running modernc's suite directly
 
@@ -47,4 +48,4 @@ Running modernc's tests against modernc itself would prove only that their bundl
 1. `just bump-modernc vX.Y.Z` (this also pulls libc forward).
 2. Run `go test -tags=modernc_upstream .` and confirm all vendored tests still pass.
 3. If a test starts failing, classify: genuine wrapper drift (fix the wrapper), upstream behavior change (port the new test version), or environment change (skip with rationale).
-4. Re-copy any of the deliberately-excluded files where the listed excuse no longer applies (e.g. once context cancellation is solid, bring `func_test.go` back).
+4. Re-copy any of the deliberately-excluded files where the listed excuse no longer applies, and refresh the vendored ones from the new pin.

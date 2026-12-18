@@ -95,7 +95,7 @@ func (c *conn) registerScalarFunction(name string, nArg int32, pure bool, fn fun
 	}
 	xFuncs.mu.Lock()
 	id := xFuncs.ids.next()
-	xFuncs.m[id] = fn
+	xFuncs.m[id] = xFuncEntry{fn: fn} // reflective args are converted; always copied
 	xFuncs.mu.Unlock()
 
 	udf := &userDefinedFunction{
@@ -128,7 +128,7 @@ func (c *conn) registerAggregateFunction(name string, nArg int32, pure bool, fac
 	}
 	xAggregateFactories.mu.Lock()
 	id := xAggregateFactories.ids.next()
-	xAggregateFactories.m[id] = factory
+	xAggregateFactories.m[id] = xAggregateFactoryEntry{factory: factory}
 	xAggregateFactories.mu.Unlock()
 
 	udf := &userDefinedFunction{

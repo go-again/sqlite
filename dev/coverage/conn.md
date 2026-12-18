@@ -49,6 +49,7 @@ Beyond `CreateModule` / `CreateEponymousModule` / `CreateModuleSplit` / `Declare
 |---|---|---|---|
 | `(*Conn).OverloadFunction` | `sqlite3_overload_function` | declare a stub function so a module's xFindFunction can give a name (e.g. `MATCH`) a table-specific meaning; the name is then accepted at prepare time | `TestOverloadFunction` |
 | `VTabFunctionFinder` (optional `VTab` interface) | `xFindFunction` | a module overrides a SQL function applied to its columns — return a Go scalar impl + an op (0 = plain override; ≥150 = an indexable-constraint operator like `MATCH`). Registered ids are cached per (name, nArg) and freed on disconnect | `TestVTabFindFunction`, `examples/features/advanced/vtab-overload` |
+| `VTabVolatileArgs` (optional `VTab` interface) | — | a table returning true from `VolatileArgs()` gets its `Filter` constraint values and `Insert`/`Update` columns as zero-copy views of SQLite's buffers, valid only during the call (same contract as `FunctionImpl.VolatileArgs`) | `TestVolatileArgsVTab`, `TestVTabVolatileFilter`, `TestVTabVolatileUpdate` |
 | `VTabDistinct` / `VTabDistinctMode` | `sqlite3_vtab_distinct` | called from `BestIndex`, reports how much the query relaxes row ordering/duplication so the module can skip work (grouped / distinct / unordered) | `TestVTabDistinct` |
 
 `⚠ vtab_rhs_value` (constraint RHS at plan time) is ready to add on the same `bestIndexRawCtx` plumbing; the `vtab_in` batch-`IN` family and `vtab_nochange` need a vtab-API extension (raw values inside Filter/Column) — tracked in `.plans/plan-gosqlite-feature-backlog.md`.
@@ -113,6 +114,7 @@ Methods on `*FunctionContext` (the value passed to scalar / aggregate / window c
 
 | Method | C symbol | What it does | Test |
 |---|---|---|---|
+| `FunctionImpl.VolatileArgs` | — | TEXT and BLOB arguments of a scalar function and of an aggregate's `Step` / `WindowInverse` are zero-copy views of SQLite's buffers, valid only during the call; copy to keep them | `TestVolatileArgsScalarAndAggregate`, `TestVolatileArgsScalar`, `TestVolatileArgsAggregate` |
 | `(*FunctionContext).ResultSubtype` | `sqlite3_result_subtype` | tag the result value's subtype (applied after the result is set) | `TestFunctionContext_Subtype` |
 | `(*FunctionContext).ValueSubtype` | `sqlite3_value_subtype` | read an argument's subtype | `TestFunctionContext_Subtype` |
 | `(*FunctionContext).SetAuxData` / `GetAuxData` | `sqlite3_set_auxdata` / `sqlite3_get_auxdata` | cache a Go value against a constant argument and reuse it across rows; auto-released (destructor drains the registry) on finalize | `TestFunctionContext_AuxData` |

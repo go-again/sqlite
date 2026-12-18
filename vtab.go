@@ -69,12 +69,22 @@ var (
 type goModule struct {
 	name string
 	impl vtab.Module
+
+	// volatile is the module's opt-in to zero-copy TEXT/BLOB arguments for
+	// Filter and Insert/Update ([vtab.VolatileArgsOpter]), read once at
+	// registration.
+	volatile bool
 }
 
 // goTable wraps a vtab.Table implementation and remembers its module.
 type goTable struct {
 	mod  *goModule
 	impl vtab.Table
+
+	// volatile: Filter and Insert/Update of this table get zero-copy
+	// TEXT/BLOB arguments — the module opted in, or the table implements
+	// [VTabVolatileArgs] and returned true. Read once when the table is made.
+	volatile bool
 
 	// findFuncs caches the scalar-UDF ids registered for this table's overloaded
 	// functions (see [VTabFunctionFinder]), keyed by (name, nArg). xFindFunction
@@ -131,7 +141,11 @@ func (c *conn) registerSingleModuleOpts(name string, m vtab.Module, eponymous bo
 		modID = vtabModules.ids.next()
 		vtabModules.name2id[name] = modID
 	}
-	vtabModules.m[modID] = &goModule{name: name, impl: m}
+	gm := &goModule{name: name, impl: m}
+	if v, ok := m.(vtab.VolatileArgsOpter); ok {
+		gm.volatile = v.VolatileArgs()
+	}
+	vtabModules.m[modID] = gm
 	vtabModules.mu.Unlock()
 
 	// Cache key disambiguates eponymous and non-eponymous registrations of
@@ -321,7 +335,10 @@ func vtabInstantiate(tls *libc.TLS, db uintptr, pAux uintptr, argc int32, argv u
 	}
 	*(*uintptr)(unsafe.Pointer(ppVtab)) = p
 
-	gt := &goTable{mod: gm, impl: tbl}
+	gt := &goTable{mod: gm, impl: tbl, volatile: gm != nil && gm.volatile}
+	if v, ok := tbl.(vtab.VolatileArgsOpter); ok && v.VolatileArgs() {
+		gt.volatile = true
+	}
 	vtabTables.mu.Lock()
 	vtabTables.m[p] = gt
 	vtabTables.mu.Unlock()
@@ -647,7 +664,7 @@ func vtabFilterTrampoline(tls *libc.TLS, pCursor uintptr, idxNum int32, idxStr u
 	if idxStr != 0 {
 		idxStrGo = libc.GoString(idxStr)
 	}
-	sp := functionArgs(tls, argc, argv)
+	sp := functionArgs(tls, argc, argv, gc.table != nil && gc.table.volatile)
 	defer releaseUDFArgs(sp)
 	err := gc.impl.Filter(int(idxNum), idxStrGo, *sp)
 	if err != nil {
@@ -836,7 +853,7 @@ func vtabFindFunctionTrampoline(tls *libc.TLS, pVtab uintptr, nArg int32, zName 
 	if !cached {
 		xFuncs.mu.Lock()
 		id = xFuncs.ids.next()
-		xFuncs.m[id] = fn
+		xFuncs.m[id] = xFuncEntry{fn: fn}
 		xFuncs.mu.Unlock()
 		gt.findFuncs[key] = id
 	}
@@ -938,7 +955,7 @@ func vtabUpdateTrampoline(tls *libc.TLS, pVtab uintptr, argc int32, argv uintptr
 	nCols := argc - 2
 	// Extract column values starting from argv[2]
 	colsPtr := argv + uintptr(2)*sqliteValPtrSize
-	sp := functionArgs(tls, nCols, colsPtr)
+	sp := functionArgs(tls, nCols, colsPtr, gt.volatile)
 	defer releaseUDFArgs(sp)
 	cols := *sp
 

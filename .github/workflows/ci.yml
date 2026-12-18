@@ -182,7 +182,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup
       - name: go test -tags=modernc_upstream
-        run: go test -tags=modernc_upstream -count=1 -timeout 5m -v .
+        run: go test -tags=modernc_upstream -count=1 -timeout 12m -v .
 
   # Run the vendored subset of mattn/go-sqlite3's test suite against this
   # fork. See dev/upstream/mattn.md for what's in/out and why — the

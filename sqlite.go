@@ -372,6 +372,32 @@ type FunctionImpl struct {
 	// MakeAggregate is called at the beginning of each evaluation of an
 	// aggregate function.
 	MakeAggregate func(ctx FunctionContext) (AggregateFunction, error)
+
+	// VolatileArgs is an opt-in performance flag: when true, TEXT and BLOB
+	// arguments reach Scalar, Step and WindowInverse as zero-copy views into
+	// SQLite's own memory (a string or []byte over SQLite's buffer) instead of
+	// Go-allocated copies, saving one allocation per TEXT or BLOB argument per
+	// call.
+	//
+	// It is unsafe unless the callbacks treat string and []byte arguments as
+	// strictly transient: they must not be retained past the return of the
+	// call, neither directly (stored in a struct field, map, channel or outer
+	// variable) nor indirectly (passed to something that keeps them). SQLite
+	// reuses the buffer for the next row, so a retained value silently takes
+	// on the contents of a later row — deterministic corruption the race
+	// detector cannot see. A callback that must keep a value copies it:
+	//
+	//	saved := append([]byte(nil), args[0].([]byte)...)
+	//	savedStr := strings.Clone(args[1].(string))
+	//
+	// Nor may a callback re-enter SQLite on the same connection while a
+	// volatile argument is in scope: a nested query can reuse the buffers, so
+	// a value read before it may alias different bytes after it.
+	//
+	// It has no effect on INTEGER, FLOAT and NULL arguments, nor on [Pointer]
+	// values. When in doubt leave it false: the argument slice is pooled
+	// already, so the default costs one copy per TEXT or BLOB argument.
+	VolatileArgs bool
 }
 
 // An AggregateFunction is an invocation of an aggregate or window function. See
@@ -383,13 +409,15 @@ type FunctionImpl struct {
 type AggregateFunction interface {
 	// Step is called for each row of an aggregate function's SQL
 	// invocation. The argument Values are not valid past the return of the
-	// function.
+	// function; with [FunctionImpl.VolatileArgs] set, retaining a string or
+	// []byte argument corrupts it silently (see there).
 	Step(ctx *FunctionContext, rowArgs []driver.Value) error
 
 	// WindowInverse is called to remove the oldest presently aggregated
 	// result of Step from the current window. The arguments are those
 	// passed to Step for the row being removed. The argument Values are not
-	// valid past the return of the function.
+	// valid past the return of the function; the [FunctionImpl.VolatileArgs]
+	// caveat applies as for Step.
 	WindowInverse(ctx *FunctionContext, rowArgs []driver.Value) error
 
 	// WindowValue is called to get the current value of an aggregate
@@ -648,7 +676,7 @@ func registerFunction(
 	if impl.Scalar != nil {
 		xFuncs.mu.Lock()
 		id := xFuncs.ids.next()
-		xFuncs.m[id] = impl.Scalar
+		xFuncs.m[id] = xFuncEntry{fn: impl.Scalar, volatile: impl.VolatileArgs}
 		xFuncs.mu.Unlock()
 
 		udf.scalar = true
@@ -656,7 +684,7 @@ func registerFunction(
 	} else {
 		xAggregateFactories.mu.Lock()
 		id := xAggregateFactories.ids.next()
-		xAggregateFactories.m[id] = impl.MakeAggregate
+		xAggregateFactories.m[id] = xAggregateFactoryEntry{factory: impl.MakeAggregate, volatile: impl.VolatileArgs}
 		xAggregateFactories.mu.Unlock()
 
 		udf.pApp = id
@@ -742,7 +770,11 @@ func releaseUDFArgs(sp *[]driver.Value) {
 // functionArgs prepares a []driver.Value for one user-function invocation.
 // The returned slice is owned by the driver and must be released via
 // releaseUDFArgs once the user function returns.
-func functionArgs(tls *libc.TLS, argc int32, argv uintptr) *[]driver.Value {
+//
+// With volatile set, TEXT and BLOB arguments are zero-copy views into
+// SQLite's memory, valid only until the callback returns (see
+// [FunctionImpl.VolatileArgs]); otherwise they are Go-owned copies.
+func functionArgs(tls *libc.TLS, argc int32, argv uintptr, volatile bool) *[]driver.Value {
 	sp := acquireUDFArgs(int(argc))
 	args := *sp
 	for i := range int(argc) {
@@ -755,9 +787,12 @@ func functionArgs(tls *libc.TLS, argc int32, argv uintptr) *[]driver.Value {
 			// survive — libc.GoString would truncate "foo\x00bar" to "foo".
 			textPtr := sqlite3.Xsqlite3_value_text(tls, valPtr)
 			n := sqlite3.Xsqlite3_value_bytes(tls, valPtr)
-			if n == 0 {
+			switch {
+			case textPtr == 0 || n == 0:
 				args[i] = ""
-			} else {
+			case volatile:
+				args[i] = unsafe.String((*byte)(unsafe.Pointer(textPtr)), int(n))
+			default:
 				buf := make([]byte, n)
 				copy(buf, (*libc.RawMem)(unsafe.Pointer(textPtr))[:n:n])
 				args[i] = string(buf)
@@ -779,11 +814,17 @@ func functionArgs(tls *libc.TLS, argc int32, argv uintptr) *[]driver.Value {
 			// Content accessor before value_bytes (documented-safe order).
 			blobPtr := sqlite3.Xsqlite3_value_blob(tls, valPtr)
 			size := sqlite3.Xsqlite3_value_bytes(tls, valPtr)
-			v := make([]byte, size)
-			if size != 0 {
+			switch {
+			case blobPtr == 0 || size == 0:
+				// Empty, never nil: nil would read like NULL.
+				args[i] = []byte{}
+			case volatile:
+				args[i] = unsafe.Slice((*byte)(unsafe.Pointer(blobPtr)), int(size))
+			default:
+				v := make([]byte, size)
 				copy(v, (*libc.RawMem)(unsafe.Pointer(blobPtr))[:size:size])
+				args[i] = v
 			}
-			args[i] = v
 		default:
 			// SQLite's value-type enum is documented to be TEXT/INTEGER/
 			// FLOAT/NULL/BLOB. A future addition would be an ABI change;
@@ -877,26 +918,26 @@ func functionReturnValue(tls *libc.TLS, ctx uintptr, res driver.Value) error {
 var (
 	xFuncs = struct {
 		mu  sync.RWMutex
-		m   map[uintptr]func(*FunctionContext, []driver.Value) (driver.Value, error)
+		m   map[uintptr]xFuncEntry
 		ids idGen
 	}{
-		m: make(map[uintptr]func(*FunctionContext, []driver.Value) (driver.Value, error)),
+		m: make(map[uintptr]xFuncEntry),
 	}
 
 	xAggregateFactories = struct {
 		mu  sync.RWMutex
-		m   map[uintptr]func(FunctionContext) (AggregateFunction, error)
+		m   map[uintptr]xAggregateFactoryEntry
 		ids idGen
 	}{
-		m: make(map[uintptr]func(FunctionContext) (AggregateFunction, error)),
+		m: make(map[uintptr]xAggregateFactoryEntry),
 	}
 
 	xAggregateContext = struct {
 		mu  sync.RWMutex
-		m   map[uintptr]AggregateFunction
+		m   map[uintptr]xAggregateContextEntry
 		ids idGen
 	}{
-		m: make(map[uintptr]AggregateFunction),
+		m: make(map[uintptr]xAggregateContextEntry),
 	}
 
 	xCollations = struct {
@@ -907,6 +948,27 @@ var (
 		m: make(map[uintptr]func(string, string) int),
 	}
 )
+
+// xFuncEntry is a registered scalar function with its
+// [FunctionImpl.VolatileArgs] flag, read on every call.
+type xFuncEntry struct {
+	fn       func(*FunctionContext, []driver.Value) (driver.Value, error)
+	volatile bool
+}
+
+// xAggregateFactoryEntry is a registered aggregate factory with its
+// [FunctionImpl.VolatileArgs] flag, which every evaluation inherits.
+type xAggregateFactoryEntry struct {
+	factory  func(FunctionContext) (AggregateFunction, error)
+	volatile bool
+}
+
+// xAggregateContextEntry is one in-flight aggregate evaluation with the
+// VolatileArgs flag of the factory that made it.
+type xAggregateContextEntry struct {
+	fn       AggregateFunction
+	volatile bool
+}
 
 type idGen struct {
 	bitset []uint64
@@ -949,42 +1011,42 @@ func (gen *idGen) reclaim(id uintptr) {
 	gen.bitset[word] &^= 1 << (bit % 64)
 }
 
-func makeAggregate(tls *libc.TLS, ctx uintptr) (AggregateFunction, uintptr) {
+func makeAggregate(tls *libc.TLS, ctx uintptr) (AggregateFunction, bool, uintptr) {
 	goCtx := FunctionContext{tls: tls, ctx: ctx}
 	aggCtx := (*uintptr)(unsafe.Pointer(sqlite3.Xsqlite3_aggregate_context(tls, ctx, int32(ptrSize))))
 	setErrorResult := errorResultFunction(tls, ctx)
 	if aggCtx == nil {
 		setErrorResult(errors.New("insufficient memory for aggregate"))
-		return nil, 0
+		return nil, false, 0
 	}
 	if *aggCtx != 0 {
 		// Already created.
 		xAggregateContext.mu.RLock()
-		f := xAggregateContext.m[*aggCtx]
+		e := xAggregateContext.m[*aggCtx]
 		xAggregateContext.mu.RUnlock()
-		return f, *aggCtx
+		return e.fn, e.volatile, *aggCtx
 	}
 
 	factoryID := sqlite3.Xsqlite3_user_data(tls, ctx)
 	xAggregateFactories.mu.RLock()
-	factory := xAggregateFactories.m[factoryID]
+	fe := xAggregateFactories.m[factoryID]
 	xAggregateFactories.mu.RUnlock()
 
-	f, err := factory(goCtx)
+	f, err := fe.factory(goCtx)
 	if err != nil {
 		setErrorResult(err)
-		return nil, 0
+		return nil, false, 0
 	}
 	if f == nil {
 		setErrorResult(errors.New("MakeAggregate function returned nil"))
-		return nil, 0
+		return nil, false, 0
 	}
 
 	xAggregateContext.mu.Lock()
 	*aggCtx = xAggregateContext.ids.next()
-	xAggregateContext.m[*aggCtx] = f
+	xAggregateContext.m[*aggCtx] = xAggregateContextEntry{fn: f, volatile: fe.volatile}
 	xAggregateContext.mu.Unlock()
-	return f, *aggCtx
+	return f, fe.volatile, *aggCtx
 }
 
 // cFuncPointer is a local alias for internal/cabi.FuncPointer kept so
@@ -996,8 +1058,9 @@ func cFuncPointer[T any](f T) uintptr { return cabi.FuncPointer(f) }
 func funcTrampoline(tls *libc.TLS, ctx uintptr, argc int32, argv uintptr) {
 	id := sqlite3.Xsqlite3_user_data(tls, ctx)
 	xFuncs.mu.RLock()
-	xFunc := xFuncs.m[id]
+	entry := xFuncs.m[id]
 	xFuncs.mu.RUnlock()
+	xFunc := entry.fn
 
 	setErrorResult := errorResultFunction(tls, ctx)
 	if xFunc == nil {
@@ -1008,7 +1071,7 @@ func funcTrampoline(tls *libc.TLS, ctx uintptr, argc int32, argv uintptr) {
 		setErrorResult(errors.New("sqlite: function is no longer registered"))
 		return
 	}
-	sp := functionArgs(tls, argc, argv)
+	sp := functionArgs(tls, argc, argv, entry.volatile)
 	defer releaseUDFArgs(sp)
 	fc := &FunctionContext{tls: tls, ctx: ctx, argc: argc, argv: argv}
 	res, err := xFunc(fc, *sp)
@@ -1042,13 +1105,13 @@ func sqlite3AllocCString(tls *libc.TLS, s string) uintptr {
 }
 
 func stepTrampoline(tls *libc.TLS, ctx uintptr, argc int32, argv uintptr) {
-	impl, _ := makeAggregate(tls, ctx)
+	impl, volatile, _ := makeAggregate(tls, ctx)
 	if impl == nil {
 		return
 	}
 
 	setErrorResult := errorResultFunction(tls, ctx)
-	sp := functionArgs(tls, argc, argv)
+	sp := functionArgs(tls, argc, argv, volatile)
 	defer releaseUDFArgs(sp)
 	err := impl.Step(&FunctionContext{tls: tls, ctx: ctx, argc: argc, argv: argv}, *sp)
 	if err != nil {
@@ -1057,13 +1120,13 @@ func stepTrampoline(tls *libc.TLS, ctx uintptr, argc int32, argv uintptr) {
 }
 
 func inverseTrampoline(tls *libc.TLS, ctx uintptr, argc int32, argv uintptr) {
-	impl, _ := makeAggregate(tls, ctx)
+	impl, volatile, _ := makeAggregate(tls, ctx)
 	if impl == nil {
 		return
 	}
 
 	setErrorResult := errorResultFunction(tls, ctx)
-	sp := functionArgs(tls, argc, argv)
+	sp := functionArgs(tls, argc, argv, volatile)
 	defer releaseUDFArgs(sp)
 	err := impl.WindowInverse(&FunctionContext{tls: tls, ctx: ctx, argc: argc, argv: argv}, *sp)
 	if err != nil {
@@ -1072,7 +1135,7 @@ func inverseTrampoline(tls *libc.TLS, ctx uintptr, argc int32, argv uintptr) {
 }
 
 func valueTrampoline(tls *libc.TLS, ctx uintptr) {
-	impl, _ := makeAggregate(tls, ctx)
+	impl, _, _ := makeAggregate(tls, ctx)
 	if impl == nil {
 		return
 	}
@@ -1090,7 +1153,7 @@ func valueTrampoline(tls *libc.TLS, ctx uintptr) {
 }
 
 func finalTrampoline(tls *libc.TLS, ctx uintptr) {
-	impl, id := makeAggregate(tls, ctx)
+	impl, _, id := makeAggregate(tls, ctx)
 	if impl == nil {
 		return
 	}
