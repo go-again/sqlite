@@ -123,7 +123,7 @@
 //
 // So a bump cannot silently scramble the fields we copy, but it also will
 // not flag a benign addition. The same libc-version-pin discipline that
-// CLAUDE.md describes for conn.go, vtab.go, etc. applies: when you bump
+// AGENTS.md describes for conn.go, vtab.go, etc. applies: when you bump
 // modernc.org/sqlite, re-check the field lists in crypto.go's [New] (and
 // the io-methods table) by hand against the new struct definitions.
 //

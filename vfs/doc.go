@@ -33,7 +33,8 @@
 // See examples/features/vfs/embed/ for the runnable embed.FS demonstration.
 //
 // New is a [Register] of a read-only adapter over the fs.FS, so it runs on
-// the same dispatcher and close safety as any other VFS here. The VFS is
+// the same dispatcher, and has the same close safety ([Unregister],
+// [ErrInUse]), as any other VFS here. The VFS is
 // read-only — any write the engine attempts is rejected; append &mode=ro so
 // SQLite refuses writes at open time and you get a clear error rather than a
 // surprise mid-query.
@@ -72,8 +73,13 @@
 // cross-process WAL over a real disk).
 //
 // [Unregister] refuses to remove a VFS while it is in use — a database
-// still open against it, or another VFS wrapping it — with an error
-// wrapping [ErrInUse]; close those first.
+// opened through it that still has files open, any connection this
+// module's driver opened on it (even :memory:), or another VFS wrapping
+// it — with an error wrapping [ErrInUse]; close those first. A VFS's C
+// struct and name are never freed, even after a successful Unregister or
+// Close, so a user the check cannot see gets an error rather than reading
+// freed memory; each register/unregister cycle therefore keeps a small
+// fixed allocation for the life of the process.
 //
 // # Instrumenting a VFS
 //

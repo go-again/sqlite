@@ -112,7 +112,7 @@ golangci:
 # gopls modernize: catches Go-version-bump idioms (range-over-int,
 # reflect.TypeFor, strings.SplitSeq, sync.WaitGroup.Go, etc.). Run via
 # `go run` so contributors don't need a separate install step. The grep
-# filter skips files we keep verbatim from upstream forks per CLAUDE.md
+# filter skips files we keep verbatim from upstream forks per AGENTS.md
 # — those follow modernc/glebarez patterns and shouldn't drift on style.
 #
 # `^go:` strips Go's auto-toolchain breadcrumbs (`go: downloading ...`,
@@ -294,7 +294,7 @@ bump-modernc VERSION:
     @echo
     @echo "Now run: just test cross-build"
     @echo "If anything fails, check the libc pin in modernc.org/sqlite's"
-    @echo "go.mod and match it here exactly (see CLAUDE.md libc section)."
+    @echo "go.mod and match it here exactly (see the libc pin rule in AGENTS.md)."
 
 # Show what's currently pinned for modernc deps.
 modernc-versions:

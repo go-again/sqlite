@@ -25,11 +25,11 @@ Change one line:
 + import _ "gosqlite.org"
 ```
 
-Everything else — `sql.Open("sqlite3", ...)`, the `_*` DSN flags, custom-driver registration via `&sqlite3.SQLiteDriver{Extensions, ConnectHook}`, `Conn.RegisterFunc`, `errors.Is(err, sqlite.ErrConstraintUnique)` — works unchanged. The `_auth*` userauth flags are rejected (that feature was dropped upstream). See [`examples/migrating/from-mattn/`](../../examples/migrating/from-mattn/main.go).
+Everything else — `sql.Open("sqlite3", ...)`, the `_*` DSN flags, custom-driver registration via `&sqlite3.SQLiteDriver{Extensions, ConnectHook}`, `Conn.RegisterFunc`, `errors.Is(err, sqlite.ErrConstraintUnique)` — works unchanged, with three exceptions. The `_auth*` userauth flags are rejected (that feature was dropped upstream). Every pragma value is validated, so a DSN mattn accepted with a typo in it — `_synchronous=fast`, `_journal_mode=wall`, anything after a `;` — now fails to open with an error wrapping `sqlite.ErrInvalidPragma` instead of quietly keeping the default ([DSN flags](../reference/dsn-flags.md)). `_mutex` is accepted and ignored: connections always open with `SQLITE_OPEN_NOMUTEX`. See [`examples/migrating/from-mattn/`](../../examples/migrating/from-mattn/main.go).
 
 ## From modernc.org/sqlite
 
-Swap the import; same `"sqlite"` driver name and DSN — nothing else changes.
+Swap the import; same `"sqlite"` driver name and DSN — nothing else changes, except that a malformed or misspelled `_pragma` value, or a second statement after a `;`, fails the open with an error wrapping `sqlite.ErrInvalidPragma` (as in modernc's own recent releases).
 
 ```diff
 - import _ "modernc.org/sqlite"

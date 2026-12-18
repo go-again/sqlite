@@ -14,9 +14,10 @@ import "gosqlite.org/vfs/crypto"
 
 key := make([]byte, 32) // derive from passphrase / keyring / HSM
 name, fs, _ := crypto.New(crypto.Options{Key: key})
-defer fs.Close()
+defer fs.Close() // runs after db.Close; refuses with vfs.ErrInUse while a connection is open
 
 db, _ := sql.Open("sqlite", "file:secret.db?vfs="+name)
+defer db.Close()
 ```
 
 Or in one call via `crypto.Open`, which registers the VFS, routes a typed [`Config`](configuration.md) through it, and bundles VFS teardown into `db.Close()`:

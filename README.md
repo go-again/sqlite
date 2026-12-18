@@ -30,7 +30,7 @@ Existing mattn / modernc / glebarez / ncruces code keeps working after the impor
 
 - **🔀 CGo-free migration in one line.** Swap the import; keep your `sql.Open("sqlite3", …)` calls and `_*` DSN flags (translated transparently). Two driver names (`"sqlite"` + `"sqlite3"`) mean code from either lineage compiles unchanged. You drop the C toolchain, cross-compile with plain `GOOS=… go build`, and ship static distroless/alpine binaries.
 
-- **⚡ Advanced SQLite features without the DIY plumbing.** Vector + full-text search, encryption at rest, a writable custom VFS, sessions/changesets, custom Go FTS5 tokenizers, a bounded page cache — **typed and first-class** here, where every other Go SQLite driver makes you build them yourself (or doesn't offer them at all). Want that search inside an ORM? [LiteORM](https://liteorm.org) layers declarative `vec:` / `fts:` model tags on top of this driver — `AutoMigrate` provisions the sidecars, typed helpers return ranked results.
+- **⚡ Advanced SQLite features without the DIY plumbing.** Typed vector + full-text search, hybrid ranking, sessions/changesets, custom Go FTS5 tokenizers — **typed and first-class** here, where every other Go SQLite driver makes you build them yourself (or doesn't offer them at all) — alongside encryption at rest with a tamper-evident, multi-recipient container, a writable custom VFS with WAL, and a bounded page cache. Want that search inside an ORM? [LiteORM](https://liteorm.org) layers declarative `vec:` / `fts:` model tags on top of this driver — `AutoMigrate` provisions the sidecars, typed helpers return ranked results.
 
 ## Documentation
 
@@ -87,11 +87,11 @@ The Go SQLite landscape has three camps: CGo bindings (mattn, zombiezen), pure-G
 | Typed sqlite-vec API | ✓ | ✗ | ✗ | ✗ | ✗ |
 | Typed FTS5 API + custom Go tokenizers | ✓ | ✗ | ✗ | ✗ | ✗ |
 | Hybrid-search rank fusion | ✓ | ✗ | ✗ | ✗ | ✗ |
-| Encryption-at-rest VFS | ✓ (Adiantum + AES-XTS, one constructor) | ✗ | ✗ | ✓ (two packages) | ✗ |
+| Encryption-at-rest VFS | ✓ (Adiantum + AES-XTS, one constructor) | ✗ | ✓ (AES-XTS, no WAL) | ✓ (two packages) | ✗ |
 | Compressed-at-rest database (live, queried in place, pure Go) | ✓ | ✗ | ✗ | ✗ | ✗ |
-| Page-checksum / in-memory / `fs.FS` VFSes | ✓ | ✗ | ✗ | ✓ | ✗ |
-| User-implementable VFS (pure Go) | ✓ (rollback-journal + WAL via `ShmFile`) | ✗ | ✗ | ✓ | ✗ |
-| Bounded / observable page cache (pure Go) | ✓ | ✗ | ✗ | ✗ | ✗ |
+| Page-checksum / in-memory / `fs.FS` VFSes | ✓ | ✗ | partial (in-memory, `fs.FS`) | ✓ | ✗ |
+| User-implementable VFS (pure Go) | ✓ (rollback-journal + WAL via `ShmFile`) | ✗ | ✓ (WAL only with exclusive locking) | ✓ | ✗ |
+| Bounded / observable page cache (pure Go) | ✓ | ✗ | ✓ | ✗ | ✗ |
 | Changesets / session sync | ✓ | ✗ | ✗ | ✗ | ✗ |
 | Loadable Go SQL extensions | catalog under `ext/` | math/regexp via build-tag | ✗ | similar catalog | ✗ |
 | Hot UDF-row throughput | == modernc | fastest (CGo) | baseline | slowest (wazero) | == modernc |

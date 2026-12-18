@@ -41,7 +41,7 @@ store.Delete(ctx, id)                          // frees the blocks it alone hold
 
 ## Concurrency and the backing database
 
-Every operation borrows a connection from the pool, runs its SQL and BLOB I/O on that one physical connection, and releases it — so any number of objects can be open at once without pinning a connection per handle. Writes run under `BEGIN IMMEDIATE`, so SQLite serializes concurrent writers; open the database with a busy timeout (`sqlite.OpenWAL`) so a contended write waits instead of failing with `SQLITE_BUSY`.
+Every operation borrows a connection from the pool, runs its SQL and BLOB I/O on that one physical connection, and releases it — so any number of objects can be open at once without pinning a connection per handle. Writes run under `BEGIN IMMEDIATE`, so SQLite serializes concurrent writers; open the database with a busy timeout (`sqlite.OpenWAL`) so a contended write waits instead of failing with `SQLITE_BUSY`. The wait also ends when the operation's context is done, with the context's error.
 
 Because each operation uses a *pooled* connection, the database must be one every connection shares: a **file**, [`sqlite.OpenShared`](configuration.md), or a pool with `SetMaxOpenConns(1)`. A private `sqlite.OpenInMemory()` gives each connection its own empty database, so writes would appear to vanish — use `OpenShared` for in-memory use.
 

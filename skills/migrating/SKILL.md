@@ -14,7 +14,7 @@ description: Use when switching an existing Go project to gosqlite from mattn/go
 
 ## mattn / modernc
 
-One-line import swap. `sql.Open(...)`, the `_*` DSN flags, custom-driver registration (`&sqlite3.SQLiteDriver{...}` → `&sqlite.SQLiteDriver{...}`), `Conn.RegisterFunc`, and error sentinels all work unchanged. **`_auth*` userauth flags are rejected** (the feature was dropped upstream) — remove them.
+One-line import swap. `sql.Open(...)`, the `_*` DSN flags, custom-driver registration (`&sqlite3.SQLiteDriver{...}` → `&sqlite.SQLiteDriver{...}`), `Conn.RegisterFunc`, and error sentinels all work unchanged. **`_auth*` userauth flags are rejected** (the feature was dropped upstream) — remove them. Every pragma value is validated before the open: a typo mattn ignored (`_synchronous=fast`) or anything after a `;` now fails the connection with an error wrapping `sqlite.ErrInvalidPragma`. `_mutex` is accepted and ignored (always `SQLITE_OPEN_NOMUTEX`).
 
 ## glebarez / go-gorm dialector
 

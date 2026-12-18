@@ -39,9 +39,12 @@
 //     gets its own independent storage. Useful for table-test
 //     isolation when many sub-tests share one registered FS.
 //
-//     name, fs, _ := memdb.New(memdb.Options{})
-//     defer fs.Close()
-//     db, _ := sql.Open("sqlite", "file:/shared.db?vfs="+name)
+// For example:
+//
+//	name, fs, _ := memdb.New(memdb.Options{})
+//	defer fs.Close() // runs last: Close refuses while a connection is open
+//	db, _ := sql.Open("sqlite", "file:/shared.db?vfs="+name)
+//	defer db.Close()
 //
 // # When NOT to use memdb
 //

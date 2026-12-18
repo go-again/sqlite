@@ -21,7 +21,8 @@ import (
 //	destDB, _ := sql.Open("sqlite3", "backup.db")
 //	destConn, _ := destDB.Conn(ctx)
 //	destConn.Raw(func(dc any) error {
-//	    dst, _ := sqlite.AsConn(dc)
+//	    dst, ok := sqlite.AsConn(dc)
+//	    if !ok { return fmt.Errorf("not a gosqlite connection: %T", dc) }
 //	    bk, err := dst.Backup("main", src, "main")
 //	    if err != nil { return err }
 //	    for {

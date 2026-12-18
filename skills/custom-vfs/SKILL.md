@@ -10,11 +10,15 @@ Implement `vfs.VFS` + `vfs.File`, register under a name, reference via `?vfs=`. 
 ```go
 import "gosqlite.org/vfs"
 
-vfs.Register("myvfs", myImpl)              // once at startup
+if err := vfs.Register("myvfs", myImpl); err != nil { // once at startup
+	return err // e.g. the name is already known to SQLite ("unix", another package's VFS)
+}
 db, _ := sql.Open("sqlite", "file:app.db?vfs=myvfs")
 // ... use db ...
 db.Close()
-vfs.Unregister("myvfs")                    // only after every db against it is closed
+if err := vfs.Unregister("myvfs"); err != nil { // only after every db against it is closed
+	return err // wraps vfs.ErrInUse while any connection (even :memory:) or wrapping VFS uses it
+}
 ```
 
 ## Interfaces

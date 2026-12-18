@@ -38,7 +38,7 @@ Vendoring mattn's full suite revealed real API divergences between our package a
 | `sqlite3_opt_column_metadata_test.go` | `Stmt.ColumnTableName` is mattn-only. |
 | `sqlite3_load_extension_test.go` | LoadExtension is platform-skipped on darwin/windows in our package (see `platform_test.go`). Vendoring would just hit the same skips. |
 | `sqlite3_func_crypt_test.go` | Tests SQLCipher-style encryption that mattn ships behind a build tag, never compiled here. |
-| `sqlite3_opt_userauth_test.go` | Userauth was removed upstream from modernc; we reject `_auth*` DSN flags. See CLAUDE.md. |
+| `sqlite3_opt_userauth_test.go` | Userauth was removed upstream from modernc; we reject `_auth*` DSN flags. See AGENTS.md. |
 | `sqlite3_stmt_cache_bench_test.go` | Benchmark, not coverage. |
 
 ## What this validates

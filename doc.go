@@ -25,7 +25,10 @@
 //
 // PRAGMAs ride in via DSN `_pragma=` URL flags under the hood, so the
 // driver applies them on every new connection in the pool — not just
-// the one [database/sql] happens to pick for the first Exec.
+// the one [database/sql] happens to pick for the first Exec. Every
+// PRAGMA is validated before any is applied: a malformed or misspelled
+// value makes Open fail with an error wrapping [ErrInvalidPragma] and
+// leaves the database file untouched.
 //
 // Encryption at rest takes the same Config shape via the
 // gosqlite.org/vfs/crypto module's Open, which registers an encrypting
@@ -90,10 +93,11 @@
 //     call shape mattn exposes — variadic args, (T, error) returns,
 //     pure-vs-deterministic UDF flag.
 //   - DSN flag translation: every `_*` flag mattn supports
-//     (_foreign_keys, _busy_timeout, _journal_mode, _txlock,
-//     _time_format, …) lands as the equivalent PRAGMA. See dsn.go for
-//     the full table; unknown flags surface a clear error rather than
-//     being silently dropped.
+//     (_foreign_keys, _busy_timeout, _journal_mode, …) lands as the
+//     equivalent PRAGMA, or as a connection setting (_txlock,
+//     _time_format, _loc); _mutex is accepted and ignored. See dsn.go
+//     for the full table. Unknown flags are ignored, as in mattn,
+//     unless _strict=1 makes them errors.
 //   - Error code introspection: (*Error).Code() / ExtendedCode() plus
 //     the SQLITE_* / SQLITE_CONSTRAINT_* sentinels exposed in
 //     constants.go. Works with errors.Is.
@@ -250,7 +254,5 @@
 //	openbsd  amd64, arm64
 //	windows  386, amd64, arm64
 //
-// The vec sub-package is transpiled per-target by
-// modernc.org/sqlite/vec and may skip some of these (see that
-// package's build tags); fts and the core driver cover the full set.
+// The core driver, fts, vfs and vec build on every target above.
 package sqlite

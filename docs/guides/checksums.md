@@ -19,7 +19,9 @@ name, fs, _ := cksm.New(cksm.Options{})
 defer fs.Close()
 
 db, _ := sql.Open("sqlite", "file:journal.db?vfs="+name)
+defer db.Close()
 sc, _ := db.Conn(ctx)
+defer sc.Close()
 sc.Raw(func(d any) error {
 	c, ok := sqlite.AsConn(d)
 	if !ok {

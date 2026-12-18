@@ -20,7 +20,7 @@ Supported Go: the **two most recent releases** (the pin lives in `go.mod`; don't
 
 ## Architecture in one paragraph
 
-We **fork modernc's hand-written Go wrapper** (the root `*.go` files) so we can add per-conn methods and own the `Driver` type; the transpiled C (`lib/`, `vec/`, `vfs/c/`) stays an untouched external dependency. The wrapper talks to that C through a `uintptr`/`unsafe.Pointer` function-pointer dance centralized in `internal/cabi`. The weird-looking patterns (uintptr arithmetic, empty mutex critical sections, named-field struct literals) are the contract, not bugs — **don't restyle them**. Full rationale, the cabi primitives, and the struct-drift discipline: [`dev/architecture.md`](dev/architecture.md).
+We **fork modernc's hand-written Go wrapper** (the root `*.go` files) so we can add per-conn methods and own the `Driver` type; the transpiled C (`lib/`, `vec/`, `vfs/c/`) stays an untouched external dependency. The wrapper talks to that C through a `uintptr`/`unsafe.Pointer` function-pointer dance centralized in `internal/cabi`. The weird-looking patterns (uintptr arithmetic, a double-locked mutex and an empty critical section, named-field struct literals) are the contract, not bugs — **don't restyle them**. Full rationale, the cabi primitives, and the struct-drift discipline: [`dev/architecture.md`](dev/architecture.md).
 
 ---
 
@@ -197,7 +197,8 @@ Always:
 
 If you find yourself "fixing" any of these, stop and re-read — each is a deliberate, already-debated choice:
 
-- **`mutex.Lock(); mutex.Unlock()` with no body** (conn.go) — the documented `sqlite3_unlock_notify` handshake.
+- **A second `m.Lock()` on a mutex the goroutine already holds** (`conn.go::retry`) — the `sqlite3_unlock_notify` wait: `unlockNotify` or the call's context (`mutex.wake`, [`mutex.go`](mutex.go)) unlocks it.
+- **`g.mu.Lock(); g.mu.Unlock()` with no body** (`vfs/shm.go`) — a memory barrier, mirroring SQLite's `unixShmBarrier`.
 - **`driver.Execer` / `driver.Queryer`** marked deprecated — we implement both deprecated and Context variants so `database/sql` finds them on any Go version. Keep both.
 - **Empty BLOB reads as an empty non-nil `[]byte`, never `nil`** — SQLite reports a zero-length BLOB with a NULL data pointer, but `nil` would scan like SQL NULL and fail `BLOB NOT NULL` on write-back. Rows and the pre-update hook both return `[]byte{}`; a NULL pointer with a non-zero length is out-of-memory and errors (`blob_test.go::TestBLOB_EmptyBLOB`, `values_test.go::TestEmptyBlob*`).
 - **Reused statements keep their non-pointer bindings** — `clearBindings` unbinds only text/blob/`Pointer` parameters, never `sqlite3_clear_bindings`: the bundled SQLite expires a statement whose plan depends on a bound value when that value is cleared, so clearing makes a `col = ?` join/ORDER BY statement re-plan on every execution, silently defeating the statement cache (`bindings_test.go::TestBindingsDoNotForceReprepare`).

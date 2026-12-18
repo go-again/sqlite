@@ -55,7 +55,10 @@
 //	sc, _ := db.Conn(ctx)
 //	defer sc.Close()
 //	_ = sc.Raw(func(dc any) error {
-//	    c, _ := sqlite.AsConn(dc)
+//	    c, ok := sqlite.AsConn(dc)
+//	    if !ok {
+//	        return fmt.Errorf("not a gosqlite connection: %T", dc)
+//	    }
 //	    return c.EnableChecksums("main")
 //	})
 //

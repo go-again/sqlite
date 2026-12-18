@@ -48,8 +48,8 @@ func (f *FS) Close() error {
 // fails the read with SQLITE_READONLY_ROLLBACK, as with mode=ro.
 //
 // New is concurrency-safe; multiple calls register independent VFS instances.
-// It is a [Register] of an adapter over f, so the close safety described
-// there applies.
+// It is a [Register] of an adapter over f, so [FS.Close] has the close
+// safety of [Unregister]: it refuses with [ErrInUse] while the VFS is in use.
 func New(f fs.FS) (string, *FS, error) {
 	if f == nil {
 		return "", nil, errors.New("vfs: New: fs.FS is nil")

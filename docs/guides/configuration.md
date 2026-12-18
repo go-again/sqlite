@@ -92,11 +92,11 @@ db, _ := sqlite.Open(sqlite.Config{
 })
 ```
 
-The constants live in the root package: `sqlite.JournalWAL` / `JournalDelete` / …, `sqlite.SynchronousNormal` / …, `sqlite.TempStoreMemory` / …, `sqlite.CacheShared` / `CachePrivate`. String literals (`JournalMode: "WAL"`) still compile — the typed forms are an additive type-safety win, not a breaking change.
+The constants live in the root package: `sqlite.JournalWAL` / `JournalDelete` / …, `sqlite.SynchronousNormal` / …, `sqlite.TempStoreMemory` / …, `sqlite.CacheShared` / `CachePrivate`. String literals (`JournalMode: "WAL"`) still compile — the typed forms are an additive type-safety win, not a breaking change. A misspelled literal does not slip through, though: every pragma is validated before the database is opened, and a value SQLite would silently ignore (`JournalMode: "wall"`) makes `Open` fail with an error wrapping `sqlite.ErrInvalidPragma` rather than leaving the default in place. `Pragmas.Validate()` runs the same check up front, for a `Pragmas` value built from configuration. The [DSN flags](../reference/dsn-flags.md) reference lists the rules.
 
 ## Reclaiming space (auto_vacuum)
 
-By default SQLite keeps freed pages on a free list and reuses them, so a database file never shrinks. `Pragmas.AutoVacuum` changes that. It is special: the mode is fixed when the database is *created*, so set it on a fresh database — gosqlite emits it before every other pragma precisely so it takes hold before WAL setup or your first `CREATE TABLE`.
+By default SQLite keeps freed pages on a free list and reuses them, so a database file never shrinks. `Pragmas.AutoVacuum` changes that. It is special: the mode is fixed when the database is *created*, so set it on a fresh database — every `Config` pragma runs as the connection opens, before your first `CREATE TABLE` gives the database any content, so it takes hold.
 
 ```go
 db, _ := sqlite.Open(sqlite.Config{
@@ -109,6 +109,13 @@ db.IncrementalVacuum(ctx, 0) // return free pages to the OS (0 = all)
 
 - `sqlite.AutoVacuumFull` returns freed pages on every commit; `sqlite.AutoVacuumIncremental` defers reclamation until you call `db.IncrementalVacuum`; `sqlite.AutoVacuumNone` is the default.
 - Converting an **existing**, populated database needs a full rewrite — `db.SetAutoVacuum(ctx, sqlite.AutoVacuumIncremental)` sets the mode and runs `VACUUM` on one pinned connection. That takes an exclusive lock and rewrites the whole file, so do it as a deliberate maintenance step, never on every open.
+
+## Process-wide switches
+
+Two settings belong to the process rather than to a connection, so they are functions, not `Config` fields — both opt-in, documented on [pkg.go.dev](https://pkg.go.dev/gosqlite.org):
+
+- `sqlite.Fdatasync(true)` commits with `fdatasync(2)` instead of `fsync(2)` where the platform has it — the same durability, often a faster commit. It can be changed at any time.
+- `sqlite.OFDLocking(true)` (Linux) locks database files with open-file-description locks, so an unrelated `os.Open` + `Close` of the file elsewhere in the process no longer drops SQLite's locks. Call it before the first database is opened.
 
 ## See also
 

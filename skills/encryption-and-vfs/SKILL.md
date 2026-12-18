@@ -5,7 +5,7 @@ description: Use when the task needs encryption at rest, storing a database comp
 
 # Encryption, checksums & in-memory VFSes
 
-All of these are VFSes registered under a name, referenced from the DSN via `?vfs=<name>`. Keep the returned `*FS` handle alive and `defer fs.Close()` right after creating it, so it runs after the database's `Close`: `fs.Close()` refuses with `vfs.ErrInUse` while a connection opened on the VFS is still open (in-memory ones included) or another VFS wraps it, leaving the VFS registered and usable — so close stacked VFSes top layer first.
+All of these are VFSes registered under a name, referenced from the DSN via `?vfs=<name>`. Keep the returned `*FS` handle alive, `defer fs.Close()` right after creating it, and `defer db.Close()` right after each `sql.Open` (and `defer sc.Close()` after `db.Conn`) — defers run last-first, so the connections close before the VFS: `fs.Close()` refuses with `vfs.ErrInUse` while a connection opened on the VFS is still open (in-memory ones included) or another VFS wraps it, leaving the VFS registered and usable — so close stacked VFSes top layer first.
 
 ## Encryption at rest
 
@@ -16,9 +16,10 @@ key := make([]byte, 32) // Adiantum: 32 bytes; AES-XTS-256: 64 bytes. Derive fro
 name, fs, _ := crypto.New(crypto.Options{Key: key})
 defer fs.Close()
 db, _ := sql.Open("sqlite", "file:secret.db?vfs="+name)
+defer db.Close()
 ```
 
-Or in one call via `crypto.Open` (registers the VFS, routes the Config through it, and bundles teardown into `db.Close()`): `crypto.Open(sqlite.Config{Path: "secret.db"}, crypto.Options{Key: key})`. Confidentiality only — no SQLCipher format compatibility, no MAC. Cipher: `crypto.Options{Cipher: crypto.AESXTS}` (default Adiantum). `vfs/crypto` is its own module (`gosqlite.org/vfs/crypto`).
+Or in one call via `crypto.Open` (registers the VFS, routes the Config through it, and bundles teardown into `db.Close()`): `crypto.Open(sqlite.Config{Path: "secret.db"}, crypto.Options{Key: key})`. Close any held `*sql.Conn`, `Rows` or `Tx` first: `sql.DB.Close` does not wait for them, so `db.Close()` otherwise returns an error wrapping `vfs.ErrInUse` and keeps the VFS (same for `vault.Open`). Confidentiality only — no SQLCipher format compatibility, no MAC. Cipher: `crypto.Options{Cipher: crypto.AESXTS}` (default Adiantum). `vfs/crypto` is its own module (`gosqlite.org/vfs/crypto`).
 
 `vfs/crypto` is confidentiality-only with a single raw `Options.Key`. For **multiple recipients** (a wrapped data key, no shared secret), crash-safe key rotation, tamper-evident storage, rollback resistance, or space reclaim, use `gosqlite.org/vfs/vault` — the block-structured container detailed in **Container at rest** below.
 
@@ -27,8 +28,8 @@ Or in one call via `crypto.Open` (registers the VFS, routes the Config through i
 ```go
 import "gosqlite.org/vfs/cksm"
 name, fs, _ := cksm.New(cksm.Options{}); defer fs.Close()
-db, _ := sql.Open("sqlite", "file:db.db?vfs="+name)
-sc, _ := db.Conn(ctx)
+db, _ := sql.Open("sqlite", "file:db.db?vfs="+name); defer db.Close()
+sc, _ := db.Conn(ctx); defer sc.Close()
 sc.Raw(func(d any) error {
 	c, ok := sqlite.AsConn(d)
 	if !ok {
@@ -46,8 +47,8 @@ A flipped bit then surfaces as `SQLITE_IOERR_DATA` on read. Stack under crypto v
 import "gosqlite.org/vfs/mvcc"  // snapshot isolation
 import "gosqlite.org/vfs/memdb" // direct, no MVCC
 name, fs, _ := mvcc.New(mvcc.Options{}); defer fs.Close()
-db, _  := sql.Open("sqlite", "file:/shared.db?vfs="+name)  // SHARED (leading slash)
-db2, _ := sql.Open("sqlite", "file:scratch.db?vfs="+name)  // PRIVATE (no slash)
+db, _  := sql.Open("sqlite", "file:/shared.db?vfs="+name); defer db.Close()   // SHARED (leading slash)
+db2, _ := sql.Open("sqlite", "file:scratch.db?vfs="+name); defer db2.Close() // PRIVATE (no slash)
 ```
 
 For a simple shared in-memory test without a VFS, `sqlite.OpenShared(name)` is the one-liner.
@@ -58,8 +59,8 @@ For a simple shared in-memory test without a VFS, `sqlite.OpenShared(name)` is t
 import "gosqlite.org/vfs"
 //go:embed seed.db
 var seed embed.FS
-name, _, _ := vfs.New(seed)
-db, _ := sql.Open("sqlite", "file:seed.db?vfs="+name+"&mode=ro")
+name, fs, _ := vfs.New(seed); defer fs.Close()
+db, _ := sql.Open("sqlite", "file:seed.db?vfs="+name+"&mode=ro"); defer db.Close()
 // or from a []byte: vfs.NewReader(bytes.NewReader(bs), int64(len(bs))) — file is named "db"
 ```
 

@@ -2,7 +2,7 @@
 
 We forked `modernc.org/sqlite`'s hand-written Go wrapper to add per-conn APIs. To prove the fork still honors modernc's contract, we vendor a subset of their test suite into this repository under the `modernc_upstream` build tag. The tests live alongside our own (root package, `*_upstream_test.go`) so they have full access to internal types, but are gated by the build tag so the default `go test ./...` isn't dragged down by the long-running upstream suite.
 
-Last reviewed against the `modernc.org/sqlite` pin in `go.mod` on 2026-05-26.
+Last reviewed against the `modernc.org/sqlite` pin in `go.mod` on 2026-12-18.
 
 ## Reproduction
 

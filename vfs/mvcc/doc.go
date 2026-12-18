@@ -23,9 +23,11 @@
 // pool size is unconstrained).
 //
 //	name, fs, _ := mvcc.New(mvcc.Options{})
-//	defer fs.Close()
+//	defer fs.Close() // runs last: Close refuses while a connection is open
 //	db1, _ := sql.Open("sqlite", "file:/shared.db?vfs="+name) // shared
+//	defer db1.Close()
 //	db2, _ := sql.Open("sqlite", "file:scratch.db?vfs="+name) // private
+//	defer db2.Close()
 //
 // # Snapshot isolation
 //

@@ -50,7 +50,7 @@ The core construct. `CREATE VIRTUAL TABLE name USING vec0(...)`.
 | Batch insert in a single transaction | ✓ typed | `TestTyped_BatchInsert_OneTx` (asserts exactly 1 commit) |
 | `UPDATE t SET embedding = ? WHERE rowid = ?` | ✓ typed | `TestTyped_Update_ChangesEmbedding` |
 | `DELETE FROM t WHERE rowid = ?` | ✓ typed | `TestTyped_Delete_RemovesRow` |
-| `INSERT OR REPLACE` | ✗ | — | sqlite-vec's vec0 INSERT does not honor conflict resolution. Use `Update` instead. Documented in `CLAUDE.md`. |
+| `INSERT OR REPLACE` | ✗ | — | sqlite-vec's vec0 INSERT does not honor conflict resolution. Use `Update` instead. Documented in `AGENTS.md`. |
 | Dim-mismatch validation | ✓ typed | `TestTyped_Insert_DimMismatch` | Client-side check before send. |
 
 ### KNN query
