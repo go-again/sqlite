@@ -440,8 +440,45 @@ release VERSION:
         echo "      $push"
         echo "  Or to abort and undo what this recipe just did locally:"
         echo "      git tag -d ${tags[*]}"
-        [ "$committed" -eq 1 ] && echo "      git reset --hard HEAD~1"
+        if [ "$committed" -eq 1 ]; then echo "      git reset --hard HEAD~1"; fi
     fi
+
+# Re-cut a release that was tagged locally but never pushed — typically to take in
+# commits made after `just release`: delete every local VERSION tag (the root's and
+# each module's '<subdir>/VERSION') and run `just release VERSION` at HEAD. Refuses
+# when ANY VERSION tag is already on origin (a published version must never move:
+# the module proxy and go.sum have recorded it — release a new version instead),
+# when origin cannot be reached to check, and on a dirty tree (checked before any
+# tag is deleted, so a refusal leaves the old tags in place). Prints the commit the
+# old tags pointed at, so they can be restored.
+#
+#   just retag v0.8.1
+retag VERSION:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    v='{{VERSION}}'
+    [[ "$v" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "✗ VERSION must look like v1.2.3 or v1.2.3-rc.1 (got '$v')" >&2; exit 1; }
+    [ -z "$(git status --porcelain)" ] || { echo "✗ working tree not clean — commit or stash first (release tags HEAD):" >&2; git status --short >&2; exit 1; }
+
+    # ls-remote matches a pattern against the END of each ref, so "$v" catches
+    # refs/tags/$v and every refs/tags/<subdir>/$v.
+    remote=$(git ls-remote --tags origin "$v") || { echo "✗ could not reach origin to check whether $v is published — refusing to move tags blind" >&2; exit 1; }
+    remote=$(grep -E "refs/tags/(.+/)?${v//./\\.}(\^\{\})?$" <<<"$remote" || true)
+    if [ -n "$remote" ]; then
+        echo "✗ $v is already on origin — a published version must not move; release a new version instead:" >&2
+        awk '{print "    " $2}' <<<"$remote" | sed 's/\^{}$//' | sort -u >&2
+        exit 1
+    fi
+
+    old=$(git tag -l "$v" "*/$v")
+    if [ -n "$old" ]; then
+        echo "→ deleting local $v tags (to restore: git tag <name> <commit>):"
+        while IFS= read -r t; do echo "    $t was $(git rev-parse --short "$t^{commit}")"; done <<<"$old"
+        git tag -d $old >/dev/null
+    else
+        echo "→ no local $v tags; releasing fresh"
+    fi
+    exec {{just_executable()}} --justfile {{justfile()}} release "$v"
 
 # Pin every examples/* module's intra-repo gosqlite.org requires that are REPLACED
 # to a local tree up to VERSION, so the require line reads the release version (the
