@@ -56,36 +56,29 @@ func xReadTrampoline(_ *libc.TLS, pFile, buf uintptr, amt int32, off sqlite3.Tsq
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
-	snap := h.snap
-	pendingWrites := h.writeBuf
-	pendingSize := h.writeSz
-	if snap == nil {
-		snap = h.db.snap.Load()
+	// The writer's buffer, once it exists, is the whole file as this
+	// handle sees it: a clone of the base snapshot with its writes and
+	// truncations applied. Reading the snapshot as well would return a
+	// page as it was before this transaction wrote it, and pages a
+	// truncation dropped.
+	pages, size := h.writeBuf, h.writeSz
+	if pages == nil {
+		snap := h.snap
+		if snap == nil {
+			snap = h.db.snap.Load()
+		}
+		pages, size = snap.pages, snap.size
 	}
 
 	dst := unsafe.Slice((*byte)(unsafe.Pointer(buf)), int(amt))
 	// Zero so any gaps surface as zeroed bytes (SQLite expects this on
 	// SHORT_READ).
-	for i := range dst {
-		dst[i] = 0
-	}
+	clear(dst)
 
-	maxSeen := max(snap.size, pendingSize)
 	end := int64(off) + int64(amt)
-	// Order preserved from the original: copy any pending writes, then
-	// the snapshot pages, both into the same dst buffer. Pending and
-	// snapshot share page keys (the write buffer is cloned from the
-	// snapshot before being layered on), so the second copy wins on
-	// overlap; do not reorder without revisiting that interaction.
-	var n int32
-	if pendingWrites != nil {
-		n = memio.ReadFromPages(pendingWrites, int64(off), end, dst)
-	}
-	if sn := memio.ReadFromPages(snap.pages, int64(off), end, dst); sn > n {
-		n = sn
-	}
+	n := memio.ReadFromPages(pages, int64(off), end, dst)
 
-	if end > maxSeen {
+	if end > size {
 		return sqlite3.SQLITE_IOERR_SHORT_READ
 	}
 	if n < amt {
@@ -190,12 +183,13 @@ func xFileSizeTrampoline(_ *libc.TLS, pFile, pSize uintptr) int32 {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	// As in xRead, the writer's buffer is the file once it exists.
 	sz := h.writeSz
-	snap := h.snap
-	if snap == nil {
-		snap = h.db.snap.Load()
-	}
-	if snap.size > sz {
+	if h.writeBuf == nil {
+		snap := h.snap
+		if snap == nil {
+			snap = h.db.snap.Load()
+		}
 		sz = snap.size
 	}
 	*(*sqlite3.Tsqlite3_int64)(unsafe.Pointer(pSize)) = sqlite3.Tsqlite3_int64(sz)
