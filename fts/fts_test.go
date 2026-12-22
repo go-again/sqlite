@@ -82,7 +82,7 @@ func TestQuery_Phrase(t *testing.T) {
 	}
 }
 
-// TestQuery_Prefix checks the FTS5 `term*` prefix operator.
+// TestQuery_Prefix checks the FTS5 `"term"*` prefix operator.
 func TestQuery_Prefix(t *testing.T) {
 	db := openDB(t)
 	ctx := context.Background()
@@ -96,6 +96,80 @@ func TestQuery_Prefix(t *testing.T) {
 	keys := keysOf(matches)
 	if !slices.Contains(keys, int64(4)) {
 		t.Errorf("Prefix('ru') should match doc 4; got %v", keys)
+	}
+}
+
+// TestQuery_PrefixIsLiteral runs Prefix over input FTS5 would read as syntax
+// if it were not quoted, alone and inside every combinator.
+func TestQuery_PrefixIsLiteral(t *testing.T) {
+	db := openDB(t)
+	ctx := context.Background()
+	idx := newIdx(t, db, fts.Options{Columns: []string{"title", "body"}})
+	row := func(key int64, title, body string) fts.Attr[int64, string] {
+		return fts.Attr[int64, string]{Key: key, Value: title, Extras: map[string]any{"body": body}}
+	}
+	if err := idx.Insert(ctx,
+		row(1, "rome", "an a then a c"),
+		row(2, "x", "the title rose again"),
+		row(3, "letters", "plan a-bravo"),
+		row(4, "books", "an O'Reilly's catalogue"),
+		row(5, "y", "nothing here"),
+		row(6, "z", `they say "hello" twice`),
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	// Near takes strings, so a prefix inside NEAR is written through Raw.
+	near := func(dist string, qs ...fts.Query) fts.Query {
+		parts := make([]string, len(qs))
+		for i, q := range qs {
+			parts[i] = q.Build()
+		}
+		return fts.Raw("NEAR(" + strings.Join(parts, " ") + ", " + dist + ")")
+	}
+	cases := []struct {
+		name string
+		q    fts.Query
+		want []int64
+	}{
+		{"hyphen", fts.Prefix("a-b"), []int64{3}},
+		{"apostrophe", fts.Prefix("o'reilly"), []int64{4}},
+		{"apostrophe, partial last token", fts.Prefix("o'rei"), []int64{4}},
+		{"operator keyword", fts.Prefix("NOT"), []int64{5}},
+		{"embedded quote", fts.Prefix(`say "he`), []int64{6}},
+		{"embedded NUL", fts.Prefix("a\x00b"), []int64{3}},
+		{"embedded NUL, Term", fts.Term("a\x00bravo"), []int64{3}},
+		{"embedded NUL, Phrase", fts.Phrase("plan\x00a", "bravo"), []int64{3}},
+		{"several words are a phrase", fts.Prefix("title ro"), []int64{2}},
+		{"several words, not adjacent", fts.Prefix("the ro"), nil},
+		// As a column filter this would be row 1, whose title starts with "ro".
+		{"column filter", fts.Prefix("title:ro"), []int64{2}},
+		{"empty", fts.Prefix(""), nil},
+		{"no token characters", fts.Prefix("-"), nil},
+
+		{"in Column", fts.Column("body", fts.Prefix("a-b")), []int64{3}},
+		{"in Column, other column", fts.Column("title", fts.Prefix("a-b")), nil},
+		{"in And", fts.And(fts.Prefix("a-b"), fts.Prefix("pl")), []int64{3}},
+		{"in And with empty", fts.And(fts.Prefix(""), fts.Prefix("pl")), nil},
+		{"in Or", fts.Or(fts.Prefix("a-b"), fts.Prefix("NOT")), []int64{3, 5}},
+		{"in Or with empty", fts.Or(fts.Prefix(""), fts.Prefix("NOT")), []int64{5}},
+		{"in Not", fts.Not(fts.Prefix("an"), fts.Prefix("o'r")), []int64{1}},
+		{"in Not with empty", fts.Not(fts.Prefix("NOT"), fts.Prefix("")), []int64{5}},
+		{"in NEAR", near("3", fts.Prefix("pl"), fts.Prefix("a-b")), []int64{3}},
+		{"in NEAR, too far apart", near("0", fts.Prefix("they"), fts.Prefix("tw")), nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			matches, err := idx.SearchSlice(ctx, tc.q)
+			if err != nil {
+				t.Fatalf("MATCH %s: %v", tc.q.Build(), err)
+			}
+			got := keysOf(matches)
+			slices.Sort(got)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("MATCH %s = %v, want %v", tc.q.Build(), got, tc.want)
+			}
+		})
 	}
 }
 
@@ -456,54 +530,25 @@ func keysOf(matches []fts.Hit[int64, string]) []int64 {
 	return out
 }
 
-// TestDegenerate_EmptyTerm covers fts.Term("") — the builder must not
-// panic on empty user input. FTS5 may reject the resulting expression
-// at exec time (acceptable) but the library never crashes the host
-// process.
-func TestDegenerate_EmptyTerm(t *testing.T) {
+// TestDegenerate_EmptyTermAndPhrase covers fts.Term("") and fts.Phrase():
+// FTS5 accepts the empty string they render and matches nothing.
+func TestDegenerate_EmptyTermAndPhrase(t *testing.T) {
 	db := openDB(t)
 	ctx := context.Background()
 	idx := newIdx(t, db, fts.Options{})
 	if err := idx.Insert(ctx, fixtureCorpus...); err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
-		if r := recover(); r != nil {
-			t.Fatalf("Term(\"\") panicked: %v", r)
+	for _, q := range []fts.Query{fts.Term(""), fts.Term("-"), fts.Phrase(), fts.Phrase("")} {
+		matches, err := idx.SearchSlice(ctx, q)
+		if err != nil || len(matches) != 0 {
+			t.Errorf("MATCH %s = %v, %v; want no rows and no error", q.Build(), keysOf(matches), err)
 		}
-	}()
-	matches, err := idx.SearchSlice(ctx, fts.Term(""))
-	if err != nil {
-		t.Logf("Term(\"\"): error (acceptable): %v", err)
-		return
-	}
-	if len(matches) != 0 {
-		t.Errorf("Term(\"\") matches=%d, want 0", len(matches))
-	}
-}
-
-// TestDegenerate_ZeroTokenPhrase covers fts.Phrase() — zero positional
-// args. Builder must not panic.
-func TestDegenerate_ZeroTokenPhrase(t *testing.T) {
-	db := openDB(t)
-	ctx := context.Background()
-	idx := newIdx(t, db, fts.Options{})
-	if err := idx.Insert(ctx, fixtureCorpus...); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if r := recover(); r != nil {
-			t.Fatalf("Phrase() panicked: %v", r)
-		}
-	}()
-	_, err := idx.SearchSlice(ctx, fts.Phrase())
-	if err != nil {
-		t.Logf("Phrase(): error (acceptable): %v", err)
 	}
 }
 
 // TestDegenerate_EmptyRaw covers fts.Raw("") — empty user-supplied
-// match text. Same contract as Term("") — no panic.
+// match text. FTS5 may reject it, but the library must not panic.
 func TestDegenerate_EmptyRaw(t *testing.T) {
 	db := openDB(t)
 	ctx := context.Background()

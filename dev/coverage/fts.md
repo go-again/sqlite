@@ -60,7 +60,7 @@ The MATCH right-hand side. Our query builder lives in `fts/query.go`; direct str
 |---|---|---|
 | Single token | ✓ typed | `TestBuild_Term`, `TestNew_DefaultOptions` |
 | Phrase (adjacent tokens) | ✓ typed | `TestBuild_Phrase`, `TestQuery_Phrase` |
-| Prefix (`term*`) | ✓ typed | `TestBuild_Prefix`, `TestQuery_Prefix` |
+| Prefix (`"term"*`) | ✓ typed | `TestBuild_Prefix`, `TestQuery_Prefix` |
 | `AND` | ✓ typed | `TestBuild_And`, `TestQuery_And` |
 | `OR` | ✓ typed | `TestBuild_Or`, `TestQuery_Or` |
 | `NOT` (binary) | ✓ typed | `TestBuild_Not_Single`, `TestBuild_Not_MultipleNegatives`, `TestQuery_Not` |
@@ -69,7 +69,8 @@ The MATCH right-hand side. Our query builder lives in `fts/query.go`; direct str
 | Column-set (`{col1 col2} : query`) | ✓ typed | `TestQuery_ColumnSetBuild` (`ColumnSet`) |
 | Initial-token (`^token`) | ✓ typed | `TestQuery_InitialToken` (`InitialToken`) |
 | Raw passthrough | ✓ typed | `TestBuild_Raw` |
-| Adversarial-input quoting (embedded quotes, operator keywords) | ✓ typed | `TestBuild_Term`, `TestBuild_Phrase` |
+| Adversarial-input quoting (embedded quotes, operator keywords, column filters) | ✓ typed | `TestBuild_Term`, `TestBuild_Phrase`, `TestBuild_Prefix`, `TestQuery_PrefixIsLiteral` |
+| Input with no token characters (`""`, `"-"`) matches nothing, without an error; a NUL counts as a space | ✓ typed | `TestDegenerate_EmptyTermAndPhrase`, `TestQuery_PrefixIsLiteral` |
 
 ## Search options
 

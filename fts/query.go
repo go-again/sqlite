@@ -25,11 +25,11 @@ type rawQ string
 
 func (r rawQ) Build() string { return string(r) }
 
-// Term matches a single token. FTS5 special characters in s are escaped by
-// double-quoting the whole term, which FTS5 treats as a string literal token.
-// Empty s produces an empty quoted string; FTS5 will reject that at exec
-// time — but library code never panics on user input. Pass the empty
-// string through and let the eventual Search call surface FTS5's error.
+// Term matches the text s, normally a single token. s is double-quoted, so FTS5
+// operators and special characters in it are plain text; if it holds several
+// tokens ("a-b", "brown fox") they must be adjacent, as in a [Phrase]. An s with
+// no token characters, such as "" or "-", is not an error: it matches nothing by
+// itself, and [Near] ignores it among other terms.
 func Term(s string) Query { return termQ(s) }
 
 type termQ string
@@ -43,34 +43,32 @@ func (t termQ) Build() string {
 // All tokens are joined inside a single pair of double-quotes so FTS5 treats
 // them as one phrase — adjacency required. (Separate quoted tokens would be
 // implicitly AND-ed instead, which is what Term + Term gives you.)
-// Zero tokens produces an empty quoted string; FTS5 rejects that at exec
-// time, but the builder does not panic — caller may be threading user
-// input through.
+// Zero tokens, or tokens with no token characters, match nothing; that is
+// not an error.
 func Phrase(tokens ...string) Query { return phraseQ(tokens) }
 
 type phraseQ []string
 
 func (p phraseQ) Build() string {
-	escaped := make([]string, len(p))
-	for i, t := range p {
-		// Inside a phrase, FTS5 still treats unbalanced double quotes as a
-		// syntax error; double them to escape.
-		escaped[i] = strings.ReplaceAll(t, `"`, `""`)
-	}
-	return `"` + strings.Join(escaped, " ") + `"`
+	return ftsQuoteTerm(strings.Join(p, " "))
 }
 
-// Prefix matches any token beginning with s. Equivalent to FTS5's `term*`
-// syntax.
+// Prefix matches any token beginning with s — FTS5's `"s"*` syntax. Like
+// [Phrase], s is quoted and tokenized, so FTS5 operators and special characters
+// in it are plain text, and only its last token is matched as a prefix:
+// Prefix("a-b") matches the token "a" followed by a token beginning with "b".
+// The same goes for words separated by spaces; to find them anywhere in the
+// row, combine them: And(Term("quick"), Prefix("fo")). An s with several tokens
+// is a phrase to FTS5 and needs an index with [DetailFull]. An s with no token
+// characters, such as "" or "-", matches nothing; it is not an error.
 func Prefix(s string) Query { return prefixQ(s) }
 
 type prefixQ string
 
 func (p prefixQ) Build() string {
-	// Prefix tokens cannot be quoted in FTS5, but they don't need special
-	// escaping either — they are matched as token-character runs followed by
-	// the literal star.
-	return string(p) + "*"
+	// The star goes outside the quotes: inside, it is just another character
+	// for the tokenizer to drop.
+	return ftsQuoteTerm(string(p)) + "*"
 }
 
 // And combines sub-queries with FTS5's AND operator (default conjunction).
@@ -196,7 +194,10 @@ func (t initialQ) Build() string {
 
 // ftsQuoteTerm wraps a term in double-quotes for FTS5, doubling any embedded
 // double-quote characters. This lets us pass arbitrary user input without
-// worrying about FTS5 operator keywords getting interpreted.
+// worrying about FTS5 operator keywords getting interpreted. A NUL becomes a
+// space: FTS5 reads the query as a C string, so it would cut the query short.
 func ftsQuoteTerm(s string) string {
-	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+	return `"` + ftsEscaper.Replace(s) + `"`
 }
+
+var ftsEscaper = strings.NewReplacer(`"`, `""`, "\x00", " ")

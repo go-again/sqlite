@@ -20,8 +20,7 @@ func TestBuild_Term(t *testing.T) {
 		{"NEAR", `"NEAR"`},
 		// Embedded double-quotes are doubled, per FTS5's escape rule.
 		{`a "b" c`, `"a ""b"" c"`},
-		// Empty term is still a valid quoted string — FTS5 may reject
-		// it at exec time but the builder never panics.
+		// Empty term is still a valid quoted string, matching nothing.
 		{"", `""`},
 	}
 	for _, tc := range cases {
@@ -42,8 +41,7 @@ func TestBuild_Phrase(t *testing.T) {
 		{[]string{"a", "b", "c"}, `"a b c"`},
 		// Quotes inside a phrase token are doubled, just like Term.
 		{[]string{`he said "hi"`}, `"he said ""hi"""`},
-		// Empty token list yields an empty quoted string — FTS5 may
-		// reject, but the builder doesn't crash on user input.
+		// Empty token list yields an empty quoted string, matching nothing.
 		{nil, `""`},
 	}
 	for _, tc := range cases {
@@ -54,11 +52,23 @@ func TestBuild_Phrase(t *testing.T) {
 }
 
 func TestBuild_Prefix(t *testing.T) {
-	if got := Prefix("ru").Build(); got != "ru*" {
-		t.Errorf("Prefix(ru).Build() = %q, want %q", got, "ru*")
+	cases := []struct {
+		in, want string
+	}{
+		{"ru", `"ru"*`},
+		{"", `""*`},
+		{"a-b", `"a-b"*`},
+		{"o'reilly", `"o'reilly"*`},
+		{"NOT", `"NOT"*`},
+		{"title:ro", `"title:ro"*`},
+		{`say "hi`, `"say ""hi"*`},
+		// FTS5 reads the query as a C string, which a NUL would cut short.
+		{"a\x00b", `"a b"*`},
 	}
-	if got := Prefix("").Build(); got != "*" {
-		t.Errorf("Prefix(empty).Build() = %q, want %q", got, "*")
+	for _, tc := range cases {
+		if got := Prefix(tc.in).Build(); got != tc.want {
+			t.Errorf("Prefix(%q).Build() = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
 
