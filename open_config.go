@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -23,7 +24,15 @@ import (
 //	rows, err := db.Query("SELECT ...")  // *sql.DB methods
 type DB struct {
 	*sql.DB
-	vfsCloser io.Closer // from Config.VFSCloser; closed after the pool drains
+	closer *dbCloser
+}
+
+// dbCloser is the state [DB.Close] needs. It sits behind a pointer because
+// callers copy a DB by value: every copy closes the same pool, so they must
+// share one lock and one VFS closer.
+type dbCloser struct {
+	mu  sync.Mutex
+	vfs io.Closer // from Config.VFSCloser; nil once closed, or if there is none
 }
 
 // shortcutOpenTimeout bounds the open done by the context-free shortcut
@@ -112,7 +121,7 @@ func Open(ctx context.Context, cfg Config) (*DB, error) {
 		return fail(fmt.Errorf("sqlite: open first connection: %w", err))
 	}
 
-	return &DB{DB: sqlDB, vfsCloser: cfg.VFSCloser}, nil
+	return &DB{DB: sqlDB, closer: &dbCloser{vfs: cfg.VFSCloser}}, nil
 }
 
 // OpenInMemory is the shortest path to a private in-memory database:
@@ -178,7 +187,11 @@ func OpenShared(name string) (*DB, error) {
 
 // Close drains the *sql.DB pool and then closes any [Config.VFSCloser]
 // (a VFS-providing package's teardown). Order matters: pool first, VFS
-// second. Idempotent once it has succeeded.
+// second. Idempotent once it has succeeded, and safe for concurrent use, also
+// through copies of a DB that [Open] returned: they share one pool and one
+// VFS, and each Close waits for a teardown already in progress. A later call
+// that needs a connection returns database/sql's own error, "sql: database is
+// closed".
 //
 // database/sql's Close does not wait for connections still in use — a held
 // *sql.Conn, an open Rows or Tx — so while one is, the VFS is still in use
@@ -189,19 +202,25 @@ func (d *DB) Close() error {
 	if d == nil {
 		return nil
 	}
+	c := d.closer
+	if c == nil {
+		// A DB the caller built around a pool of their own.
+		c = &dbCloser{}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	var errs []error
 	if d.DB != nil {
 		if err := d.DB.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("sqlite: close *sql.DB: %w", err))
 		}
-		d.DB = nil
 	}
-	if d.vfsCloser != nil {
-		if err := d.vfsCloser.Close(); err != nil {
+	if c.vfs != nil {
+		if err := c.vfs.Close(); err != nil {
 			// Keep it, so a later Close can retry once the VFS is free.
 			errs = append(errs, fmt.Errorf("sqlite: close VFS: %w", err))
 		} else {
-			d.vfsCloser = nil
+			c.vfs = nil
 		}
 	}
 	return errors.Join(errs...)

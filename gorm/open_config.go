@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -26,6 +27,9 @@ import (
 // ORM, use LiteORM (https://liteorm.org), which is built on this driver.
 type DB struct {
 	*gorm.DB
+	// closeMu serializes Close. A pointer, because callers copy a DB by value
+	// and every copy closes the same pool.
+	closeMu *sync.Mutex
 }
 
 // OpenConfig is the modern Go-typed entry for gorm + SQLite. Takes the same
@@ -92,16 +96,22 @@ func OpenConfig(cfg rootsqlite.Config, gormCfg ...*gorm.Config) (*DB, error) {
 		return nil, fmt.Errorf("sqlitegorm: open first connection: %w", err)
 	}
 
-	return &DB{DB: gormDB}, nil
+	return &DB{DB: gormDB, closeMu: new(sync.Mutex)}, nil
 }
 
-// Close drains the gorm pool (which drains the *sql.DB). Idempotent.
+// Close drains the gorm pool (which drains the *sql.DB). Idempotent, and safe
+// for concurrent use, also through copies of a DB that [OpenConfig] returned:
+// each Close waits for one already in progress. A query made after Close
+// returns database/sql's own error, "sql: database is closed".
 func (d *DB) Close() error {
 	if d == nil || d.DB == nil {
 		return nil
 	}
+	if d.closeMu != nil { // nil in a DB the caller built themselves
+		d.closeMu.Lock()
+		defer d.closeMu.Unlock()
+	}
 	sqlDB, err := d.DB.DB()
-	d.DB = nil
 	if err != nil {
 		return fmt.Errorf("sqlitegorm: get *sql.DB for Close: %w", err)
 	}

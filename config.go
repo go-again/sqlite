@@ -59,7 +59,8 @@ type Config struct {
 	// tears down the VFS they registered for this database — e.g.
 	// [gosqlite.org/vfs/crypto]'s Open routes its cipher VFS through VFS and
 	// its handle through VFSCloser, closing a caller's VFSCloser after its
-	// own. Leave nil otherwise.
+	// own. It must not call [DB.Close] itself, which waits for it. Leave nil
+	// otherwise.
 	VFSCloser io.Closer
 
 	// Cache routes the SQLite `cache=` URI parameter. Use [CacheShared]

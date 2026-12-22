@@ -125,6 +125,13 @@ Optional interface. Activated when gorm needs nested transactions.
 - `gorm.ErrorTranslator.Translate` prefers `interface{ ExtendedCode() int }` (this module) over `interface{ Code() int }` (glebarez). Both produce `gorm.ErrDuplicatedKey` for unique violations; glebarez does it via the full extended code, we do it via the same code. End-state is identical.
 - Receiver name typo fix: `SavePoint` and `RollbackTo` had a `dialectopr` receiver in glebarez; we corrected to `dialector` per `ST1016`.
 
+## `OpenConfig` handle lifecycle
+
+| Behavior | Test |
+|---|---|
+| A query after `(*DB).Close` returns `database/sql`'s closed error; `Close` is idempotent | `TestUseAfterClose` |
+| `Close` is safe for concurrent use, also through copies of the struct | `TestCloseConcurrent` |
+
 ## Verification recipe
 
 ```sh

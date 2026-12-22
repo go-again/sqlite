@@ -80,7 +80,9 @@ Every VFS here — `vfs.Register`/`Unregister`, `vfs.New`/`NewReader`, cksm, cry
 | `xOpen` in progress (e.g. an ATTACH from another connection) | Close waits, then refuses | `TestCloseWaitsForOpenInProgress`, `TestVFSNewCloseWaitsForOpenInProgress` |
 | `Open` calling back into the package while `Unregister` waits | no deadlock | `TestUnregisterDoesNotBlockPackage` |
 | Unseen user (temp database ATTACHed through it, not yet spilled) | Close succeeds; the later spill fails with an error, no freed memory read | `TestClosedVFSUnseenUserFailsCleanly` (root + `vfs/crypto/close_users_test.go`) |
-| `sqlite.DB.Close` with a connection still checked out | returns `ErrInUse`, keeps the VFS; a second Close releases it | `TestDBCloseRetriesVFS` |
+| `sqlite.DB.Close` with a connection still checked out | returns `ErrInUse`, keeps the VFS; a second Close releases it | `TestDBCloseRetriesVFS`, `TestCloseRetriesVFSThroughCopy` (root) |
+| `sqlite.DB.Close` called concurrently, or through copies of the struct | copies share the lock and the VFS closer: the VFS closes once, and every Close returns only once it has | `TestCloseConcurrent`, `TestCloseCopy` (root) |
+| `sqlite.DB` used after `Close` | `database/sql`'s closed error, from promoted methods and `PinConn` alike | `TestUseAfterCloseReturnsError` (root) |
 | Concurrent / repeated Close | a VFS package's `Close` is idempotent (`Unregister` of a gone name reports it is not registered) | `vfs/vault/close_test.go::TestCloseConcurrent`, `internal/cabi/vfsuse_test.go::TestOpenGuard`, `TestVFSNewCloseWaitsForOpenInProgress` |
 
 Not supported: one package wrapping itself (cksm over cksm) — both layers share the package's per-file map.
