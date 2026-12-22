@@ -292,18 +292,17 @@ func parseQueryParams(c *conn, query string) (apply func() error, err error) {
 		})
 	}
 
-	// Push 'busy_timeout' first, the rest in lexicographic order, case insenstive.
-	// See https://gitlab.com/cznic/sqlite/-/issues/198#note_2233423463 for
-	// discussion.
-	sort.Slice(a, func(i, j int) bool {
+	// Run busy_timeout first (see
+	// https://gitlab.com/cznic/sqlite/-/issues/198#note_2233423463), then
+	// page_size and auto_vacuum, then the rest in lexicographic order, case
+	// insensitive. Both only take hold before the database header is first
+	// written, and other pragmas — application_id, encoding, journal_mode=WAL —
+	// write it, so they must run ahead of those.
+	sort.SliceStable(a, func(i, j int) bool {
 		x, y := strings.TrimSpace(strings.ToLower(a[i])), strings.TrimSpace(strings.ToLower(a[j]))
-		if strings.HasPrefix(x, "busy_timeout") {
-			return true
+		if rx, ry := pragmaRank(x), pragmaRank(y); rx != ry {
+			return rx < ry
 		}
-		if strings.HasPrefix(y, "busy_timeout") {
-			return false
-		}
-
 		return x < y
 	})
 	return func() error {
@@ -1245,4 +1244,22 @@ type ColumnInfo struct {
 	// Empty if the column does not resolve to an unambiguous reference to a single database column,
 	// such as expressions, function calls, or constants.
 	OriginName string
+}
+
+// pragmaRank orders a lower-cased _pragma value for parseQueryParams:
+// busy_timeout, then page_size, then auto_vacuum, then everything else.
+func pragmaRank(v string) int {
+	name, _, ok := splitPragma(v)
+	if !ok {
+		return 3
+	}
+	switch pragmaKey(name) {
+	case "busy_timeout":
+		return 0
+	case "page_size":
+		return 1
+	case "auto_vacuum":
+		return 2
+	}
+	return 3
 }

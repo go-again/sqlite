@@ -210,3 +210,25 @@ func TestOpenURIParamsNULKeyRefused(t *testing.T) {
 		t.Fatalf("Open left a file at cfg.Path (stat: %v)", statErr)
 	}
 }
+
+// TestOpenURIParamsSpaceReachesSQLite: a value with a space reaches a parameter
+// SQLite parses itself (modeof) as a space, not as "+".
+func TestOpenURIParamsSpaceReachesSQLite(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "a b")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ref := filepath.Join(dir, "ref.db")
+	if err := os.WriteFile(ref, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := sqlite.Config{Path: filepath.Join(dir, "x.db"), URIParams: url.Values{"modeof": {ref}}}
+	if dsn := sqlite.BuildDSN(cfg); strings.Contains(dsn, "+") || !strings.Contains(dsn, "a%20b") {
+		t.Fatalf("BuildDSN = %q, want the space as %%20", dsn)
+	}
+	db, err := sqlite.Open(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("Open with modeof under a spaced path: %v", err)
+	}
+	db.Close()
+}

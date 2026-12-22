@@ -225,7 +225,35 @@ func translateMattnDSN(query string) (string, error) {
 		}
 	}
 
-	return q.Encode(), nil
+	return rebuildQuery(query, q), nil
+}
+
+// rebuildQuery returns the translated query: SQLite's own parameters (every
+// key without a leading underscore — mode, cache, vfs, modeof, immutable, …)
+// exactly as the caller wrote them, then the driver's, re-encoded from q. The
+// result becomes a file: URI's query, which SQLite parses with its own rules —
+// "+" is a plus there, not a space — so its parameters must reach it
+// unchanged; re-encoding them would turn a "%20" into a "+" it reads as a plus.
+// The driver reads its own parameters with url.ParseQuery, so those keep form
+// rules, "+" a space, like the drivers whose DSNs this one accepts.
+func rebuildQuery(raw string, q url.Values) string {
+	var parts []string
+	for _, p := range strings.Split(raw, "&") {
+		k, _, _ := strings.Cut(p, "=")
+		if k, err := url.QueryUnescape(k); err == nil && k != "" && !strings.HasPrefix(k, "_") {
+			parts = append(parts, p)
+		}
+	}
+	own := url.Values{}
+	for k, vs := range q {
+		if strings.HasPrefix(k, "_") {
+			own[k] = vs
+		}
+	}
+	if enc := own.Encode(); enc != "" {
+		parts = append(parts, enc)
+	}
+	return strings.Join(parts, "&")
 }
 
 // parseBoolish accepts the strings mattn accepts for boolean DSN flags.

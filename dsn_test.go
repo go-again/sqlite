@@ -226,3 +226,26 @@ func TestDSN_MultiplePragmas(t *testing.T) {
 		}
 	}
 }
+
+// TestTranslateMattnDSNKeepsSQLiteParams: the translated query becomes a file:
+// URI's query, which SQLite parses with its own rules ("+" a plus, "%20" a
+// space), so its parameters pass through as written, while the driver's keep
+// form rules ("+" a space).
+func TestTranslateMattnDSNKeepsSQLiteParams(t *testing.T) {
+	out, err := translateMattnDSN("modeof=%2Fa%20b%2Fref.db&vfs=a+b&_fk=1&_pragma=busy_timeout+=+1234")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{"modeof=%2Fa%20b%2Fref.db", "vfs=a+b"} {
+		if !strings.Contains(out, raw) {
+			t.Fatalf("translateMattnDSN = %q, want %q passed through", out, raw)
+		}
+	}
+	q, err := url.ParseQuery(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := q[FlagPragma]; len(got) != 2 || !slices.Contains(got, "busy_timeout = 1234") {
+		t.Fatalf("_pragma = %q, want the form-decoded busy_timeout = 1234 and the translated _fk", got)
+	}
+}
