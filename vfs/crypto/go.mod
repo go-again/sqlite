@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	golang.org/x/crypto v0.62.0
-	gosqlite.org v0.15.0
+	gosqlite.org v0.16.0
 	lukechampine.com/adiantum v1.1.1
 	modernc.org/libc v1.80.1
 	modernc.org/sqlite v1.64.0

@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/go-again/az v0.5.0
-	gosqlite.org v0.15.0
+	gosqlite.org v0.16.0
 )
 
 require (
