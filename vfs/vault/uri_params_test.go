@@ -1,0 +1,99 @@
+package vault
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	sqlite "gosqlite.org"
+)
+
+// TestOpenRefusesVaultPragmasInURIParams: the pragmas vault applies itself
+// (page_size, mmap_size, the journal, auto_vacuum, the busy timeout) are
+// refused in Config.URIParams, before anything is created. In the DSN, a
+// journal_mode or auto_vacuum would write the header before page_size takes
+// hold and lock the page size at SQLite's default.
+func TestOpenRefusesVaultPragmasInURIParams(t *testing.T) {
+	for name, params := range map[string]url.Values{
+		"auto_vacuum pragma":  {sqlite.FlagPragma: {"auto_vacuum(full)"}},
+		"auto_vacuum flag":    {sqlite.FlagVacuum: {"incremental"}},
+		"journal_mode pragma": {sqlite.FlagPragma: {"journal_mode(wal)"}},
+		"journal_mode flag":   {sqlite.FlagJournalMode: {"truncate"}},
+		"page_size":           {sqlite.FlagPragma: {"page_size(4096)"}},
+		"mmap_size":           {sqlite.FlagPragma: {"main.mmap_size(1048576)"}},
+		"busy_timeout":        {sqlite.FlagTimeout: {"1"}},
+		"application_id":      {sqlite.FlagPragma: {"application_id(7)"}},
+		"user_version":        {sqlite.FlagPragma: {"user_version(3)"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for opener, open := range map[string]func(context.Context, sqlite.Config, Options) (*sqlite.DB, error){
+				"Open": Open,
+				"CompactLogical": func(ctx context.Context, cfg sqlite.Config, opts Options) (*sqlite.DB, error) {
+					return nil, CompactLogical(cfg, opts)
+				},
+			} {
+				path := filepath.Join(t.TempDir(), "x.dbz")
+				c := &countingCloser{}
+				cfg := sqlite.Config{Path: path, URIParams: params}
+				if opener == "Open" {
+					cfg.VFSCloser = c
+				}
+				db, err := open(context.Background(), cfg, Options{})
+				if err == nil {
+					if db != nil {
+						db.Close()
+					}
+					t.Fatalf("%s accepted URIParams %v", opener, params)
+				}
+				if !strings.Contains(err.Error(), "vault applies itself") {
+					t.Fatalf("%s: err = %v, want the vault-managed pragma error", opener, err)
+				}
+				if opener == "Open" {
+					if c.n != 1 {
+						t.Fatalf("VFSCloser closed %d times, want 1", c.n)
+					}
+					if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) {
+						t.Fatalf("Open left a file at cfg.Path (stat: %v)", statErr)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestOpenAcceptsOtherURIParams: URIParams that don't touch vault's pragmas
+// reach the driver, and the container's page size still holds.
+func TestOpenAcceptsOtherURIParams(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(ctx, sqlite.Config{
+		Path:      filepath.Join(t.TempDir(), "x.dbz"),
+		Pragmas:   sqlite.Pragmas{AutoVacuum: sqlite.AutoVacuumFull},
+		URIParams: url.Values{sqlite.FlagPragma: {"temp_store(memory)"}, sqlite.FlagTimezone: {"UTC"}},
+	}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, "CREATE TABLE t (x)"); err != nil {
+		t.Fatal(err)
+	}
+	var tempStore, pageSize, autoVacuum int
+	for q, dst := range map[string]*int{"PRAGMA temp_store": &tempStore, "PRAGMA page_size": &pageSize, "PRAGMA auto_vacuum": &autoVacuum} {
+		if err := db.QueryRowContext(ctx, q).Scan(dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tempStore != 2 {
+		t.Fatalf("temp_store = %d, want the URIParams memory (2)", tempStore)
+	}
+	if autoVacuum != 1 {
+		t.Fatalf("auto_vacuum = %d, want Config.Pragmas' full (1)", autoVacuum)
+	}
+	if pageSize <= 4096 {
+		t.Fatalf("page_size = %d, want the container's page size", pageSize)
+	}
+}

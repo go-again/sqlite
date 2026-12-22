@@ -75,10 +75,7 @@ func Open(ctx context.Context, cfg Config) (*DB, error) {
 		}
 		return nil, err
 	}
-	if cfg.Path == "" {
-		return fail(errors.New("sqlite: Config.Path is required"))
-	}
-	if err := cfg.Pragmas.Validate(); err != nil {
+	if err := cfg.Validate(); err != nil {
 		return fail(err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -298,7 +295,8 @@ func (d *DB) SetAutoVacuum(ctx context.Context, mode AutoVacuumMode) error {
 }
 
 // BuildDSN renders the full DSN that Open would build for the given
-// Config, including every requested PRAGMA as a `_pragma=` URL flag.
+// Config, including every requested PRAGMA as a `_pragma=` URL flag and
+// [Config.URIParams] as written (BuildDSN does not check them; Open does).
 // Exposed for callers that need the string form (e.g. wiring into a
 // third-party tool that only accepts DSN strings):
 //
@@ -379,11 +377,108 @@ func buildDSN(cfg Config, vfsName string) string {
 	for _, p := range pragmaURLValues(cfg.Pragmas) {
 		q.Add("_pragma", p)
 	}
+	for k, vs := range cfg.URIParams {
+		for _, v := range vs {
+			q.Add(k, v)
+		}
+	}
 	if len(q) > 0 {
 		b.WriteString("?")
-		b.WriteString(q.Encode())
+		// Encode writes a space as "+", which the driver's own parameters
+		// decode but SQLite's (modeof, vfs, …) do not; "%20" reads as a space
+		// to both. A literal "+" is already "%2B", so every "+" here is a space.
+		b.WriteString(strings.ReplaceAll(q.Encode(), "+", "%20"))
 	}
 	return b.String()
+}
+
+// fieldURIParams maps each URI parameter Config renders from a field of its
+// own to that field's name.
+var fieldURIParams = map[string]string{
+	"mode":     "Mode",
+	"cache":    "Cache",
+	"vfs":      "VFS",
+	FlagTxLock: "TxLock",
+}
+
+// Validate reports the errors [Open] reports for c before it opens anything:
+// a missing Path, an invalid pragma (see [Pragmas.Validate]), and a
+// [Config.URIParams] entry Open rejects. Code that renders c with [BuildDSN]
+// instead of opening it through Open can call Validate first to get the same
+// checks.
+func (c Config) Validate() error {
+	if c.Path == "" {
+		return errors.New("sqlite: Config.Path is required")
+	}
+	if err := c.Pragmas.Validate(); err != nil {
+		return err
+	}
+	return checkURIParams(c.URIParams, c.Pragmas)
+}
+
+// checkURIParams rejects a [Config.URIParams] key that a Config field renders,
+// a key SQLite would read as a different one, and a pragma set twice — by
+// pragmas and params, or twice within params — so each setting has one
+// source. The driver orders the pragmas it runs, so a pragma set twice would
+// take either value.
+func checkURIParams(params url.Values, pragmas Pragmas) error {
+	keys := make([]string, 0, len(params))
+	for k := range params {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	fromConfig := map[string]bool{}
+	for _, v := range pragmaURLValues(pragmas) {
+		if name, arg, ok := splitPragma(v); ok && arg != "" {
+			fromConfig[pragmaKey(name)] = true
+		}
+	}
+	fromParams := map[string]bool{}
+	for _, k := range keys {
+		// SQLite ends a parameter name at a NUL, so "vfs\x00" would reach it
+		// as vfs while passing every check made on the Go key.
+		if strings.IndexByte(k, 0) >= 0 {
+			return fmt.Errorf("sqlite: Config.URIParams key %q contains a NUL byte", k)
+		}
+		if field, ok := fieldURIParams[k]; ok {
+			return fmt.Errorf("sqlite: Config.URIParams sets %s; use Config.%s", k, field)
+		}
+		var names []string
+		if spec, ok := shorthandPragmas[k]; ok {
+			names = append(names, spec.name)
+		} else if k == FlagPragma {
+			for _, v := range params[k] {
+				// A bare name only reads the pragma; it sets nothing.
+				if name, arg, ok := splitPragma(v); ok && arg != "" {
+					names = append(names, name)
+				}
+			}
+		}
+		for _, name := range names {
+			key := pragmaKey(name)
+			switch {
+			case fromConfig[key]:
+				return fmt.Errorf("sqlite: Config.URIParams sets pragma %s, which Config.Pragmas also sets", key)
+			case fromParams[key]:
+				return fmt.Errorf("sqlite: Config.URIParams sets pragma %s more than once", key)
+			}
+			fromParams[key] = true
+		}
+	}
+	return nil
+}
+
+// pragmaKey is the setting a pragma name addresses: lower-cased, without the
+// main schema prefix (the default), with default_cache_size folded into the
+// cache_size it sets. Another schema's prefix stays: temp.cache_size and
+// cache_size are different settings.
+func pragmaKey(name string) string {
+	name = strings.ToLower(strings.TrimSpace(name))
+	name = strings.TrimPrefix(name, "main.")
+	if strings.HasSuffix(name, "default_cache_size") {
+		return strings.TrimSuffix(name, "default_cache_size") + "cache_size"
+	}
+	return name
 }
 
 // escapeDSNPath percent-encodes the characters that would otherwise

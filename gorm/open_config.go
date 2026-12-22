@@ -45,6 +45,12 @@ func OpenConfig(cfg rootsqlite.Config, gormCfg ...*gorm.Config) (*DB, error) {
 	if cfg.Path == "" {
 		return nil, errors.New("sqlitegorm: Config.Path is required")
 	}
+	// The checks sqlite.Open makes before it opens anything, so a Config that
+	// Open refuses (a URIParams entry clashing with a field, say) is refused
+	// here too rather than rendered into an ambiguous DSN.
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("sqlitegorm: %w", err)
+	}
 
 	// Build the DSN through the root package so PRAGMAs ride via `_pragma=`
 	// URL flags — applied per connection by the driver. cfg.VFS is honored.

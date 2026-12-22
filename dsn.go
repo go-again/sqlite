@@ -48,6 +48,44 @@ const (
 	FlagStrict                 = "_strict"
 )
 
+// pragmaSpec is the PRAGMA a mattn-style shorthand DSN flag sets.
+type pragmaSpec struct {
+	name string
+	// boolish indicates the value should be coerced from on/off/yes/no/true/false to 1/0.
+	boolish bool
+}
+
+// shorthandPragmas maps each mattn-style shorthand DSN flag to its PRAGMA.
+// Keys reference the exported Flag* constants so the canonical DSN
+// spellings have a single source of truth — rename a constant and
+// the alias table follows. Values are SQLite PRAGMA names (not DSN
+// flags), so they stay as literals.
+var shorthandPragmas = map[string]pragmaSpec{
+	FlagForeignKeys:            {"foreign_keys", true},
+	FlagFK:                     {"foreign_keys", true},
+	FlagBusyTimeout:            {"busy_timeout", false},
+	FlagTimeout:                {"busy_timeout", false},
+	FlagJournalMode:            {"journal_mode", false},
+	FlagJournal:                {"journal_mode", false},
+	FlagSynchronous:            {"synchronous", false},
+	FlagSync:                   {"synchronous", false},
+	FlagLockingMode:            {"locking_mode", false},
+	FlagLocking:                {"locking_mode", false},
+	FlagSecureDelete:           {"secure_delete", false},
+	FlagRecursiveTriggers:      {"recursive_triggers", true},
+	FlagRT:                     {"recursive_triggers", true},
+	FlagCacheSize:              {"cache_size", false},
+	FlagAutoVacuum:             {"auto_vacuum", false},
+	FlagVacuum:                 {"auto_vacuum", false},
+	FlagDeferForeignKeys:       {"defer_foreign_keys", true},
+	FlagDeferFK:                {"defer_foreign_keys", true},
+	FlagIgnoreCheckConstraints: {"ignore_check_constraints", true},
+	FlagCaseSensitiveLike:      {"case_sensitive_like", true},
+	FlagCSLike:                 {"case_sensitive_like", true},
+	FlagQueryOnly:              {"query_only", true},
+	FlagWritableSchema:         {"writable_schema", true},
+}
+
 // translateMattnDSN takes a DSN query string (everything after "?") and
 // returns a normalized form where mattn-style `_*` flags are translated to
 // equivalent modernc-style flags (mostly `_pragma=…` values) understood by
@@ -97,42 +135,8 @@ func translateMattnDSN(query string) (string, error) {
 
 	// Map of mattn alias → canonical PRAGMA name. Values are appended to
 	// `_pragma`. Bool values are normalized to 1/0; other values pass through.
-	type pragmaSpec struct {
-		name string
-		// boolish indicates the value should be coerced from on/off/yes/no/true/false to 1/0.
-		boolish bool
-	}
-	// Keys reference the exported Flag* constants so the canonical DSN
-	// spellings have a single source of truth — rename a constant and
-	// the alias table follows. Values are SQLite PRAGMA names (not DSN
-	// flags), so they stay as literals.
-	pragmas := map[string]pragmaSpec{
-		FlagForeignKeys:            {"foreign_keys", true},
-		FlagFK:                     {"foreign_keys", true},
-		FlagBusyTimeout:            {"busy_timeout", false},
-		FlagTimeout:                {"busy_timeout", false},
-		FlagJournalMode:            {"journal_mode", false},
-		FlagJournal:                {"journal_mode", false},
-		FlagSynchronous:            {"synchronous", false},
-		FlagSync:                   {"synchronous", false},
-		FlagLockingMode:            {"locking_mode", false},
-		FlagLocking:                {"locking_mode", false},
-		FlagSecureDelete:           {"secure_delete", false},
-		FlagRecursiveTriggers:      {"recursive_triggers", true},
-		FlagRT:                     {"recursive_triggers", true},
-		FlagCacheSize:              {"cache_size", false},
-		FlagAutoVacuum:             {"auto_vacuum", false},
-		FlagVacuum:                 {"auto_vacuum", false},
-		FlagDeferForeignKeys:       {"defer_foreign_keys", true},
-		FlagDeferFK:                {"defer_foreign_keys", true},
-		FlagIgnoreCheckConstraints: {"ignore_check_constraints", true},
-		FlagCaseSensitiveLike:      {"case_sensitive_like", true},
-		FlagCSLike:                 {"case_sensitive_like", true},
-		FlagQueryOnly:              {"query_only", true},
-		FlagWritableSchema:         {"writable_schema", true},
-	}
 
-	for alias, spec := range pragmas {
+	for alias, spec := range shorthandPragmas {
 		vals, ok := q[alias]
 		if !ok {
 			continue

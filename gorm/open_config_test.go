@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -205,5 +207,27 @@ func TestOpenConfig_NilSafe(t *testing.T) {
 	var db *sqlitegorm.DB
 	if err := db.Close(); err != nil {
 		t.Errorf("nil receiver Close: %v", err)
+	}
+}
+
+// TestOpenConfig_URIParamsChecked: OpenConfig refuses the URIParams that
+// sqlite.Open refuses, rather than rendering an ambiguous DSN (mode=rwc&mode=ro).
+func TestOpenConfig_URIParamsChecked(t *testing.T) {
+	for name, cfg := range map[string]sqlite.Config{
+		"field key":      {URIParams: url.Values{"mode": {"ro"}}, Mode: sqlite.ModeReadWriteCreate},
+		"txlock":         {URIParams: url.Values{sqlite.FlagTxLock: {"deferred"}}, TxLock: "immediate"},
+		"pragma overlap": {URIParams: url.Values{sqlite.FlagPragma: {"busy_timeout(1)"}}, Pragmas: sqlite.Pragmas{BusyTimeout: time.Second}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg.Path = filepath.Join(t.TempDir(), "x.db")
+			db, err := sqlitegorm.OpenConfig(cfg)
+			if err == nil {
+				db.Close()
+				t.Fatal("OpenConfig accepted a URIParams entry sqlite.Open refuses")
+			}
+			if !strings.Contains(err.Error(), "URIParams") {
+				t.Fatalf("err = %v, want the URIParams check", err)
+			}
+		})
 	}
 }

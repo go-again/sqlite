@@ -914,9 +914,17 @@ func openThroughVault(ctx, setupCtx context.Context, cfg sqlite.Config, opts Opt
 	// text after the open, outside sqlite.Open's own check, so validate the
 	// whole set here, before anything is registered or opened: a value such as
 	// "delete; DROP TABLE t" must fail, not run.
-	if err := cfg.Pragmas.Validate(); err != nil {
+	if err := cfg.Validate(); err != nil {
 		closeCallerCloser(callerCloser)
 		return nil, fmt.Errorf("vault: %w", err)
+	}
+	// The pragmas vault applies itself, below, can't come from cfg.URIParams
+	// either: page_size has to be the container's, and a journal_mode or
+	// auto_vacuum in the DSN would write the header before page_size takes
+	// hold. Check cfg as if vault's own settings were already in Pragmas.
+	if err := withVaultPragmas(cfg).Validate(); err != nil {
+		closeCallerCloser(callerCloser)
+		return nil, errors.New("vault: Config.URIParams must not set page_size, mmap_size, journal_mode, auto_vacuum or busy_timeout, which vault applies itself, nor a pragma that writes the database header (application_id, user_version, encoding, legacy_file_format, default_cache_size); set journal_mode, auto_vacuum and busy_timeout through Config.Pragmas")
 	}
 	if err := ctx.Err(); err != nil {
 		closeCallerCloser(callerCloser)
@@ -1011,3 +1019,38 @@ func openThroughVault(ctx, setupCtx context.Context, cfg sqlite.Config, opts Opt
 	}
 	return db, nil
 }
+
+// withVaultPragmas returns cfg with every pragma [openThroughVault] applies on
+// its own filled in, so [sqlite.Config.Validate] reports a cfg.URIParams entry
+// that would set one of them.
+func withVaultPragmas(cfg sqlite.Config) sqlite.Config {
+	p := cfg.Pragmas
+	if p.JournalMode == "" {
+		p.JournalMode = sqlite.JournalDelete
+	}
+	if p.AutoVacuum == "" {
+		p.AutoVacuum = sqlite.AutoVacuumNone
+	}
+	if p.BusyTimeout == 0 {
+		p.BusyTimeout = 5 * time.Second
+	}
+	extra := map[string]string{}
+	maps.Copy(extra, p.Extra)
+	extra["page_size"] = "4096"
+	extra["mmap_size"] = "0"
+	// Pragmas that write the database header: run from the DSN, they would
+	// fix the header before the auto_vacuum and journal_mode statements that
+	// follow the open.
+	for _, name := range vaultHeaderPragmas {
+		if _, ok := extra[name]; !ok {
+			extra[name] = "0"
+		}
+	}
+	p.Extra = extra
+	cfg.Pragmas = p
+	return cfg
+}
+
+// vaultHeaderPragmas are the header-writing pragmas, besides those vault sets,
+// that Config.URIParams must not set for a vault open.
+var vaultHeaderPragmas = []string{"application_id", "user_version", "encoding", "legacy_file_format", "default_cache_size"}

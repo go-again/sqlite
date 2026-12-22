@@ -77,6 +77,18 @@ The legacy DSN entries (`sql.Open("sqlite", "file:...")`, `sqlitegorm.Open(dsn)`
 db, _ := sqlite.Open(ctx, sqlite.Config{Path: "myapp.db", Pragmas: sqlite.RecommendedPragmas(), TxLock: "immediate"})
 ```
 
+### Other driver parameters
+
+`Config.URIParams` carries the [DSN flags](../reference/dsn-flags.md) `Config` has no field for (`_timezone`, `_time_format`, `_strict`, `immutable`, extra `_pragma` values, …). They are rendered into the DSN as written and validated by the driver when it opens a connection. `Open` rejects `mode`, `cache`, `vfs` and `_txlock` there (set the field instead), and a pragma that `Config.Pragmas` also sets or that `URIParams` sets twice, since the driver would apply either value. `Config.Validate` runs the same checks without opening; `gorm.OpenConfig` runs it too. `vault.Open` also rejects the pragmas the vault applies itself (`page_size`, `mmap_size`, `journal_mode`, `auto_vacuum`, `busy_timeout`): set those through `Config.Pragmas`.
+
+```go
+db, _ := sqlite.Open(ctx, sqlite.Config{
+	Path:      "myapp.db",
+	Pragmas:   sqlite.RecommendedPragmas(),
+	URIParams: url.Values{sqlite.FlagTimezone: {"Europe/Berlin"}, sqlite.FlagStrict: {"1"}},
+})
+```
+
 ## Typed pragma values
 
 The `Pragmas` string-valued fields (`JournalMode`, `Synchronous`, `TempStore`) and `Config.Cache` accept typed string-derived enums — autocomplete-friendly and typo-proof:

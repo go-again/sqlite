@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"io"
+	"net/url"
 	"time"
 )
 
@@ -81,6 +82,17 @@ type Config struct {
 	// IMMEDIATE takes the write lock at BEGIN, so writers queue cleanly on
 	// busy_timeout instead. Empty = leave at the driver default (deferred).
 	TxLock string
+
+	// URIParams are driver URI parameters Config has no field for, such as
+	// _timezone, _time_format, _strict or immutable. Their values are
+	// rendered into the DSN as written (extra _pragma values after the ones
+	// Config.Pragmas renders), and the driver validates them when it opens a
+	// connection. [Config.Validate], which [Open] runs, rejects mode, cache,
+	// vfs and _txlock, which have fields of their own ([Config.Mode],
+	// [Config.Cache], [Config.VFS], [Config.TxLock]), and a pragma (through
+	// _pragma or a shorthand such as _fk) that [Config.Pragmas] also sets or
+	// that URIParams sets more than once.
+	URIParams url.Values
 }
 
 // AccessMode is the typed enum for SQLite's `mode=` URI parameter.
