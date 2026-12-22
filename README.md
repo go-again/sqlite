@@ -65,9 +65,9 @@ Want declarative models on top of all this? [**LiteORM**](https://liteorm.org) i
 
 - **Declare, don't wire.** Put `vec:` / `fts:` tags (or a `SearchIndexes()` method) on a model; `AutoMigrate` provisions the FTS5 + vec0 sidecars and keeps them in sync on every write.
 - **Typed, ranked results.** `search.For[T](db).Vector / .FullText / .Hybrid` return your models in score order — no manual KNN SQL.
-- **Same driver, no walls.** Open with the same `gosqlite.Config`; gosqlite's `ext/` SQL functions work through the query builder with no glue (e.g. `REGEXP` via `sqlite.WhereRegex`, which range-scans an index for left-anchored patterns); and `sqlite.Conn(db)` hands back the raw `*gosqlite.DB` for sessions, backup, or the typed `vec`/`fts` handles anytime.
+- **Same driver, no walls.** Open with the same `gosqlite.Config`; gosqlite's `ext/` SQL functions (e.g. `REGEXP`) work through the query builder with no glue, and the raw `*gosqlite.DB` stays reachable for sessions, backup, or the typed `vec`/`fts` handles.
 
-It's a separate module (`liteorm.org`), so the gosqlite core stays dependency-free. Runnable end-to-end demo: [`examples/liteorm/`](examples/liteorm/); agent recipe: [`skills/liteorm`](skills/liteorm/SKILL.md). (For `gorm.io/gorm` specifically, the [`gosqlite.org/gorm`](docs/guides/gorm.md) dialector is the drop-in — it covers the dialector contract; ORM-level search is its domain.)
+It's a separate module (`liteorm.org`), so the gosqlite core stays dependency-free. Runnable examples live in the [LiteORM repository](https://github.com/go-again/liteorm/tree/main/examples); agent recipe: [`skills/liteorm`](skills/liteorm/SKILL.md). (For `gorm.io/gorm` specifically, the [`gosqlite.org/gorm`](docs/guides/gorm.md) dialector is the drop-in — it covers the dialector contract; ORM-level search is its domain.)
 
 ## How it compares
 
@@ -157,7 +157,7 @@ Because SQLite is transpiled to Go (via `modernc.org/sqlite`) rather than C-boun
 
 ## Examples
 
-Runnable, smoke-tested programs under [`examples/`](examples/), grouped by audience: [`migrating/`](examples/migrating/) (drop-in recipes), [`getting-started/`](examples/getting-started/) (the modern on-ramp), [`features/`](examples/features/) (one per capability — search, VFS, the `ext/` catalog, hooks, sessions, …), plus standalone cross-module demos ([`liteorm/`](examples/liteorm/), [`encrypted-blobstore/`](examples/encrypted-blobstore/), [`vault-blobstore/`](examples/vault-blobstore/)). `just example <name>` runs one; `just examples` smoke-tests all.
+Runnable, smoke-tested programs under [`examples/`](examples/), grouped by audience: [`migrating/`](examples/migrating/) (drop-in recipes), [`getting-started/`](examples/getting-started/) (the modern on-ramp), [`features/`](examples/features/) (one per capability — search, VFS, the `ext/` catalog, hooks, sessions, …), plus standalone cross-module demos ([`encrypted-blobstore/`](examples/encrypted-blobstore/), [`vault-blobstore/`](examples/vault-blobstore/)). `just example <name>` runs one; `just examples` smoke-tests all.
 
 ## Development & contributing
 

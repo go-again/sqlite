@@ -15,8 +15,8 @@ set dotenv-load := true
 #   pubmods  — only the PUBLISHED ones (module path `gosqlite.org/<sub>`): these
 #              also get cross-built and lockstep-pinned. The xorm-compat harness
 #              (module `xormcompat`) is tested but never shipped, so it's not here.
-#   exmods   — the examples/* modules (own go.mod, external deps like gorm /
-#              liteorm). Out of submods/pubmods on purpose (not shipped, not
+#   exmods   — the examples/* modules (own go.mod, external deps like
+#              blobstore). Out of submods/pubmods on purpose (not shipped, not
 #              pinned), but still lint + compile-checked via `lint-examples` so
 #              the consumer-facing examples can't silently rot.
 # submods/pubmods exclude the root, the hidden reference clones (.xorm, …), and
@@ -146,7 +146,7 @@ tidy:
 # `just example hash` and `just example features/extensions/hash` work;
 # an ambiguous leaf (e.g. `crypto`) lists the candidates.
 example NAME:
-    @m=$(find examples -type d | sed 's|^examples/||' | grep -E '(^|/){{NAME}}$' || true); \
+    @m=$(find examples -name main.go | sed 's|/main.go$||; s|^examples/||' | grep -E '(^|/){{NAME}}$' || true); \
     c=$(printf '%s\n' "$m" | grep -c . || true); \
     if [ "$c" -eq 0 ]; then echo "no example matching '{{NAME}}' — see: just examples-list"; exit 1; \
     elif [ "$c" -gt 1 ]; then echo "ambiguous '{{NAME}}', pick one:"; printf '  %s\n' $m; exit 1; \
@@ -162,8 +162,8 @@ examples-list:
 # dir and clean up afterwards.
 # Smoke-test every example (each prints something to stdout when working).
 # Discovery is depth-agnostic (find main.go) so the grouped layout works; an
-# example with its own go.mod (e.g. examples/liteorm, a separate module) is
-# skipped here and built on its own (`just example liteorm`).
+# example with its own go.mod (e.g. examples/vault-blobstore, a separate module)
+# is skipped here and built on its own (`just example vault-blobstore`).
 examples:
     @repo="$(pwd)"; \
     for ex in $(find examples -name main.go | while read -r f; do [ -f "${f%/main.go}/go.mod" ] || echo "${f%/main.go}"; done | sort); do \
@@ -374,8 +374,8 @@ release VERSION:
     [ -z "$(git status --porcelain)" ] || { echo "✗ working tree not clean — commit or stash first (the release tag must capture a known commit):" >&2; git status --short >&2; exit 1; }
 
     # Publishable = module path is gosqlite.org or gosqlite.org/*. (xorm-compat is
-    # module 'xormcompat', examples/liteorm is 'liteormexample' — neither matches,
-    # so both are skipped automatically. Hidden dirs like .liteorm are excluded.)
+    # module 'xormcompat', so it is skipped automatically. Hidden reference clones
+    # are excluded.)
     pub=()
     while IFS= read -r gomod; do
         mp=$(awk '/^module /{print $2; exit}' "$gomod")

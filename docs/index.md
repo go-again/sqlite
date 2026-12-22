@@ -11,7 +11,7 @@ sidebar:
 
 The [README](../README.md) is the high-level landing page. These docs are the deep reference.
 
-> **Declarative models with native search — [LiteORM](https://liteorm.org).** Built on this driver, its SQLite vector / full-text / hybrid search runs directly on `vec` / `fts` / `fusion`, and encryption on `vfs/crypto`. Declare `vec:` / `fts:` indexes, `AutoMigrate`, and search with typed `search.For[T]` helpers. See the [skill](../skills/liteorm/SKILL.md) and the runnable [`examples/liteorm/`](../examples/liteorm/).
+> **Declarative models with native search — [LiteORM](https://liteorm.org).** Built on this driver, its SQLite vector / full-text / hybrid search runs directly on `vec` / `fts` / `fusion`, and encryption on `vfs/crypto`. Declare `vec:` / `fts:` indexes, `AutoMigrate`, and search with typed `search.For[T]` helpers. See the [skill](../skills/liteorm/SKILL.md) and the runnable examples in the [LiteORM repository](https://github.com/go-again/liteorm/tree/main/examples).
 
 ## Start here
 

@@ -22,7 +22,7 @@ just examples                        # build + run all of them (smoke test)
 | coming from `modernc.org/sqlite` | [`migrating/from-modernc`](migrating/from-modernc/) | same `sqlite` driver name and DSN — you already work |
 | coming from `glebarez/sqlite` or `gorm.io/driver/sqlite` | [`gorm/examples/from-glebarez`](../gorm/examples/from-glebarez/) | swap the dialector import to the `gosqlite.org/gorm` module; the `sqlite.Open(dsn)` signature is identical |
 | new, using `database/sql` | [`getting-started/database-sql`](getting-started/database-sql/) then [`getting-started/config`](getting-started/config/) | the idiomatic foundation, then the typed `sqlite.Config` entry |
-| new, want an ORM with native vector / FTS / hybrid search | [`liteorm/`](liteorm/) | an ORM with declarative `vec:` / `fts:` model indexes and typed ranked search, all on this driver |
+| new, want an ORM with native vector / FTS / hybrid search | [LiteORM's examples](https://github.com/go-again/liteorm/tree/main/examples) | an ORM with declarative `vec:` / `fts:` model indexes and typed ranked search, all on this driver |
 | new, using gorm | [`gorm/examples/getting-started`](../gorm/examples/getting-started/) | the `gosqlite.org/gorm` dialector module, opened from a typed `sqlite.Config` |
 | after a specific capability | [`features/`](features/) | vector / FTS5 search, custom VFS, the `ext/` catalog, hooks, sessions, … |
 
@@ -67,6 +67,6 @@ When you're ready to modernize, move connection setup from a DSN string to [`sql
   - [`vfs/`](features/vfs/) — custom + built-in virtual file systems (in-memory, checksummed, fs.FS-backed, custom)
   - [`extensions/`](features/extensions/) — the loadable `ext/` catalog (scalars, aggregates, vtabs, stores)
   - [`advanced/`](features/advanced/) — hooks, sessions/changesets, backup, page cache, window functions, and more
-- **[`liteorm/`](liteorm/)** — [LiteORM](https://liteorm.org), an ORM with native vector / full-text / hybrid search built on this driver. *(Separate module — see its README.)*
+- **[`liteorm/`](liteorm/)** — points to the runnable examples of [LiteORM](https://liteorm.org), an ORM with native vector / full-text / hybrid search built on this driver. They live in the LiteORM repository, so this repository doesn't carry its dependencies.
 - **[`encrypted-blobstore/`](encrypted-blobstore/)** — a `blobstore` whose database is encrypted at rest by opening it through `vfs/crypto` (a single raw key; confirms no plaintext on disk). *(Separate module — composes `blobstore` + `vfs/crypto`.)*
 - **[`vault-blobstore/`](vault-blobstore/)** — a `blobstore` over a `vfs/vault` container encrypted to two recipients, compressed, and authenticated (tamper-evident): writes an object, confirms no plaintext on disk, reads it back as either recipient, and refuses a stranger. *(Separate module — composes `blobstore` + `vfs/vault` + `crypto/keyring`.)*

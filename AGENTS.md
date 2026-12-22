@@ -80,7 +80,7 @@ doc.go                  package doc (pkg.go.dev landing)
 - `internal/` — `cabi/` (the C-ABI primitives), `sqlid/` (SQL-identifier toolkit), `obs/` (slog level-dispatch), `raceskip/`, `testhelp/`.
 - `ext/` — loadable Go extensions, one sub-package per ext, each with an `auto/` blank-import. Inventory + status: [`dev/coverage/ext.md`](dev/coverage/ext.md). `ext/internal/filevtab/` holds the file-vtab scaffolding shared by `ext/csv` + `ext/lines`.
 - `tests/sql/` — SQL conformance suite, organized by SQLite Language Reference category.
-- `examples/` — runnable examples grouped by reader intent: `migrating/`, `getting-started/`, `features/{search,vfs,extensions,advanced}/`, plus standalone cross-module demos (`liteorm/`, `encrypted-blobstore/`, `vault-blobstore/`). `examples/README.md` is the router. Smoke-tested by `just examples`; run one with `just example <leaf-or-subpath>`. (gorm examples live in the `gorm/` module under `gorm/examples/`.)
+- `examples/` — runnable examples grouped by reader intent: `migrating/`, `getting-started/`, `features/{search,vfs,extensions,advanced}/`, plus standalone cross-module demos (`encrypted-blobstore/`, `vault-blobstore/`). `examples/README.md` is the router. Smoke-tested by `just examples`; run one with `just example <leaf-or-subpath>`. (gorm examples live in the `gorm/` module under `gorm/examples/`.)
 
 Dot-prefixed top-level dirs (e.g. `.plans/`) are local-only working state, gitignored; nothing in the module references them by name.
 
