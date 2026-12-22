@@ -6,6 +6,7 @@ package vault
 // frames are uncompressed and fold into compressed slots on checkpoint.
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"sync"
@@ -16,7 +17,7 @@ import (
 
 func openLiveWAL(t *testing.T, path string) *sqlite.DB {
 	t.Helper()
-	db, err := Open(sqlite.Config{
+	db, err := Open(context.Background(), sqlite.Config{
 		Path:         path,
 		MaxOpenConns: 4,
 		Pragmas:      sqlite.Pragmas{JournalMode: sqlite.JournalWAL},

@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"context"
 	"encoding/binary"
 	"hash/crc32"
 	"os"
@@ -29,7 +30,7 @@ func TestAuthenticatedReadOnly(t *testing.T) {
 		WriteAs:    masterID,
 		Recipients: []keyring.Recipient{reader},
 	}
-	db, err := Open(sqlite.Config{Path: path}, create)
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, create)
 	if err != nil {
 		t.Fatalf("create authenticated: %v", err)
 	}
@@ -48,7 +49,7 @@ func TestAuthenticatedReadOnly(t *testing.T) {
 	trust := []keyring.MasterRecipient{master}
 
 	// The read-only member reads (the writer signature verifies) but cannot write.
-	rdb, err := Open(sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{readerID}, Masters: trust})
+	rdb, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{readerID}, Masters: trust})
 	if err != nil {
 		t.Fatalf("open read-only: %v", err)
 	}
@@ -62,7 +63,7 @@ func TestAuthenticatedReadOnly(t *testing.T) {
 	_ = rdb.Close()
 
 	// The writer reopens and appends (signed); the count grows.
-	wdb, err := Open(sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{masterID}, Masters: trust, WriteAs: masterID})
+	wdb, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{masterID}, Masters: trust, WriteAs: masterID})
 	if err != nil {
 		t.Fatalf("reopen as writer: %v", err)
 	}
@@ -75,7 +76,7 @@ func TestAuthenticatedReadOnly(t *testing.T) {
 	_ = wdb.Close()
 
 	// A reader pinning the WRONG master is rejected (the keyslot is not signed by it).
-	if bdb, err := Open(sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{readerID}, Masters: []keyring.MasterRecipient{wrong}}); err == nil {
+	if bdb, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{readerID}, Masters: []keyring.MasterRecipient{wrong}}); err == nil {
 		var m int
 		if qerr := bdb.QueryRow(`SELECT count(*) FROM t`).Scan(&m); qerr == nil {
 			t.Error("pinning the wrong master: want rejection")
@@ -92,7 +93,7 @@ func TestAuthenticatedTamperRejected(t *testing.T) {
 	reader, readerID, _ := keyring.GeneratePostQuantum()
 	path := filepath.Join(t.TempDir(), "tamper.dbz")
 
-	db, err := Open(sqlite.Config{Path: path}, Options{
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{
 		Masters:    []keyring.MasterRecipient{master},
 		SignWith:   masterID,
 		Writers:    []keyring.WriterRecipient{master},
@@ -135,7 +136,7 @@ func TestAuthenticatedTamperRejected(t *testing.T) {
 	}
 
 	// Reopening must fail: the directory no longer matches the signed hash.
-	rdb, err := Open(sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{readerID}, Masters: []keyring.MasterRecipient{master}})
+	rdb, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{readerID}, Masters: []keyring.MasterRecipient{master}})
 	if err == nil {
 		var n int
 		if qerr := rdb.QueryRow(`SELECT count(*) FROM t`).Scan(&n); qerr == nil {
@@ -154,7 +155,7 @@ func TestAuthDowngradeRejected(t *testing.T) {
 	reader, readerID, _ := keyring.GeneratePostQuantum()
 	path := filepath.Join(t.TempDir(), "downgrade.dbz")
 
-	db, err := Open(sqlite.Config{Path: path}, Options{
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{
 		Masters:    []keyring.MasterRecipient{master},
 		SignWith:   masterID,
 		Writers:    []keyring.WriterRecipient{master},
@@ -194,7 +195,7 @@ func TestAuthDowngradeRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rdb, err := Open(sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{readerID}, Masters: []keyring.MasterRecipient{master}})
+	rdb, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{readerID}, Masters: []keyring.MasterRecipient{master}})
 	if err == nil {
 		var n int
 		if qerr := rdb.QueryRow(`SELECT count(*) FROM t`).Scan(&n); qerr == nil {
@@ -212,7 +213,7 @@ func TestRoleMismatchConcurrent(t *testing.T) {
 	reader, readerID, _ := keyring.GeneratePostQuantum()
 	path := filepath.Join(t.TempDir(), "role.dbz")
 
-	wdb, err := Open(sqlite.Config{Path: path}, Options{
+	wdb, err := Open(context.Background(), sqlite.Config{Path: path}, Options{
 		Masters:    []keyring.MasterRecipient{master},
 		SignWith:   masterID,
 		Writers:    []keyring.WriterRecipient{master},
@@ -228,7 +229,7 @@ func TestRoleMismatchConcurrent(t *testing.T) {
 	defer wdb.Close()
 
 	// A read-only opener (no WriteAs) must not share the writer's open container.
-	rdb, err := Open(sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{readerID}, Masters: []keyring.MasterRecipient{master}})
+	rdb, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{readerID}, Masters: []keyring.MasterRecipient{master}})
 	if err == nil {
 		var n int
 		if qerr := rdb.QueryRow(`SELECT count(*) FROM t`).Scan(&n); qerr == nil {

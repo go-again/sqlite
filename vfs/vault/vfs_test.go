@@ -18,7 +18,7 @@ import (
 // test on error.
 func openLive(t *testing.T, path string, opts Options) *sqlite.DB {
 	t.Helper()
-	db, err := Open(sqlite.Config{Path: path}, opts)
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, opts)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -149,7 +149,7 @@ func TestLiveRejectsForeignFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "raw.db")
 
 	// Create a plain (uncompressed) SQLite database.
-	plain, err := sqlite.Open(sqlite.Config{Path: path})
+	plain, err := sqlite.Open(context.Background(), sqlite.Config{Path: path})
 	if err != nil {
 		t.Fatalf("open plain: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestLiveRejectsForeignFile(t *testing.T) {
 	before := fileSize(t, path)
 
 	// Open must refuse it rather than treat it as a container and clobber it.
-	db, err := Open(sqlite.Config{Path: path}, Options{})
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{})
 	if err == nil {
 		db.Close()
 		t.Fatalf("Open on a raw .db succeeded; want a no-clobber rejection")

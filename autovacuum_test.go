@@ -35,7 +35,7 @@ func growThenFree(t *testing.T, db *DB) {
 }
 
 func TestConfigAutoVacuumIncrementalFresh(t *testing.T) {
-	db, err := Open(Config{
+	db, err := Open(context.Background(), Config{
 		Path:    filepath.Join(t.TempDir(), "av.db"),
 		Pragmas: Pragmas{JournalMode: JournalWAL, AutoVacuum: AutoVacuumIncremental},
 	})
@@ -63,7 +63,7 @@ func TestConfigAutoVacuumIncrementalFresh(t *testing.T) {
 }
 
 func TestSetAutoVacuumConvertsExisting(t *testing.T) {
-	db, err := Open(Config{
+	db, err := Open(context.Background(), Config{
 		Path:    filepath.Join(t.TempDir(), "conv.db"),
 		Pragmas: Pragmas{JournalMode: JournalWAL}, // no auto_vacuum → NONE
 	})
@@ -91,7 +91,7 @@ func TestSetAutoVacuumConvertsExisting(t *testing.T) {
 }
 
 func TestSetAutoVacuumInvalid(t *testing.T) {
-	db, err := Open(Config{Path: filepath.Join(t.TempDir(), "x.db")})
+	db, err := Open(context.Background(), Config{Path: filepath.Join(t.TempDir(), "x.db")})
 	if err != nil {
 		t.Fatal(err)
 	}

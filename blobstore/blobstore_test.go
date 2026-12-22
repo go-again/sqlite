@@ -856,7 +856,7 @@ func pragmaIntDB(t *testing.T, db *sqlite.DB, pragma string) int {
 
 func TestVacuumOnDelete(t *testing.T) {
 	skipUnderRace(t)
-	db, err := sqlite.Open(sqlite.Config{
+	db, err := sqlite.Open(context.Background(), sqlite.Config{
 		Path:    filepath.Join(t.TempDir(), "vac.db"),
 		Pragmas: sqlite.Pragmas{JournalMode: sqlite.JournalWAL, AutoVacuum: sqlite.AutoVacuumIncremental},
 	})

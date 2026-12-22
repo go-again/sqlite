@@ -14,6 +14,7 @@ package vault
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"errors"
@@ -64,7 +65,13 @@ type VFS struct {
 	// mainOpenErr is the error of the last failed main-DB open (guarded by
 	// cipherMu). SQLite reduces it to a result code, so Open returns it from
 	// here — ErrNoIdentity, ErrWrongKey and the like stay testable with errors.Is.
-	mainOpenErr      error
+	mainOpenErr error
+	// openCtx is the context of the [Open] call establishing the first
+	// connection, set only for that call's duration (guarded by cipherMu): the
+	// main-DB open checks it between the reads that load the container, so a
+	// cancelled Open stops there. Nil at any other time, so no caller's
+	// context outlives its Open.
+	openCtx          context.Context
 	preserveNewFiles bool
 	preserve         *preservedKey
 
@@ -102,13 +109,14 @@ func (v *VFS) Close() error {
 func (v *VFS) Open(name string, flags vfs.OpenFlags) (vfs.File, vfs.OpenFlags, error) {
 	if flags.Has(vfs.OpenMainDB) {
 		kc := v.keyCfg
+		v.cipherMu.Lock()
+		kc.ctx = v.openCtx
 		if v.preserveNewFiles {
 			// Seal a VACUUM INTO target to the source's key/membership: nil on the first
 			// (source) open, set afterward, so initCipherForCreate preserves it.
-			v.cipherMu.Lock()
 			kc.preserve = v.preserve
-			v.cipherMu.Unlock()
 		}
+		v.cipherMu.Unlock()
 		f, err := openMain(name, flags, v.blockSize, v.pageSize, v.segEntries, v.codec, kc)
 		if err != nil {
 			v.cipherMu.Lock()
@@ -255,6 +263,9 @@ func requireOnDiskPath(cfg sqlite.Config) error {
 //   - existing non-container (e.g. a raw .db someone pointed us at): rejected,
 //     so the file is never clobbered.
 func openMain(path string, flags vfs.OpenFlags, blockSize, pageSize, segEntries uint64, codec Compression, kc keyConfig) (*mainFile, error) {
+	if err := kc.interrupted(); err != nil {
+		return nil, fmt.Errorf("vault: open %q: %w", path, err)
+	}
 	containers.mu.Lock()
 	defer containers.mu.Unlock()
 
@@ -343,6 +354,24 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 
 	c := &container{back: back, blockSize: cfgBlockSize, pageSize: cfgPageSize, segEntries: cfgSegEntries, codec: codec, readOnly: readOnly, anchor: kc.anchor}
 
+	// kc.ctx (an [Open] in progress) is checked between the steps that read an
+	// existing container; each step runs to completion once begun. An empty file's
+	// initialisation is never interrupted, so a cancelled open does not leave
+	// behind a file it created but did not initialise.
+	interrupted := func() error {
+		if size == 0 {
+			return nil
+		}
+		if err := kc.interrupted(); err != nil {
+			_ = back.Close()
+			return err
+		}
+		return nil
+	}
+	if err := interrupted(); err != nil {
+		return nil, err
+	}
+
 	// The external replay floor (if any). Loaded once: it gates an empty file
 	// (truncation/rollback to before any commit) here, and the committed generation
 	// of a real container after its signed root is verified below.
@@ -354,6 +383,10 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 			return nil, fmt.Errorf("vault: replay anchor load: %w", err)
 		}
 		anchorFloor = f
+	}
+
+	if err := interrupted(); err != nil {
+		return nil, err
 	}
 
 	if size == 0 {
@@ -420,6 +453,9 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 
 	// Resolve the cipher (a raw key, or unwrap a keyslot) now that the block size
 	// is known; reserve the keyslot block in the allocator below.
+	if err := interrupted(); err != nil {
+		return nil, err
+	}
 	keyslotBlocks, err := c.resolveCipherForOpen(kc, sb, size)
 	if err != nil {
 		_ = back.Close()
@@ -470,6 +506,9 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 
 		// Read, verify, and decrypt the segment index (the canary catches a wrong
 		// key; in authenticated mode the superblock-signed dirHash covers it).
+		if err := interrupted(); err != nil {
+			return nil, err
+		}
 		idxBuf := make([]byte, uint64(sb.dirBlocks)*c.blockSize)
 		if _, err := back.ReadAt(idxBuf, int64(sb.dirOffset)); err != nil {
 			_ = back.Close()
@@ -521,6 +560,9 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 			d := segIndex[s]
 			if d.physOffset == 0 {
 				continue // an all-sparse segment: its entries stay zero
+			}
+			if err := interrupted(); err != nil {
+				return nil, err
 			}
 			span := uint64(d.blocks) * c.blockSize
 			if d.physOffset%c.blockSize != 0 || d.blocks == 0 || d.physOffset+span < d.physOffset || d.physOffset+span > uint64(size) {
@@ -808,7 +850,7 @@ func NewVFS(opts Options) (*VFS, error) {
 // Open opens cfg.Path as a database that stays compressed on disk, queried
 // in place and durable per transaction (the ZIPVFS use case), pure Go.
 //
-//	db, err := vault.Open(sqlite.Config{Path: "app.db.az"}, vault.Options{})
+//	db, err := vault.Open(ctx, sqlite.Config{Path: "app.db.az"}, vault.Options{})
 //	if err != nil { ... }
 //	defer db.Close()
 //
@@ -819,40 +861,87 @@ func NewVFS(opts Options) (*VFS, error) {
 // writer). Open sets the page size to match the container, disables mmap,
 // defaults a busy timeout, and selects a rollback journal (WAL needs the
 // shared-memory capability and is a later increment, so a WAL request is
-// overridden). cfg.VFS must be empty and the path must be on disk.
+// overridden). cfg.VFS must be empty and the path must be on disk. A
+// cfg.VFSCloser the caller sets is kept: Open closes it on every error return,
+// and the returned handle's Close closes it after unregistering the VFS.
 //
-// Open is distinct from the snapshot [OpenSnapshot]: Open trades per-transaction
-// durability and an at-rest-only footprint for simplicity (a plaintext working
-// copy, recompressed at Close); Open keeps the on-disk file compressed
-// throughout and never materialises the whole database in the clear.
-func Open(cfg sqlite.Config, opts Options) (*sqlite.DB, error) {
+// ctx bounds the open only: no deadline is added, and neither the returned
+// handle nor the VFS keeps ctx, so connections the pool opens later never see
+// it. A ctx that is already done makes Open return before it registers the VFS
+// or creates the file, with an error matching ctx.Err(). After that, ctx is
+// checked:
+//   - before the first connection is made, and by the ping that confirms it
+//     (see [gosqlite.org.Open]);
+//   - while that connection opens the container — before the file is opened
+//     and, for an existing container, before the replay anchor is loaded,
+//     before the superblocks are read, before the key is resolved, before the
+//     segment index is read, and before each directory segment is read;
+//   - by the statements that set the auto_vacuum and journal mode after the
+//     open, which ctx interrupts as it would any statement.
+//
+// Not interruptible once begun: a single read of the container, the key
+// resolution (a keyslot unwrap), the anchor's LoadGeneration, a new file's
+// initialisation (key generation, keyslot and first commit), and SQLite's own
+// work inside the connection open after the container has loaded (reading the
+// header, applying the connection PRAGMAs, rolling back a hot journal). An
+// error caused by ctx matches ctx.Err() with [errors.Is]; every other failed
+// main-database open still returns the container's own error (ErrWrongKey,
+// ErrNoIdentity and the rest).
+//
+// Open is distinct from the snapshot [OpenSnapshot]: OpenSnapshot trades
+// per-transaction durability and an at-rest-only footprint for simplicity (a
+// plaintext working copy, recompressed at Close); Open keeps the on-disk file
+// compressed throughout and never materialises the whole database in the clear.
+func Open(ctx context.Context, cfg sqlite.Config, opts Options) (*sqlite.DB, error) {
 	if err := requireOnDiskPath(cfg); err != nil {
+		closeCallerCloser(cfg.VFSCloser)
 		return nil, err
 	}
-	return openThroughVault(cfg, opts, false)
+	return openThroughVault(ctx, ctx, cfg, opts, false)
 }
 
 // openThroughVault registers a vault VFS for opts, wires it into cfg with the
 // standard pragmas (page size, no mmap, a default busy timeout and journal), and
-// opens the database. preserveNewFiles makes a NEW main-DB file created through the
-// VFS — a VACUUM INTO target — seal to the first-opened database's key and
-// membership; only [CompactLogical] sets it. The caller has already validated cfg.
-func openThroughVault(cfg sqlite.Config, opts Options, preserveNewFiles bool) (*sqlite.DB, error) {
+// opens the database under ctx; the auto_vacuum and journal_mode statements that
+// follow the open run under setupCtx ([Open] passes ctx for both). preserveNewFiles
+// makes a NEW main-DB file created through the VFS — a VACUUM INTO target — seal to
+// the first-opened database's key and membership; only [CompactLogical] sets it. The
+// caller has already validated cfg. cfg.VFSCloser, if set, is closed on every error
+// return and otherwise after the VFS when the handle closes.
+func openThroughVault(ctx, setupCtx context.Context, cfg sqlite.Config, opts Options, preserveNewFiles bool) (*sqlite.DB, error) {
+	callerCloser := cfg.VFSCloser
 	// journal_mode and auto_vacuum are taken out of cfg below and run as SQL
 	// text after the open, outside sqlite.Open's own check, so validate the
 	// whole set here, before anything is registered or opened: a value such as
 	// "delete; DROP TABLE t" must fail, not run.
 	if err := cfg.Pragmas.Validate(); err != nil {
+		closeCallerCloser(callerCloser)
 		return nil, fmt.Errorf("vault: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		closeCallerCloser(callerCloser)
+		return nil, fmt.Errorf("vault: open: %w", err)
 	}
 	v, err := NewVFS(opts)
 	if err != nil {
+		closeCallerCloser(callerCloser)
 		return nil, err
 	}
 	v.preserveNewFiles = preserveNewFiles
+	// Let the first connection's container load see ctx, and drop it before
+	// returning so connections opened later never do.
+	v.cipherMu.Lock()
+	v.openCtx = ctx
+	v.cipherMu.Unlock()
+	defer func() {
+		v.cipherMu.Lock()
+		v.openCtx = nil
+		v.cipherMu.Unlock()
+	}()
 
 	cfg.VFS = v.name
-	cfg.VFSCloser = v
+	closer := chainClosers(v, callerCloser)
+	cfg.VFSCloser = closer
 	// The container serves whole logical pages of v.pageSize, so SQLite MUST use that
 	// page_size — otherwise every SQLite write is a sub-page read-modify-write of a
 	// container slot, and the page-number addressing the cipher and the freelist reader
@@ -881,7 +970,7 @@ func openThroughVault(cfg sqlite.Config, opts Options, preserveNewFiles bool) (*
 	extra["mmap_size"] = "0"
 	cfg.Pragmas.Extra = extra
 
-	db, err := sqlite.Open(cfg)
+	db, err := sqlite.Open(ctx, cfg)
 	if err != nil {
 		// SQLite reports a failed main-DB open as a bare result code; return the
 		// container's own error instead, so callers can match ErrNoIdentity,
@@ -893,7 +982,7 @@ func openThroughVault(cfg sqlite.Config, opts Options, preserveNewFiles bool) (*
 		v.cipherMu.Unlock()
 		// sqlite.Open closes cfg.VFSCloser on its error paths; Close again
 		// defensively (idempotent) in case it didn't.
-		_ = v.Close()
+		_ = closer.Close()
 		return nil, err
 	}
 	// Skip the header-writing setup pragmas on a read-only open: both auto_vacuum and
@@ -914,7 +1003,7 @@ func openThroughVault(cfg sqlite.Config, opts Options, preserveNewFiles bool) (*
 		}
 		setup = append(setup, "PRAGMA journal_mode = "+string(journal))
 		for _, p := range setup {
-			if _, err := db.Exec(p); err != nil {
+			if _, err := db.ExecContext(setupCtx, p); err != nil {
 				_ = db.Close()
 				return nil, fmt.Errorf("vault: %s: %w", p, err)
 			}

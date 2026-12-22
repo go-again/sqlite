@@ -13,10 +13,12 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"time"
 
 	sqlite "gosqlite.org"
 )
@@ -34,7 +36,11 @@ func main() {
 func demoPlain(dbPath string) {
 	fmt.Println("=== Plain database via sqlite.Config ===")
 
-	db, err := sqlite.Open(sqlite.Config{
+	// The context bounds the open — the file open and the first
+	// connection's ping — and nothing after it.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	db, err := sqlite.Open(ctx, sqlite.Config{
 		Path:         dbPath,
 		Pragmas:      sqlite.RecommendedPragmas(), // WAL + busy_timeout=5s + foreign_keys
 		MaxOpenConns: 4,

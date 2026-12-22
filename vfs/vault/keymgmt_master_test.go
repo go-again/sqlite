@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"strconv"
@@ -15,7 +16,7 @@ import (
 func makeMasterDB(t *testing.T, masters []keyring.MasterRecipient, signWith keyring.MasterIdentity, members []keyring.Recipient) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "master.dbz")
-	db, err := Open(sqlite.Config{Path: path}, Options{Masters: masters, SignWith: signWith, Recipients: members})
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Masters: masters, SignWith: signWith, Recipients: members})
 	if err != nil {
 		t.Fatalf("create master db: %v", err)
 	}
@@ -36,7 +37,7 @@ func makeMasterDB(t *testing.T, masters []keyring.MasterRecipient, signWith keyr
 // openCountTrusting opens with an identity while pinning trusted masters, so the
 // keyslot signature is verified.
 func openCountTrusting(path string, id keyring.Identity, trusted []keyring.MasterRecipient) (int, error) {
-	db, err := Open(sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{id}, Masters: trusted})
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{id}, Masters: trusted})
 	if err != nil {
 		return 0, err
 	}

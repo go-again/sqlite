@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -20,9 +21,20 @@ import (
 // file, just like a plain [gosqlite.org.Open]. For a database queried while it
 // stays compressed in place, durable per transaction, use [Open] instead.
 //
-//	db, err := vault.OpenSnapshot(sqlite.Config{Path: "app.db.az"}, vault.Options{})
+//	db, err := vault.OpenSnapshot(ctx, sqlite.Config{Path: "app.db.az"}, vault.Options{})
 //	if err != nil { ... }
 //	defer db.Close()
+//
+// ctx bounds the open only: no deadline is added, and the returned handle does
+// not keep ctx — the recompression at Close runs without it. A ctx that is
+// already done makes OpenSnapshot return before it creates the working
+// directory or anything else, with an error matching ctx.Err(). Inflation
+// checks ctx between chunks, on both the decompress and the raw-copy path; if
+// ctx ends there, the working directory is removed, cfg.Path is left exactly as
+// it was, and the error matches ctx.Err(). ctx then governs the first
+// connection to the working copy the way [gosqlite.org.Open] describes. A
+// single chunk's read, decompression and write, and the final fsync of the
+// working copy, run to completion once begun.
 //
 // The durable artifact is the compressed snapshot written at Close, so
 // durability is per-session, not per-transaction: a crash while the database
@@ -34,10 +46,18 @@ import (
 //
 // cfg.Path is required and must be on disk; an in-memory cfg (Path
 // [gosqlite.org.InMemory] or Mode [gosqlite.org.ModeMemory]) is rejected, and
-// cfg.VFS must be empty.
-func OpenSnapshot(cfg sqlite.Config, opts Options) (*sqlite.DB, error) {
+// cfg.VFS must be empty. A cfg.VFSCloser the caller sets is kept: OpenSnapshot
+// closes it on every error return, and the returned handle's Close closes it
+// after the recompression.
+func OpenSnapshot(ctx context.Context, cfg sqlite.Config, opts Options) (*sqlite.DB, error) {
+	callerCloser := cfg.VFSCloser
 	if err := requireOnDiskPath(cfg); err != nil {
+		closeCallerCloser(callerCloser)
 		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		closeCallerCloser(callerCloser)
+		return nil, fmt.Errorf("vault: open snapshot: %w", err)
 	}
 	// Fail fast if the destination directory is missing: otherwise the session
 	// would open fine (the working copy lives elsewhere) and only fail at Close
@@ -45,20 +65,24 @@ func OpenSnapshot(cfg sqlite.Config, opts Options) (*sqlite.DB, error) {
 	// error many callers ignore.
 	destDir := filepath.Dir(cfg.Path)
 	if fi, err := os.Stat(destDir); err != nil {
+		closeCallerCloser(callerCloser)
 		return nil, fmt.Errorf("vault: destination directory %q is not accessible: %w", destDir, err)
 	} else if !fi.IsDir() {
+		closeCallerCloser(callerCloser)
 		return nil, fmt.Errorf("vault: destination parent %q is not a directory", destDir)
 	}
 
 	dest := cfg.Path
 	workDir, err := os.MkdirTemp(opts.TempDir, "gosqlite-compress-")
 	if err != nil {
+		closeCallerCloser(callerCloser)
 		return nil, fmt.Errorf("vault: create working dir: %w", err)
 	}
 	workPath := filepath.Join(workDir, "data.db")
 
-	if err := inflate(dest, workPath, opts.MaxInflatedSize); err != nil {
+	if err := inflate(ctx, dest, workPath, opts.MaxInflatedSize); err != nil {
 		os.RemoveAll(workDir)
+		closeCallerCloser(callerCloser)
 		return nil, err
 	}
 
@@ -71,13 +95,14 @@ func OpenSnapshot(cfg sqlite.Config, opts Options) (*sqlite.DB, error) {
 	}
 
 	cfg.Path = workPath
-	cfg.VFSCloser = rc
-	db, err := sqlite.Open(cfg)
+	closer := chainClosers(rc, callerCloser)
+	cfg.VFSCloser = closer
+	db, err := sqlite.Open(ctx, cfg)
 	if err != nil {
 		// sqlite.Open closes cfg.VFSCloser on its error paths; rc is still
 		// unarmed, so that only removes the working dir and leaves dest
 		// untouched. Close again defensively (idempotent) in case it didn't.
-		_ = rc.Close()
+		_ = closer.Close()
 		return nil, err
 	}
 	// Arm only after a successful open, so the recompress never fires for a
@@ -90,7 +115,11 @@ func OpenSnapshot(cfg sqlite.Config, opts Options) (*sqlite.DB, error) {
 //   - missing or empty dest      → leave workPath absent (SQLite creates a fresh DB)
 //   - raw SQLite database at dest → copy it (adopted; becomes compressed on Close)
 //   - otherwise                  → treat dest as a compressed frame and decompress it
-func inflate(dest, workPath string, max int64) error {
+//
+// Both copies check ctx between chunks; a ctx that ends stops them with an error
+// matching ctx.Err(), leaving a partial working copy for the caller to remove.
+// dest is only ever read.
+func inflate(ctx context.Context, dest, workPath string, max int64) error {
 	f, err := os.Open(dest)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil // fresh database
@@ -118,13 +147,23 @@ func inflate(dest, workPath string, max int64) error {
 	}
 	defer out.Close()
 
+	src := ctxReader{ctx: ctx, r: f}
+	dst := ctxWriter{ctx: ctx, w: out}
 	if looksLikeSQLite(hdr[:n]) {
-		if _, err := io.Copy(out, f); err != nil {
+		// The wrappers hide the files' own fast copy paths, so copy in large
+		// chunks; ctx is checked once per chunk.
+		if _, err := io.CopyBuffer(dst, src, make([]byte, inflateCopyChunk)); err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+				return fmt.Errorf("vault: inflate %q: %w", dest, ctxErr)
+			}
 			return fmt.Errorf("vault: copy %q: %w", dest, err)
 		}
 	} else {
-		dn, err := decompressStream(out, f, max)
+		dn, err := decompressStream(dst, src, max)
 		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+				return fmt.Errorf("vault: inflate %q: %w", dest, ctxErr)
+			}
 			return fmt.Errorf("vault: %q is neither a compressed nor a SQLite database: %w", dest, err)
 		}
 		if dn == 0 {
@@ -137,6 +176,9 @@ func inflate(dest, workPath string, max int64) error {
 	}
 	return out.Sync()
 }
+
+// inflateCopyChunk is the copy size inflate uses when it adopts a raw database.
+const inflateCopyChunk = 1 << 20
 
 // recompressor is the cfg.VFSCloser that rewrites the compressed file when the
 // database handle is closed. It is closed by DB.Close after the pool drains
@@ -192,7 +234,9 @@ func (rc *recompressor) Close() error {
 // single working file is self-contained before it is compressed. It is a
 // no-op outside WAL mode.
 func consolidate(path string) error {
-	db, err := sqlite.Open(sqlite.Config{Path: path})
+	ctx, cancel := boundedOpenContext()
+	defer cancel()
+	db, err := sqlite.Open(ctx, sqlite.Config{Path: path})
 	if err != nil {
 		return err
 	}

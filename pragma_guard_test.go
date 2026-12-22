@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"net/url"
@@ -132,7 +133,7 @@ func TestPragmaInjectionBlocked(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "x.db")
 			seedTable(t, path)
-			db, err := Open(Config{Path: path, Pragmas: p})
+			db, err := Open(context.Background(), Config{Path: path, Pragmas: p})
 			if err == nil {
 				db.Close()
 			}

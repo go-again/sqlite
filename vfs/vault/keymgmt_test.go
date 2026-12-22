@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"context"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -16,7 +17,7 @@ const kmMarker = "KEYMGMT_SECRET_VALUE"
 func makeRecipientsDB(t *testing.T, recipients ...keyring.Recipient) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "km.dbz")
-	db, err := Open(sqlite.Config{Path: path}, Options{Recipients: recipients})
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Recipients: recipients})
 	if err != nil {
 		t.Fatalf("create recipients db: %v", err)
 	}
@@ -38,7 +39,7 @@ func makeRecipientsDB(t *testing.T, recipients ...keyring.Recipient) string {
 // count (or the error from the first access, where a non-matching identity
 // surfaces).
 func openCountAs(path string, id keyring.Identity) (int, error) {
-	db, err := Open(sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{id}})
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{id}})
 	if err != nil {
 		return 0, err
 	}
@@ -117,7 +118,7 @@ func TestKeyMgmtErrors(t *testing.T) {
 
 	t.Run("raw-key database", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "raw.dbz")
-		db, err := Open(sqlite.Config{Path: path}, Options{Key: make([]byte, 32)})
+		db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Key: make([]byte, 32)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -132,7 +133,7 @@ func TestKeyMgmtErrors(t *testing.T) {
 
 	t.Run("open database", func(t *testing.T) {
 		path := makeRecipientsDB(t, aliceR)
-		db, err := Open(sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{aliceID}})
+		db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{aliceID}})
 		if err != nil {
 			t.Fatal(err)
 		}

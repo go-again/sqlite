@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -21,7 +22,7 @@ func TestMembers(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "members.db")
-	db, err := Open(sqlite.Config{Path: path}, Options{
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{
 		Masters:    []keyring.MasterRecipient{admin},
 		SignWith:   adminID,
 		Recipients: []keyring.Recipient{member},
@@ -80,7 +81,7 @@ func TestMembersRawKeyDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "rawkey.db")
-	db, err := Open(sqlite.Config{Path: path}, Options{Key: randKey(t)})
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Key: randKey(t)})
 	if err != nil {
 		t.Fatal(err)
 	}

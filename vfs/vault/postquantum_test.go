@@ -2,6 +2,7 @@ package vault
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
@@ -64,7 +65,7 @@ func TestPostQuantumMigrationEndToEnd(t *testing.T) {
 	}
 
 	pqMember, pqMemberID, _ := keyring.GeneratePostQuantum()
-	_, err = Open(sqlite.Config{Path: filepath.Join(t.TempDir(), "mixed.dbz")}, Options{Masters: trusted, SignWith: classicMasterID, Recipients: []keyring.Recipient{pqMember}})
+	_, err = Open(context.Background(), sqlite.Config{Path: filepath.Join(t.TempDir(), "mixed.dbz")}, Options{Masters: trusted, SignWith: classicMasterID, Recipients: []keyring.Recipient{pqMember}})
 	if !errors.Is(err, keyring.ErrMixedPostQuantum) {
 		t.Fatalf("create with a classic master and a post-quantum member: %v, want ErrMixedPostQuantum", err)
 	}

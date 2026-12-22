@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"context"
 	"crypto/rand"
 	"path/filepath"
 	"testing"
@@ -45,7 +46,7 @@ func BenchmarkEncryptedWAL(b *testing.B) {
 			for n := 0; n < b.N; n++ {
 				b.StopTimer()
 				path := filepath.Join(b.TempDir(), "v.db")
-				db, err := Open(sqlite.Config{Path: path, Pragmas: sqlite.Pragmas{
+				db, err := Open(context.Background(), sqlite.Config{Path: path, Pragmas: sqlite.Pragmas{
 					JournalMode: sqlite.JournalWAL, Extra: map[string]string{"synchronous": "OFF"},
 				}}, opts)
 				if err != nil {

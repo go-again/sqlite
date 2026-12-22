@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 
@@ -73,7 +74,7 @@ func BenchmarkMatrix(b *testing.B) {
 // live VFS's page size for benchmarking.
 func openCompressBench(b *testing.B, path string, opts Options) *sqlite.DB {
 	b.Helper()
-	db, err := Open(sqlite.Config{Path: path}, opts)
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, opts)
 	if err != nil {
 		b.Fatalf("open compress: %v", err)
 	}
@@ -88,7 +89,7 @@ func openCryptoBench(b *testing.B, path string, cipher crypto.Cipher, keyLen int
 	if err != nil {
 		b.Fatalf("crypto.New: %v", err)
 	}
-	db, err := sqlite.Open(sqlite.Config{
+	db, err := sqlite.Open(context.Background(), sqlite.Config{
 		Path:         path,
 		VFS:          name,
 		VFSCloser:    fs,

@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -42,7 +43,7 @@ func TestAnchorRejectsRollback(t *testing.T) {
 	opts := func() Options { return Options{Key: key, Authenticate: true, Anchor: anchor} }
 
 	// Session 1: create + write; the anchor records this generation.
-	db, err := Open(sqlite.Config{Path: path}, opts())
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, opts())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +68,7 @@ func TestAnchorRejectsRollback(t *testing.T) {
 	}
 
 	// Session 2: advance the database (and the anchor) past the snapshot.
-	db2, err := Open(sqlite.Config{Path: path}, opts())
+	db2, err := Open(context.Background(), sqlite.Config{Path: path}, opts())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +89,7 @@ func TestAnchorRejectsRollback(t *testing.T) {
 	if err := os.WriteFile(path, snap, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rdb, err := Open(sqlite.Config{Path: path}, opts())
+	rdb, err := Open(context.Background(), sqlite.Config{Path: path}, opts())
 	if err == nil {
 		var n int
 		if qerr := rdb.QueryRow(`SELECT count(*) FROM t`).Scan(&n); qerr == nil {
@@ -106,7 +107,7 @@ func TestAnchorAdvancesAndReopens(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "fwd.db")
 	opts := Options{Key: key, Authenticate: true, Anchor: anchor}
 
-	db, err := Open(sqlite.Config{Path: path}, opts)
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +116,7 @@ func TestAnchorAdvancesAndReopens(t *testing.T) {
 	}
 	_ = db.Close()
 
-	db2, err := Open(sqlite.Config{Path: path}, opts)
+	db2, err := Open(context.Background(), sqlite.Config{Path: path}, opts)
 	if err != nil {
 		t.Fatalf("forward reopen rejected: %v", err)
 	}
@@ -134,7 +135,7 @@ func TestAnchorRejectsTruncateToEmpty(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "trunc.db")
 	opts := Options{Key: key, Authenticate: true, Anchor: anchor}
 
-	db, err := Open(sqlite.Config{Path: path}, opts)
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +147,7 @@ func TestAnchorRejectsTruncateToEmpty(t *testing.T) {
 	if err := os.WriteFile(path, nil, 0o600); err != nil { // truncate to empty
 		t.Fatal(err)
 	}
-	if rdb, err := Open(sqlite.Config{Path: path}, opts); err == nil {
+	if rdb, err := Open(context.Background(), sqlite.Config{Path: path}, opts); err == nil {
 		var n int
 		if qerr := rdb.QueryRow(`SELECT count(*) FROM t`).Scan(&n); qerr == nil {
 			t.Error("truncated-to-empty database opened and read; want rejection")
@@ -160,7 +161,7 @@ func TestAnchorRejectsTruncateToEmpty(t *testing.T) {
 func TestAnchorRequiresAuth(t *testing.T) {
 	key := randKey(t)
 	path := filepath.Join(t.TempDir(), "noauth.db")
-	if _, err := Open(sqlite.Config{Path: path}, Options{Key: key, Anchor: &memAnchor{}}); err == nil {
+	if _, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Key: key, Anchor: &memAnchor{}}); err == nil {
 		t.Fatal("Anchor without authenticated mode: want an error")
 	}
 }

@@ -2,6 +2,7 @@ package vault
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -36,7 +37,7 @@ func TestLiveEncryptionRoundTrip(t *testing.T) {
 			}
 			opts := Options{Key: key, Cipher: tc.cipher}
 
-			db, err := Open(sqlite.Config{Path: path}, opts)
+			db, err := Open(context.Background(), sqlite.Config{Path: path}, opts)
 			if err != nil {
 				t.Fatalf("open encrypted: %v", err)
 			}
@@ -53,7 +54,7 @@ func TestLiveEncryptionRoundTrip(t *testing.T) {
 			}
 
 			// Reopen with the key: rows intact.
-			db2, err := Open(sqlite.Config{Path: path}, opts)
+			db2, err := Open(context.Background(), sqlite.Config{Path: path}, opts)
 			if err != nil {
 				t.Fatalf("reopen with key: %v", err)
 			}
@@ -80,12 +81,12 @@ func TestLiveEncryptionRoundTrip(t *testing.T) {
 			}
 
 			// No key, or the wrong key, must fail to open.
-			if db3, err := Open(sqlite.Config{Path: path}, Options{}); err == nil {
+			if db3, err := Open(context.Background(), sqlite.Config{Path: path}, Options{}); err == nil {
 				_ = db3.Close()
 				t.Error("reopen without a key: want error")
 			}
 			wrong := make([]byte, tc.keyLen)
-			if db4, err := Open(sqlite.Config{Path: path}, Options{Key: wrong, Cipher: tc.cipher}); err == nil {
+			if db4, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Key: wrong, Cipher: tc.cipher}); err == nil {
 				_ = db4.Close()
 				t.Error("reopen with the wrong key: want error")
 			}
@@ -169,7 +170,7 @@ func TestLiveEncryptionWAL(t *testing.T) {
 	cfg := sqlite.Config{Path: path}
 	cfg.Pragmas.JournalMode = sqlite.JournalWAL
 
-	db, err := Open(cfg, opts)
+	db, err := Open(context.Background(), cfg, opts)
 	if err != nil {
 		t.Fatalf("open encrypted WAL: %v", err)
 	}
@@ -198,7 +199,7 @@ func TestLiveEncryptionWAL(t *testing.T) {
 	}
 
 	// Reopen with the key: rows intact.
-	db2, err := Open(cfg, opts)
+	db2, err := Open(context.Background(), cfg, opts)
 	if err != nil {
 		t.Fatalf("reopen encrypted WAL: %v", err)
 	}
@@ -224,7 +225,7 @@ func TestLiveEncryptionRecipients(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "rcpt.dbz")
 
-	db, err := Open(sqlite.Config{Path: path}, Options{Recipients: []keyring.Recipient{aliceR, bobR}})
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Recipients: []keyring.Recipient{aliceR, bobR}})
 	if err != nil {
 		t.Fatalf("create to recipients: %v", err)
 	}
@@ -242,7 +243,7 @@ func TestLiveEncryptionRecipients(t *testing.T) {
 
 	// Either identity opens it independently.
 	for name, id := range map[string]keyring.Identity{"alice": aliceID, "bob": bobID} {
-		db, err := Open(sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{id}})
+		db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{id}})
 		if err != nil {
 			t.Fatalf("open as %s: %v", name, err)
 		}
@@ -256,11 +257,11 @@ func TestLiveEncryptionRecipients(t *testing.T) {
 
 	// An unlisted identity, or none, cannot.
 	_, eveID, _ := keyring.GeneratePostQuantum()
-	if db, err := Open(sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{eveID}}); err == nil {
+	if db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{eveID}}); err == nil {
 		_ = db.Close()
 		t.Error("open with an unlisted identity: want error")
 	}
-	if db, err := Open(sqlite.Config{Path: path}, Options{}); err == nil {
+	if db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{}); err == nil {
 		_ = db.Close()
 		t.Error("open with no identity: want error")
 	}
@@ -278,7 +279,7 @@ func TestRegistryKeyReuse(t *testing.T) {
 	_, eveID, _ := keyring.GeneratePostQuantum()
 	path := filepath.Join(t.TempDir(), "shared.dbz")
 
-	db1, err := Open(sqlite.Config{Path: path}, Options{Recipients: []keyring.Recipient{aliceR}})
+	db1, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Recipients: []keyring.Recipient{aliceR}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +294,7 @@ func TestRegistryKeyReuse(t *testing.T) {
 		"no identity":    {},
 		"wrong identity": {Identities: []keyring.Identity{eveID}},
 	} {
-		db, err := Open(sqlite.Config{Path: path}, opts)
+		db, err := Open(context.Background(), sqlite.Config{Path: path}, opts)
 		if err != nil {
 			continue // rejected at open (the eager first connection) — good
 		}
@@ -306,7 +307,7 @@ func TestRegistryKeyReuse(t *testing.T) {
 	}
 
 	// The right identity shares it.
-	db2, err := Open(sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{aliceID}})
+	db2, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{aliceID}})
 	if err != nil {
 		t.Fatal(err)
 	}

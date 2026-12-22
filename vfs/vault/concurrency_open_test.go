@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"context"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -20,7 +21,7 @@ func TestConcurrentColdOpensEncrypted(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "coldopen.db")
 
 	// Seed once, then close so the pool is fully cold.
-	seed, err := Open(sqlite.Config{Path: path}, Options{Key: key})
+	seed, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Key: key})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +32,7 @@ func TestConcurrentColdOpensEncrypted(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	db, err := Open(sqlite.Config{Path: path}, Options{Key: key})
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Key: key})
 	if err != nil {
 		t.Fatal(err)
 	}

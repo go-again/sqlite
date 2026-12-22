@@ -10,6 +10,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"fmt"
 	"io"
@@ -39,7 +40,7 @@ func main() {
 	// one emits a structured event per io-method invocation.
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	db, err := crypto.Open(
-		sqlite.Config{Path: dbPath, Pragmas: sqlite.RecommendedPragmas()},
+		context.Background(), sqlite.Config{Path: dbPath, Pragmas: sqlite.RecommendedPragmas()},
 		crypto.Options{Key: key, Recorder: crypto.NewSlogRecorder(logger)},
 	)
 	if err != nil {

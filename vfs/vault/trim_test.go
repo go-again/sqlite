@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 	"time"
@@ -12,7 +13,7 @@ import (
 // encrypted WAL container, leaving the data intact and the database writable.
 func TestCheckpoint(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "ckpt.db")
-	db, err := Open(sqlite.Config{
+	db, err := Open(context.Background(), sqlite.Config{
 		Path:    path,
 		Pragmas: sqlite.Pragmas{JournalMode: sqlite.JournalWAL, BusyTimeout: 2 * time.Second},
 	}, Options{Key: randKey(t)})
@@ -120,7 +121,7 @@ func TestContainerTrim(t *testing.T) {
 // physical layout, which TestContainerTrim covers deterministically.)
 func TestTrim(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "trim.db")
-	db, err := Open(sqlite.Config{Path: path}, Options{})
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +152,7 @@ func TestTrim(t *testing.T) {
 	}
 
 	// Durable: reopens intact with the post-trim row.
-	db2, err := Open(sqlite.Config{Path: path}, Options{})
+	db2, err := Open(context.Background(), sqlite.Config{Path: path}, Options{})
 	if err != nil {
 		t.Fatalf("reopen after Trim: %v", err)
 	}
@@ -165,7 +166,7 @@ func TestTrim(t *testing.T) {
 // errors (offline Compact is the closed-file reclaim).
 func TestTrimNotOpen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "closed.db")
-	db, err := Open(sqlite.Config{Path: path}, Options{})
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

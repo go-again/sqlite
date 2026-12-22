@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 
@@ -26,7 +27,7 @@ func TestReadOnlyOpenAfterWAL(t *testing.T) {
 
 			// Read-write open in WAL, write, close — the file's at-rest journal mode is
 			// left as WAL (WAL mode persists in the header).
-			rw, err := Open(sqlite.Config{Path: path, Pragmas: sqlite.Pragmas{JournalMode: sqlite.JournalWAL}}, enc.opts)
+			rw, err := Open(context.Background(), sqlite.Config{Path: path, Pragmas: sqlite.Pragmas{JournalMode: sqlite.JournalWAL}}, enc.opts)
 			if err != nil {
 				t.Fatalf("rw open: %v", err)
 			}
@@ -40,7 +41,7 @@ func TestReadOnlyOpenAfterWAL(t *testing.T) {
 
 			// Read-only reopen: previously failed with SQLITE_READONLY on the
 			// journal_mode pragma; must now open and read.
-			ro, err := Open(sqlite.Config{Path: path, Mode: sqlite.ModeReadOnly}, enc.opts)
+			ro, err := Open(context.Background(), sqlite.Config{Path: path, Mode: sqlite.ModeReadOnly}, enc.opts)
 			if err != nil {
 				t.Fatalf("read-only reopen: %v", err)
 			}

@@ -2,6 +2,7 @@ package vault
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -24,7 +25,7 @@ func TestKeyslotBannerVisible(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "branded.db")
-	db, err := Open(sqlite.Config{Path: path}, Options{Recipients: []keyring.Recipient{aR, bR}})
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Recipients: []keyring.Recipient{aR, bR}})
 	if err != nil {
 		t.Fatal(err)
 	}

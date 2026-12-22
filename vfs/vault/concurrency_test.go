@@ -5,6 +5,7 @@ package vault
 // readers, one writer). Run these under -race.
 
 import (
+	"context"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -16,7 +17,7 @@ import (
 func TestLiveConcurrentReadersAndWriter(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "concurrent.dbz")
 
-	db, err := Open(sqlite.Config{Path: path, MaxOpenConns: 4}, Options{})
+	db, err := Open(context.Background(), sqlite.Config{Path: path, MaxOpenConns: 4}, Options{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -86,7 +87,7 @@ func TestLiveConcurrentReadersAndWriter(t *testing.T) {
 func TestLiveConcurrentWritersSerialize(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "writers.dbz")
 
-	db, err := Open(sqlite.Config{
+	db, err := Open(context.Background(), sqlite.Config{
 		Path:         path,
 		MaxOpenConns: 4,
 		Pragmas:      sqlite.Pragmas{BusyTimeout: 30 * time.Second},
@@ -142,7 +143,7 @@ func TestLiveConcurrentWritersSerialize(t *testing.T) {
 // database must stay consistent.
 func TestReclaimConcurrentWithWrites(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "reclaim-writes.dbz")
-	db, err := Open(sqlite.Config{
+	db, err := Open(context.Background(), sqlite.Config{
 		Path:         path,
 		MaxOpenConns: 4,
 		Pragmas:      sqlite.Pragmas{JournalMode: sqlite.JournalWAL, BusyTimeout: 30 * time.Second},
@@ -204,7 +205,7 @@ func TestReclaimConcurrentWithWrites(t *testing.T) {
 // error rather than panicking or racing the backing teardown.
 func TestReclaimRacesClose(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "reclaim-close.dbz")
-	db, err := Open(sqlite.Config{Path: path, MaxOpenConns: 2}, Options{})
+	db, err := Open(context.Background(), sqlite.Config{Path: path, MaxOpenConns: 2}, Options{})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

@@ -146,7 +146,7 @@ func readBack(path string, who keyring.Identity, id int64) ([]byte, error) {
 // encrypts each block (Options.Level + the recipients' data key), so compression
 // lives in one place rather than per-chunk in the store.
 func withStore(path string, opts vault.Options, fn func(*blobstore.Store) error) error {
-	db, err := vault.Open(sqlite.Config{Path: path, Pragmas: sqlite.RecommendedPragmas()}, opts)
+	db, err := vault.Open(context.Background(), sqlite.Config{Path: path, Pragmas: sqlite.RecommendedPragmas()}, opts)
 	if err != nil {
 		return err
 	}

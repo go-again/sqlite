@@ -10,7 +10,7 @@ import (
 // of sprinkling the magic colon-form through your code:
 //
 //	db, _ := sql.Open("sqlite", sqlite.InMemory)
-//	db, _ := sqlite.Open(sqlite.Config{Path: sqlite.InMemory})
+//	db, _ := sqlite.Open(ctx, sqlite.Config{Path: sqlite.InMemory})
 //
 // For a quicker no-Config entry, see [OpenInMemory]. For an in-memory
 // database shared across multiple connections in the same process,
@@ -51,10 +51,12 @@ type Config struct {
 	VFS string
 
 	// VFSCloser, if set, is closed by [DB.Close] after the connection pool
-	// drains. VFS-providing packages set it so a single db.Close() also
+	// drains, and by [Open] on any error return — Open owns it from the
+	// call. VFS-providing packages set it so a single db.Close() also
 	// tears down the VFS they registered for this database — e.g.
 	// [gosqlite.org/vfs/crypto]'s Open routes its cipher VFS through VFS and
-	// its handle through VFSCloser. Leave nil otherwise.
+	// its handle through VFSCloser, closing a caller's VFSCloser after its
+	// own. Leave nil otherwise.
 	VFSCloser io.Closer
 
 	// Cache routes the SQLite `cache=` URI parameter. Use [CacheShared]

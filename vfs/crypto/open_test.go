@@ -2,6 +2,7 @@ package crypto_test
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -18,7 +19,7 @@ import (
 func TestOpen_RoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	db, err := crypto.Open(
-		sqlite.Config{Path: filepath.Join(dir, "secret.db"), Pragmas: sqlite.RecommendedPragmas()},
+		context.Background(), sqlite.Config{Path: filepath.Join(dir, "secret.db"), Pragmas: sqlite.RecommendedPragmas()},
 		crypto.Options{Key: make([]byte, 32), Cipher: crypto.Adiantum},
 	)
 	if err != nil {
@@ -47,7 +48,7 @@ func TestOpen_KeyDefensiveCopy(t *testing.T) {
 		key[i] = byte(i + 1)
 	}
 	db, err := crypto.Open(
-		sqlite.Config{Path: filepath.Join(dir, "keymut.db")},
+		context.Background(), sqlite.Config{Path: filepath.Join(dir, "keymut.db")},
 		crypto.Options{Key: key},
 	)
 	if err != nil {
@@ -73,7 +74,7 @@ func TestOpen_KeyDefensiveCopy(t *testing.T) {
 func TestOpen_BadKeyLength(t *testing.T) {
 	dir := t.TempDir()
 	_, err := crypto.Open(
-		sqlite.Config{Path: filepath.Join(dir, "badkey.db")},
+		context.Background(), sqlite.Config{Path: filepath.Join(dir, "badkey.db")},
 		crypto.Options{Key: make([]byte, 16), Cipher: crypto.Adiantum}, // Adiantum needs 32
 	)
 	if err == nil {
@@ -87,7 +88,7 @@ func TestOpen_BadKeyLength(t *testing.T) {
 func TestOpen_InvalidCipher(t *testing.T) {
 	dir := t.TempDir()
 	_, err := crypto.Open(
-		sqlite.Config{Path: filepath.Join(dir, "badcipher.db")},
+		context.Background(), sqlite.Config{Path: filepath.Join(dir, "badcipher.db")},
 		crypto.Options{Key: make([]byte, 32), Cipher: crypto.Cipher(99)},
 	)
 	if err == nil {
@@ -100,7 +101,7 @@ func TestOpen_RejectsInMemory(t *testing.T) {
 		{Path: sqlite.InMemory},
 		{Path: "x.db", Mode: sqlite.ModeMemory},
 	} {
-		if _, err := crypto.Open(cfg, crypto.Options{Key: make([]byte, 32)}); err == nil {
+		if _, err := crypto.Open(context.Background(), cfg, crypto.Options{Key: make([]byte, 32)}); err == nil {
 			t.Errorf("Open(%+v): want error for in-memory, got nil", cfg)
 		} else if !strings.Contains(err.Error(), "on-disk") {
 			t.Errorf("Open(%+v): error %q should mention on-disk requirement", cfg, err)
@@ -110,7 +111,7 @@ func TestOpen_RejectsInMemory(t *testing.T) {
 
 func TestOpen_RejectsVFSSet(t *testing.T) {
 	if _, err := crypto.Open(
-		sqlite.Config{Path: "x.db", VFS: "other"},
+		context.Background(), sqlite.Config{Path: "x.db", VFS: "other"},
 		crypto.Options{Key: make([]byte, 32)},
 	); err == nil {
 		t.Error("Open with Config.VFS set: want error, got nil")
@@ -127,7 +128,7 @@ func TestOpen_PageSizeRoundTrip(t *testing.T) {
 	}
 	mk := func() (*sqlite.DB, error) {
 		return crypto.Open(
-			sqlite.Config{Path: path, Pragmas: sqlite.RecommendedPragmas()},
+			context.Background(), sqlite.Config{Path: path, Pragmas: sqlite.RecommendedPragmas()},
 			crypto.Options{Key: key, PageSize: 8192},
 		)
 	}
@@ -160,7 +161,7 @@ func TestOpen_RecorderFires(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	db, err := crypto.Open(
-		sqlite.Config{Path: filepath.Join(dir, "obs.db"), Pragmas: sqlite.RecommendedPragmas()},
+		context.Background(), sqlite.Config{Path: filepath.Join(dir, "obs.db"), Pragmas: sqlite.RecommendedPragmas()},
 		crypto.Options{Key: make([]byte, 32), Recorder: crypto.NewSlogRecorder(logger)},
 	)
 	if err != nil {
@@ -178,7 +179,7 @@ func TestOpen_RecorderFires(t *testing.T) {
 func TestOpen_CloseIdempotent(t *testing.T) {
 	dir := t.TempDir()
 	db, err := crypto.Open(
-		sqlite.Config{Path: filepath.Join(dir, "idem.db")},
+		context.Background(), sqlite.Config{Path: filepath.Join(dir, "idem.db")},
 		crypto.Options{Key: make([]byte, 32)},
 	)
 	if err != nil {

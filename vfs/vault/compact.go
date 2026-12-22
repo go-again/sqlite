@@ -8,6 +8,7 @@ package vault
 // reclaim and backup paths. Both close over one rewrite core.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -124,7 +125,13 @@ func CompactLogical(cfg sqlite.Config, opts Options) error {
 	// key/membership, and rebuild only its live content into the temp container. One
 	// connection so the source open (which captures the key to preserve) precedes the
 	// target create on the same connection.
-	db, err := openThroughVault(cfg, opts, true)
+	// The open keeps the 5-second bound sqlite.Open used to apply to its ping; the
+	// setup statements after it stay unbounded, and a Config.VFSCloser is not
+	// CompactLogical's to close.
+	openCtx, cancel := boundedOpenContext()
+	cfg.VFSCloser = nil
+	db, err := openThroughVault(openCtx, context.Background(), cfg, opts, true)
+	cancel()
 	if err != nil {
 		return err
 	}

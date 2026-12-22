@@ -2,6 +2,7 @@ package vault
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"os"
 	"path/filepath"
@@ -16,7 +17,7 @@ import (
 // the freelist). It returns the path and the post-delete file size.
 func seedBigDelete(t *testing.T, path string, opts Options) int64 {
 	t.Helper()
-	db, err := Open(sqlite.Config{Path: path}, opts)
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +63,7 @@ func TestCompactLogicalOLive(t *testing.T) {
 			}
 
 			// Reopens, data intact, still writable.
-			db, err := Open(sqlite.Config{Path: path}, tc.opts)
+			db, err := Open(context.Background(), sqlite.Config{Path: path}, tc.opts)
 			if err != nil {
 				t.Fatalf("reopen after CompactLogical: %v", err)
 			}
@@ -100,7 +101,7 @@ func TestCompactLogicalPreservesMembership(t *testing.T) {
 	marker := []byte("LOGICAL-preserve-stays-encrypted")
 	before := seedBigDelete(t, path, Options{PageSize: 8192, Recipients: []keyring.Recipient{alice, bob}})
 	// Tag a small-table row with a marker we can grep for on disk.
-	db, err := Open(sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{aliceID}})
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{aliceID}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +127,7 @@ func TestCompactLogicalPreservesMembership(t *testing.T) {
 		t.Fatal("plaintext marker on disk after CompactLogical — database was decrypted")
 	}
 	for name, id := range map[string]keyring.Identity{"alice": aliceID, "bob": bobID} {
-		d, err := Open(sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{id}})
+		d, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{id}})
 		if err != nil {
 			t.Fatalf("reopen as %s: %v", name, err)
 		}
@@ -136,7 +137,7 @@ func TestCompactLogicalPreservesMembership(t *testing.T) {
 		}
 		_ = d.Close()
 	}
-	if d, err := Open(sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{strangerID}}); err == nil {
+	if d, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{strangerID}}); err == nil {
 		_ = d.Close()
 		t.Fatal("a non-member opened the compacted image; membership leaked")
 	}
@@ -149,7 +150,7 @@ func TestCompactLogicalRefusesAnchor(t *testing.T) {
 	path := filepath.Join(dir, "a.db")
 	key := bytes.Repeat([]byte{8}, 32)
 	anchor := FileAnchor(filepath.Join(dir, "floor"))
-	db, err := Open(sqlite.Config{Path: path}, Options{Key: key, Authenticate: true, Anchor: anchor})
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Key: key, Authenticate: true, Anchor: anchor})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,6 +2,7 @@ package vault
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"os"
 	"path/filepath"
@@ -31,7 +32,7 @@ func TestCompactPreservesMembership(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	db, err := Open(sqlite.Config{Path: path}, Options{Recipients: []keyring.Recipient{alice, bob}})
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Recipients: []keyring.Recipient{alice, bob}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +48,7 @@ func TestCompactPreservesMembership(t *testing.T) {
 	}
 
 	open := func(id keyring.Identity) (*sqlite.DB, error) {
-		return Open(sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{id}})
+		return Open(context.Background(), sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{id}})
 	}
 	for name, id := range map[string]keyring.Identity{"alice": aliceID, "bob": bobID} {
 		d, err := open(id)
@@ -116,7 +117,7 @@ func rowCount(t *testing.T, db *sqlite.DB) int {
 // reads back intact.
 func TestCompactShrinks(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "churn.db")
-	db, err := Open(sqlite.Config{Path: path}, Options{})
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +135,7 @@ func TestCompactShrinks(t *testing.T) {
 		t.Fatalf("Compact did not shrink the file: before=%d after=%d", before, after)
 	}
 
-	db2, err := Open(sqlite.Config{Path: path}, Options{})
+	db2, err := Open(context.Background(), sqlite.Config{Path: path}, Options{})
 	if err != nil {
 		t.Fatalf("reopen after compact: %v", err)
 	}
@@ -155,7 +156,7 @@ func TestCompactEncryptedAuthenticated(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "enc.db")
 	opts := Options{Key: key, Authenticate: true, Level: CompressionDefault}
 
-	db, err := Open(sqlite.Config{Path: path}, opts)
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +191,7 @@ func TestCompactEncryptedAuthenticated(t *testing.T) {
 		t.Fatal("plaintext marker present in the compacted file")
 	}
 
-	db2, err := Open(sqlite.Config{Path: path}, opts)
+	db2, err := Open(context.Background(), sqlite.Config{Path: path}, opts)
 	if err != nil {
 		t.Fatalf("reopen compacted authenticated db: %v", err)
 	}
@@ -218,7 +219,7 @@ func TestCompactRecipients(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rcpt.db")
 	create := Options{Recipients: []keyring.Recipient{alice, bob}, Level: CompressionDefault}
 
-	db, err := Open(sqlite.Config{Path: path}, create)
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, create)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +247,7 @@ func TestCompactRecipients(t *testing.T) {
 	}
 
 	// Bob still opens the compacted file with his own identity.
-	rdb, err := Open(sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{bobID}})
+	rdb, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{bobID}})
 	if err != nil {
 		t.Fatalf("reopen compacted recipients db as bob: %v", err)
 	}
@@ -260,7 +261,7 @@ func TestCompactRecipients(t *testing.T) {
 // is refused (the registry TOCTOU guard) and is allowed again once released.
 func TestReservedPathRefusesOpen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "res.db")
-	db, err := Open(sqlite.Config{Path: path}, Options{})
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,14 +277,14 @@ func TestReservedPathRefusesOpen(t *testing.T) {
 	if !reservePath(abs) {
 		t.Fatal("reservePath on a closed database failed")
 	}
-	if d, err := Open(sqlite.Config{Path: path}, Options{}); err == nil {
+	if d, err := Open(context.Background(), sqlite.Config{Path: path}, Options{}); err == nil {
 		_ = d.Close()
 		releasePath(abs)
 		t.Fatal("Open succeeded while the path was reserved; want a refusal")
 	}
 	releasePath(abs)
 
-	d2, err := Open(sqlite.Config{Path: path}, Options{}) // allowed again
+	d2, err := Open(context.Background(), sqlite.Config{Path: path}, Options{}) // allowed again
 	if err != nil {
 		t.Fatalf("Open after release: %v", err)
 	}
@@ -307,7 +308,7 @@ func TestCompactPreserveStaysEncrypted(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rk.db")
 	marker := []byte("PRESERVE-marker-must-stay-encrypted")
 
-	db, err := Open(sqlite.Config{Path: path}, Options{Recipients: []keyring.Recipient{alice, bob}})
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Recipients: []keyring.Recipient{alice, bob}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +336,7 @@ func TestCompactPreserveStaysEncrypted(t *testing.T) {
 	if bytes.Contains(raw, marker) {
 		t.Fatal("plaintext marker on disk after preserve-compact — database was decrypted")
 	}
-	rdb, err := Open(sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{bobID}})
+	rdb, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{bobID}})
 	if err != nil {
 		t.Fatalf("recipient cannot open after preserve-compact: %v", err)
 	}
@@ -350,7 +351,7 @@ func TestCompactPreserveStaysEncrypted(t *testing.T) {
 // not corrupt it.
 func TestCompactPreservesGeometry(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "geo.db")
-	db, err := Open(sqlite.Config{Path: path}, Options{PageSize: 8192, BlockSize: 1024})
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{PageSize: 8192, BlockSize: 1024})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +372,7 @@ func TestCompactPreservesGeometry(t *testing.T) {
 	if err := Compact(sqlite.Config{Path: path}, Options{}); err != nil {
 		t.Fatalf("Compact: %v", err)
 	}
-	db2, err := Open(sqlite.Config{Path: path}, Options{PageSize: 8192, BlockSize: 1024})
+	db2, err := Open(context.Background(), sqlite.Config{Path: path}, Options{PageSize: 8192, BlockSize: 1024})
 	if err != nil {
 		t.Fatalf("reopen compacted non-default-geometry db: %v", err)
 	}
@@ -404,7 +405,7 @@ func TestCompactWriterSigned(t *testing.T) {
 		WriteAs:    adminID,
 		Recipients: []keyring.Recipient{reader},
 	}
-	db, err := Open(sqlite.Config{Path: path}, create)
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, create)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,7 +427,7 @@ func TestCompactWriterSigned(t *testing.T) {
 		t.Fatalf("Compact writer-signed: %v", err)
 	}
 
-	rdb, err := Open(sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{readerID}, Masters: []keyring.MasterRecipient{admin}})
+	rdb, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{readerID}, Masters: []keyring.MasterRecipient{admin}})
 	if err != nil {
 		t.Fatalf("reopen compacted writer-signed db as reader: %v", err)
 	}
@@ -445,7 +446,7 @@ func TestCompactContinuesGenerationForAnchor(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "anch.db")
 	opts := Options{Key: key, Authenticate: true, Anchor: anchor}
 
-	db, err := Open(sqlite.Config{Path: path}, opts)
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -474,7 +475,7 @@ func TestCompactContinuesGenerationForAnchor(t *testing.T) {
 	}
 
 	// The compacted file opens cleanly under the (advanced) anchor.
-	db2, err := Open(sqlite.Config{Path: path}, opts)
+	db2, err := Open(context.Background(), sqlite.Config{Path: path}, opts)
 	if err != nil {
 		t.Fatalf("reopen compacted db under anchor: %v", err)
 	}
@@ -487,7 +488,7 @@ func TestCompactContinuesGenerationForAnchor(t *testing.T) {
 	if err := os.WriteFile(path, preCompact, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if rdb, err := Open(sqlite.Config{Path: path}, opts); err == nil {
+	if rdb, err := Open(context.Background(), sqlite.Config{Path: path}, opts); err == nil {
 		var n int
 		if qerr := rdb.QueryRow(`SELECT count(*) FROM t`).Scan(&n); qerr == nil {
 			t.Error("pre-compaction image opened after compaction; want rollback rejection")

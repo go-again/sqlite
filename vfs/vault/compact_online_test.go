@@ -2,6 +2,7 @@ package vault
 
 import (
 	"bytes"
+	"context"
 	"path/filepath"
 	"testing"
 
@@ -15,7 +16,7 @@ func tmpPath(t *testing.T, name string) string { return filepath.Join(t.TempDir(
 // reclaim tests (incremental_vacuum needs auto_vacuum set at create).
 func openVaultWAL(t *testing.T, path string, opts Options) (*sqlite.DB, error) {
 	t.Helper()
-	return Open(sqlite.Config{Path: path, Pragmas: sqlite.Pragmas{
+	return Open(context.Background(), sqlite.Config{Path: path, Pragmas: sqlite.Pragmas{
 		JournalMode: sqlite.JournalWAL,
 		AutoVacuum:  sqlite.AutoVacuumIncremental,
 	}}, opts)

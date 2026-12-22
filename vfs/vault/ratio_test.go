@@ -5,6 +5,7 @@ package vault
 // compression + page-translation layer.
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -48,7 +49,7 @@ func insertRows(tb testing.TB, db *sqlite.DB, n int) {
 // the size comparison is apples-to-apples.
 func openRaw(tb testing.TB, path string) *sqlite.DB {
 	tb.Helper()
-	db, err := sqlite.Open(sqlite.Config{
+	db, err := sqlite.Open(context.Background(), sqlite.Config{
 		Path:         path,
 		MaxOpenConns: 1,
 		Pragmas:      sqlite.Pragmas{JournalMode: sqlite.JournalDelete, Extra: map[string]string{"page_size": "65536"}},
@@ -111,7 +112,7 @@ func benchInsert(b *testing.B, db *sqlite.DB) {
 }
 
 func BenchmarkLiveInsert(b *testing.B) {
-	db, err := Open(sqlite.Config{Path: filepath.Join(b.TempDir(), "bench.dbz")}, Options{})
+	db, err := Open(context.Background(), sqlite.Config{Path: filepath.Join(b.TempDir(), "bench.dbz")}, Options{})
 	if err != nil {
 		b.Fatal(err)
 	}

@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -13,7 +14,7 @@ import (
 // statement fails the open with ErrInvalidPragma instead of running.
 func TestOpenRejectsInjectedPragmas(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "x.db")
-	db, err := Open(sqlite.Config{Path: path}, Options{})
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +30,7 @@ func TestOpenRejectsInjectedPragmas(t *testing.T) {
 		{AutoVacuum: "none; DROP TABLE t"},
 		{JournalMode: "bogus"},
 	} {
-		db, err := Open(sqlite.Config{Path: path, Pragmas: p}, Options{})
+		db, err := Open(context.Background(), sqlite.Config{Path: path, Pragmas: p}, Options{})
 		if err == nil {
 			db.Close()
 			t.Fatalf("Open with %+v succeeded, want ErrInvalidPragma", p)
@@ -39,7 +40,7 @@ func TestOpenRejectsInjectedPragmas(t *testing.T) {
 		}
 	}
 
-	db, err = Open(sqlite.Config{Path: path}, Options{})
+	db, err = Open(context.Background(), sqlite.Config{Path: path}, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,6 +2,7 @@ package vault
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"path/filepath"
 	"testing"
@@ -31,7 +32,7 @@ func TestCompactLogicalOnlineReclaims(t *testing.T) {
 			if tc.av != "" {
 				pragmas.AutoVacuum = tc.av
 			}
-			db, err := Open(sqlite.Config{Path: path, Pragmas: pragmas}, Options{Key: key, PageSize: 8192})
+			db, err := Open(context.Background(), sqlite.Config{Path: path, Pragmas: pragmas}, Options{Key: key, PageSize: 8192})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -78,7 +79,7 @@ func TestCompactLogicalOnlineReclaims(t *testing.T) {
 			if err := db.Close(); err != nil {
 				t.Fatal(err)
 			}
-			db2, err := Open(sqlite.Config{Path: path, Pragmas: pragmas}, Options{Key: key, PageSize: 8192})
+			db2, err := Open(context.Background(), sqlite.Config{Path: path, Pragmas: pragmas}, Options{Key: key, PageSize: 8192})
 			if err != nil {
 				t.Fatalf("reopen after reclaim: %v", err)
 			}

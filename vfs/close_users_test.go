@@ -277,7 +277,7 @@ func TestDBCloseRetriesVFS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := sqlite.Open(sqlite.Config{Path: "/x.db", VFS: name, VFSCloser: fs})
+	db, err := sqlite.Open(context.Background(), sqlite.Config{Path: "/x.db", VFS: name, VFSCloser: fs})
 	if err != nil {
 		t.Fatal(err)
 	}

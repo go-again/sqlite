@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rand"
@@ -188,6 +189,20 @@ type keyConfig struct {
 	// membership. Set only by the rewrite path; mutually exclusive with the create
 	// inputs above.
 	preserve *preservedKey
+
+	// ctx, when set, is the context of an [Open] in progress: loading the
+	// container checks it between reads (see newContainerOver). It never
+	// outlives that Open, and the offline paths leave it nil.
+	ctx context.Context
+}
+
+// interrupted reports why loading the container should stop: kc.ctx's error
+// once it is done, else nil.
+func (kc keyConfig) interrupted() error {
+	if kc.ctx == nil {
+		return nil
+	}
+	return kc.ctx.Err()
 }
 
 // preservedKey is a source container's resolved encryption state, copied into a

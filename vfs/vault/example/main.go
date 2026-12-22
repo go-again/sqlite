@@ -15,6 +15,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"fmt"
 	"log"
@@ -108,7 +109,7 @@ func multiRecipient(path string, logical int64) {
 	if na != rows || nb != rows {
 		log.Fatalf("multi-recipient: recipient read counts (alice=%d, bob=%d), want %d each", na, nb, rows)
 	}
-	if db, err := vault.Open(sqlite.Config{Path: path}, vault.Options{Identities: []keyring.Identity{strangerID}}); err == nil {
+	if db, err := vault.Open(context.Background(), sqlite.Config{Path: path}, vault.Options{Identities: []keyring.Identity{strangerID}}); err == nil {
 		_ = db.Close()
 		log.Fatal("multi-recipient: a non-recipient opened the database")
 	}
@@ -134,7 +135,7 @@ func authenticated(path string) {
 	fatal(os.WriteFile(path, raw, 0o600))
 
 	detected := false
-	db, err := vault.Open(sqlite.Config{Path: path}, vault.Options{Key: key, Authenticate: true})
+	db, err := vault.Open(context.Background(), sqlite.Config{Path: path}, vault.Options{Key: key, Authenticate: true})
 	if err != nil {
 		detected = true
 	} else {
@@ -164,7 +165,7 @@ func antiReplay(path string) {
 	fatal(err)
 
 	// Advance the database (and the anchor) with a second committed state.
-	db, err := vault.Open(sqlite.Config{Path: path}, opts)
+	db, err := vault.Open(context.Background(), sqlite.Config{Path: path}, opts)
 	fatal(err)
 	if _, err := db.Exec(`INSERT INTO notes (body) VALUES (?)`, row); err != nil {
 		log.Fatal(err)
@@ -175,7 +176,7 @@ func antiReplay(path string) {
 	// anchor floor has moved past it, so reopening is rejected.
 	fatal(os.WriteFile(path, snap, 0o600))
 	detected := false
-	if rdb, err := vault.Open(sqlite.Config{Path: path}, opts); err != nil {
+	if rdb, err := vault.Open(context.Background(), sqlite.Config{Path: path}, opts); err != nil {
 		detected = true
 	} else {
 		var n int
@@ -201,7 +202,7 @@ func writerSigned(path string) {
 
 	// Create: the admin signs the membership (SignWith) and writes the initial data
 	// as a writer (WriteAs); the separate writer and the reader are authorized too.
-	db, err := vault.Open(sqlite.Config{Path: path}, vault.Options{
+	db, err := vault.Open(context.Background(), sqlite.Config{Path: path}, vault.Options{
 		Masters:    []keyring.MasterRecipient{admin},
 		SignWith:   adminID,
 		Writers:    []keyring.WriterRecipient{admin, writer},
@@ -215,7 +216,7 @@ func writerSigned(path string) {
 	trust := []keyring.MasterRecipient{admin}
 
 	// The authorized writer (not an admin) reopens and appends a signed commit.
-	wdb, err := vault.Open(sqlite.Config{Path: path}, vault.Options{
+	wdb, err := vault.Open(context.Background(), sqlite.Config{Path: path}, vault.Options{
 		Identities: []keyring.Identity{writerID}, Masters: trust, WriteAs: writerID,
 	})
 	fatal(err)
@@ -224,7 +225,7 @@ func writerSigned(path string) {
 	fatal(wdb.Close())
 
 	// The read-only member reads (verifying the writer signature) but cannot write.
-	rdb, err := vault.Open(sqlite.Config{Path: path}, vault.Options{
+	rdb, err := vault.Open(context.Background(), sqlite.Config{Path: path}, vault.Options{
 		Identities: []keyring.Identity{readerID}, Masters: trust,
 	})
 	fatal(err)
@@ -236,7 +237,7 @@ func writerSigned(path string) {
 	fatal(rdb.Close())
 
 	// A reader pinning the wrong admin is rejected: the keyslot is not signed by it.
-	if bad, err := vault.Open(sqlite.Config{Path: path}, vault.Options{
+	if bad, err := vault.Open(context.Background(), sqlite.Config{Path: path}, vault.Options{
 		Identities: []keyring.Identity{readerID}, Masters: []keyring.MasterRecipient{wrongAdmin},
 	}); err == nil {
 		_ = bad.Close()
@@ -251,7 +252,7 @@ func writerSigned(path string) {
 // Good for archival and open-modify-close tooling (no encryption: its working copy
 // is plaintext on disk).
 func snapshot(path string, logical int64) {
-	db, err := vault.OpenSnapshot(sqlite.Config{Path: path}, vault.Options{Level: vault.CompressionDefault})
+	db, err := vault.OpenSnapshot(context.Background(), sqlite.Config{Path: path}, vault.Options{Level: vault.CompressionDefault})
 	fatal(err)
 	seed(db)
 	fatal(db.Close()) // repacks the working copy to disk
@@ -260,7 +261,7 @@ func snapshot(path string, logical int64) {
 
 // withDB opens a live container with opts, runs fn against it, and closes it.
 func withDB(path string, opts vault.Options, fn func(*sqlite.DB)) {
-	db, err := vault.Open(sqlite.Config{Path: path}, opts)
+	db, err := vault.Open(context.Background(), sqlite.Config{Path: path}, opts)
 	fatal(err)
 	fn(db)
 	fatal(db.Close())
@@ -284,7 +285,7 @@ func seed(db *sqlite.DB) {
 
 // readCount reopens the database with opts and returns the row count.
 func readCount(path string, opts vault.Options) int {
-	db, err := vault.Open(sqlite.Config{Path: path}, opts)
+	db, err := vault.Open(context.Background(), sqlite.Config{Path: path}, opts)
 	fatal(err)
 	defer db.Close()
 	var n int

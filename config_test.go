@@ -17,7 +17,7 @@ import (
 // *sql.DB-compatible *DB out, no DSN strings anywhere in the caller's code.
 func TestOpen_Plain(t *testing.T) {
 	dir := t.TempDir()
-	db, err := sqlite.Open(sqlite.Config{
+	db, err := sqlite.Open(context.Background(), sqlite.Config{
 		Path: filepath.Join(dir, "plain.db"),
 	})
 	if err != nil {
@@ -39,7 +39,7 @@ func TestOpen_Plain(t *testing.T) {
 
 func TestOpen_RecommendedPragmasApply(t *testing.T) {
 	dir := t.TempDir()
-	db, err := sqlite.Open(sqlite.Config{
+	db, err := sqlite.Open(context.Background(), sqlite.Config{
 		Path:    filepath.Join(dir, "pragmas.db"),
 		Pragmas: sqlite.RecommendedPragmas(),
 	})
@@ -75,7 +75,7 @@ func TestOpen_RecommendedPragmasApply(t *testing.T) {
 // and confirming both report the configured values.
 func TestOpen_PragmasPropagateAcrossPool(t *testing.T) {
 	dir := t.TempDir()
-	db, err := sqlite.Open(sqlite.Config{
+	db, err := sqlite.Open(context.Background(), sqlite.Config{
 		Path:         filepath.Join(dir, "pool-pragmas.db"),
 		Pragmas:      sqlite.RecommendedPragmas(),
 		MaxOpenConns: 2,
@@ -122,7 +122,7 @@ func TestOpen_PragmasPropagateAcrossPool(t *testing.T) {
 // the RecommendedPragmas preset.
 func TestOpen_NonRecommendedPragmasRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	db, err := sqlite.Open(sqlite.Config{
+	db, err := sqlite.Open(context.Background(), sqlite.Config{
 		Path: filepath.Join(dir, "other-pragmas.db"),
 		Pragmas: sqlite.Pragmas{
 			Synchronous: "NORMAL",
@@ -157,7 +157,7 @@ func TestOpen_NonRecommendedPragmasRoundTrip(t *testing.T) {
 // land on a query.
 func TestOpen_ExtraPragmasFire(t *testing.T) {
 	dir := t.TempDir()
-	db, err := sqlite.Open(sqlite.Config{
+	db, err := sqlite.Open(context.Background(), sqlite.Config{
 		Path: filepath.Join(dir, "extra.db"),
 		Pragmas: sqlite.Pragmas{
 			Extra: map[string]string{
@@ -182,7 +182,7 @@ func TestOpen_ExtraPragmasFire(t *testing.T) {
 // being silently dropped.
 func TestOpen_ExtraInvalidPragmaSurfaces(t *testing.T) {
 	dir := t.TempDir()
-	db, err := sqlite.Open(sqlite.Config{
+	db, err := sqlite.Open(context.Background(), sqlite.Config{
 		Path: filepath.Join(dir, "bad.db"),
 		Pragmas: sqlite.Pragmas{
 			Extra: map[string]string{
@@ -254,7 +254,7 @@ func TestOpen_Errors(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := sqlite.Open(tc.cfg)
+			_, err := sqlite.Open(context.Background(), tc.cfg)
 			if err == nil {
 				t.Fatal("expected error, got nil")
 			}
@@ -272,7 +272,7 @@ func TestOpen_ReadOnlyEnforcement(t *testing.T) {
 	path := filepath.Join(dir, "ro.db")
 
 	// Seed the file.
-	seed, err := sqlite.Open(sqlite.Config{Path: path})
+	seed, err := sqlite.Open(context.Background(), sqlite.Config{Path: path})
 	if err != nil {
 		t.Fatalf("seed Open: %v", err)
 	}
@@ -283,7 +283,7 @@ func TestOpen_ReadOnlyEnforcement(t *testing.T) {
 		t.Fatalf("seed Close: %v", err)
 	}
 
-	roDB, err := sqlite.Open(sqlite.Config{
+	roDB, err := sqlite.Open(context.Background(), sqlite.Config{
 		Path: path,
 		Mode: sqlite.ModeReadOnly,
 	})
@@ -309,7 +309,7 @@ func TestOpen_ReadOnlyEnforcement(t *testing.T) {
 
 func TestClose_Idempotent(t *testing.T) {
 	dir := t.TempDir()
-	db, err := sqlite.Open(sqlite.Config{Path: filepath.Join(dir, "idem.db")})
+	db, err := sqlite.Open(context.Background(), sqlite.Config{Path: filepath.Join(dir, "idem.db")})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -361,7 +361,7 @@ func TestBuildDSN(t *testing.T) {
 func TestConfig_TxLock(t *testing.T) {
 	dir := t.TempDir()
 
-	db, err := sqlite.Open(sqlite.Config{Path: filepath.Join(dir, "tx.db"), TxLock: "immediate"})
+	db, err := sqlite.Open(context.Background(), sqlite.Config{Path: filepath.Join(dir, "tx.db"), TxLock: "immediate"})
 	if err != nil {
 		t.Fatalf("Open with TxLock=immediate: %v", err)
 	}
@@ -381,7 +381,7 @@ func TestConfig_TxLock(t *testing.T) {
 	}
 
 	// An unknown _txlock value is rejected (eagerly at Open, or on first use).
-	bad, err := sqlite.Open(sqlite.Config{Path: filepath.Join(dir, "bad.db"), TxLock: "bogus"})
+	bad, err := sqlite.Open(context.Background(), sqlite.Config{Path: filepath.Join(dir, "bad.db"), TxLock: "bogus"})
 	if err == nil {
 		err = bad.Ping()
 		_ = bad.Close()
@@ -393,7 +393,7 @@ func TestConfig_TxLock(t *testing.T) {
 
 func TestConfig_ConnPoolKnobsApply(t *testing.T) {
 	dir := t.TempDir()
-	db, err := sqlite.Open(sqlite.Config{
+	db, err := sqlite.Open(context.Background(), sqlite.Config{
 		Path:            filepath.Join(dir, "pool.db"),
 		MaxOpenConns:    7,
 		MaxIdleConns:    3,
@@ -416,7 +416,7 @@ func TestConfig_ConnPoolKnobsApply(t *testing.T) {
 // they exceeded the idle cap.
 func TestConfig_MaxIdleConnsBehavior(t *testing.T) {
 	dir := t.TempDir()
-	db, err := sqlite.Open(sqlite.Config{
+	db, err := sqlite.Open(context.Background(), sqlite.Config{
 		Path:         filepath.Join(dir, "idle.db"),
 		MaxOpenConns: 4,
 		MaxIdleConns: 1, // releasing 4 conns should close 3.
@@ -491,7 +491,7 @@ func TestDB_NilCloseSafe(t *testing.T) {
 // Sanity check: ensure errors.As / errors.Is friendliness on the
 // wrapped error paths.
 func TestOpen_ErrorsAreWrapped(t *testing.T) {
-	_, err := sqlite.Open(sqlite.Config{})
+	_, err := sqlite.Open(context.Background(), sqlite.Config{})
 	if err == nil {
 		t.Fatal("expected error")
 	}

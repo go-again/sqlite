@@ -2,6 +2,7 @@ package vault
 
 import (
 	"bytes"
+	"context"
 	"path/filepath"
 	"testing"
 
@@ -85,7 +86,7 @@ func TestSparseOnWrite(t *testing.T) {
 // in this process errors.
 func TestReclaimableBytes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "r.db")
-	db, err := Open(sqlite.Config{Path: path}, Options{})
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

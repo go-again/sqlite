@@ -2,6 +2,7 @@ package vault
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -16,7 +17,7 @@ import (
 func TestOpenReturnsTypedErrors(t *testing.T) {
 	dir := t.TempDir()
 	keyed := filepath.Join(dir, "keyed.dbz")
-	db, err := Open(sqlite.Config{Path: keyed}, Options{Key: bytes.Repeat([]byte{7}, 32)})
+	db, err := Open(context.Background(), sqlite.Config{Path: keyed}, Options{Key: bytes.Repeat([]byte{7}, 32)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +31,7 @@ func TestOpenReturnsTypedErrors(t *testing.T) {
 	r, _, _ := keyring.GeneratePostQuantum()
 	_, stranger, _ := keyring.GeneratePostQuantum()
 	shared := filepath.Join(dir, "shared.dbz")
-	db, err = Open(sqlite.Config{Path: shared}, Options{Recipients: []keyring.Recipient{r}})
+	db, err = Open(context.Background(), sqlite.Config{Path: shared}, Options{Recipients: []keyring.Recipient{r}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +52,7 @@ func TestOpenReturnsTypedErrors(t *testing.T) {
 		{"wrong key", keyed, Options{Key: bytes.Repeat([]byte{8}, 32)}, ErrWrongKey},
 		{"unmatched identity", shared, Options{Identities: []keyring.Identity{stranger}}, ErrNoIdentity},
 	} {
-		db, err := Open(sqlite.Config{Path: tc.path}, tc.opts)
+		db, err := Open(context.Background(), sqlite.Config{Path: tc.path}, tc.opts)
 		if err == nil {
 			db.Close()
 		}

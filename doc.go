@@ -13,7 +13,7 @@
 //
 //	import sqlite "gosqlite.org"
 //
-//	db, err := sqlite.Open(sqlite.Config{
+//	db, err := sqlite.Open(ctx, sqlite.Config{
 //	    Path:    "myapp.db",
 //	    Pragmas: sqlite.RecommendedPragmas(), // WAL + busy_timeout=5s + foreign_keys
 //	    MaxOpenConns: 8,
@@ -22,6 +22,9 @@
 //	defer db.Close()
 //
 //	rows, _ := db.Query("SELECT ...") // *sql.DB methods, embedded
+//
+// The context bounds the open only — up to and including the first
+// connection's ping — and the returned handle does not keep it; see [Open].
 //
 // PRAGMAs ride in via DSN `_pragma=` URL flags under the hood, so the
 // driver applies them on every new connection in the pool — not just
@@ -34,7 +37,7 @@
 // gosqlite.org/vfs/crypto module's Open, which registers an encrypting
 // VFS and bundles its teardown into db.Close():
 //
-//	db, _ := crypto.Open(
+//	db, _ := crypto.Open(ctx,
 //	    sqlite.Config{Path: "secret.db", Pragmas: sqlite.RecommendedPragmas()},
 //	    crypto.Options{Key: key}, // 32-byte Adiantum key (default cipher)
 //	)

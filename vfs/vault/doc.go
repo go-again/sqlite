@@ -28,7 +28,7 @@
 // read on another connection proceeds against the last committed state rather than
 // blocking on a concurrent writer.
 //
-//	db, err := vault.Open(sqlite.Config{Path: "app.db"}, vault.Options{}) // plain container
+//	db, err := vault.Open(ctx, sqlite.Config{Path: "app.db"}, vault.Options{}) // plain container
 //	if err != nil { ... }
 //	defer db.Close()
 //	// use db exactly like *sql.DB
@@ -52,7 +52,7 @@
 // path at Close — so a single defer db.Close() drains the pool and rewrites the
 // file.
 //
-//	db, err := vault.OpenSnapshot(sqlite.Config{Path: "app.db"}, vault.Options{Level: vault.CompressionDefault})
+//	db, err := vault.OpenSnapshot(ctx, sqlite.Config{Path: "app.db"}, vault.Options{Level: vault.CompressionDefault})
 //	defer db.Close()
 //
 // It compresses the database AT REST only; while open it runs from a full,
@@ -131,7 +131,7 @@
 // [gosqlite.org/vfs/crypto.DeriveKey]:
 //
 //	key, _ := crypto.DeriveKey(passphrase, salt, crypto.Adiantum)
-//	db, err := vault.Open(sqlite.Config{Path: "app.db"}, vault.Options{Key: key})
+//	db, err := vault.Open(ctx, sqlite.Config{Path: "app.db"}, vault.Options{Key: key})
 //
 // To let several parties open one database, each with their own key and no shared
 // secret, set [Options.Recipients] instead of [Options.Key]: a random data key
@@ -145,7 +145,7 @@
 //
 //	alice, _ := keyring.PostQuantumRecipient(alicePubKey) // age1pq1…, from `age-keygen -y key.txt`
 //	bob, _ := keyring.PostQuantumRecipient(bobPubKey)
-//	db, err := vault.Open(sqlite.Config{Path: "app.db"}, vault.Options{Recipients: []keyring.Recipient{alice, bob}})
+//	db, err := vault.Open(ctx, sqlite.Config{Path: "app.db"}, vault.Options{Recipients: []keyring.Recipient{alice, bob}})
 //
 // The recipient set changes on a closed database without re-encrypting via
 // [Rewrap] (rewrap the data key to a new set — O(1), access-list management) or,
@@ -164,7 +164,7 @@
 // keyslot — can read nothing).
 //
 //	master, masterID, _ := keyring.GeneratePostQuantumMaster()
-//	db, _ := vault.Open(cfg, vault.Options{Masters: []keyring.MasterRecipient{master}, SignWith: masterID, Recipients: []keyring.Recipient{alice}})
+//	db, _ := vault.Open(ctx, cfg, vault.Options{Masters: []keyring.MasterRecipient{master}, SignWith: masterID, Recipients: []keyring.Recipient{alice}})
 //	// later, on the closed database, only a master may change membership:
 //	err := vault.Rewrap(path, masterID, nil, keyring.Membership{Masters: []keyring.MasterRecipient{master}, Members: []keyring.Recipient{alice, bob}})
 //
@@ -211,7 +211,7 @@
 // anchor, [Rekey] is the durable revocation path (a fresh data key, so a rolled-back
 // snapshot's data and stale keyslot can no longer be read).
 //
-//	db, err := vault.Open(cfg, vault.Options{Key: key, Authenticate: true})
+//	db, err := vault.Open(ctx, cfg, vault.Options{Key: key, Authenticate: true})
 //
 // For the asymmetric flavour — where a holder of the read key must NOT be able to
 // forge a write others accept — pin one or more writers with [Options.Writers]

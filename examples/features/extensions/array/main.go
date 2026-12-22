@@ -23,12 +23,12 @@ import (
 )
 
 func main() {
-	db, err := sqlite.Open(sqlite.Config{Path: ":memory:"})
+	ctx := context.Background()
+	db, err := sqlite.Open(ctx, sqlite.Config{Path: ":memory:"})
 	if err != nil {
 		log.Fatalf("Open: %v", err)
 	}
 	defer db.Close()
-	ctx := context.Background()
 
 	// Pin a single connection because :memory: databases are per-conn —
 	// the table we'll create below lives on this conn only.

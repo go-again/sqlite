@@ -2,6 +2,7 @@ package vault
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -27,7 +28,7 @@ func TestSnapshotReseal(t *testing.T) {
 	dst := filepath.Join(dir, "backup.db")
 	marker := []byte("snapshot-secret-marker-stays-encrypted")
 
-	db, err := Open(sqlite.Config{Path: src}, Options{Recipients: []keyring.Recipient{aR}, Level: CompressionDefault})
+	db, err := Open(context.Background(), sqlite.Config{Path: src}, Options{Recipients: []keyring.Recipient{aR}, Level: CompressionDefault})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +48,7 @@ func TestSnapshotReseal(t *testing.T) {
 	}
 
 	// B opens the backup and reads every row.
-	bdb, err := Open(sqlite.Config{Path: dst}, Options{Identities: []keyring.Identity{bID}})
+	bdb, err := Open(context.Background(), sqlite.Config{Path: dst}, Options{Identities: []keyring.Identity{bID}})
 	if err != nil {
 		t.Fatalf("open backup as B: %v", err)
 	}
@@ -59,7 +60,7 @@ func TestSnapshotReseal(t *testing.T) {
 	}
 
 	// A was NOT re-sealed into the backup, so it cannot open it.
-	if adb, err := Open(sqlite.Config{Path: dst}, Options{Identities: []keyring.Identity{aID}}); err == nil {
+	if adb, err := Open(context.Background(), sqlite.Config{Path: dst}, Options{Identities: []keyring.Identity{aID}}); err == nil {
 		_ = adb.Close()
 		t.Fatal("the old recipient opened a backup re-sealed to a different recipient")
 	}
@@ -74,7 +75,7 @@ func TestSnapshotReseal(t *testing.T) {
 	}
 
 	// The source is untouched: A still opens it with all rows.
-	adb, err := Open(sqlite.Config{Path: src}, Options{Identities: []keyring.Identity{aID}})
+	adb, err := Open(context.Background(), sqlite.Config{Path: src}, Options{Identities: []keyring.Identity{aID}})
 	if err != nil {
 		t.Fatalf("source damaged by Snapshot: %v", err)
 	}
@@ -98,7 +99,7 @@ func TestSnapshotRefusesPlaintext(t *testing.T) {
 	src := filepath.Join(dir, "src.db")
 	dst := filepath.Join(dir, "leak.db")
 
-	db, err := Open(sqlite.Config{Path: src}, Options{Recipients: []keyring.Recipient{aR}})
+	db, err := Open(context.Background(), sqlite.Config{Path: src}, Options{Recipients: []keyring.Recipient{aR}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +128,7 @@ func TestSnapshotFreshGeneration(t *testing.T) {
 	dst := filepath.Join(dir, "backup.db")
 	key := randKey(t)
 
-	db, err := Open(sqlite.Config{Path: src}, Options{Key: key, Authenticate: true})
+	db, err := Open(context.Background(), sqlite.Config{Path: src}, Options{Key: key, Authenticate: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +160,7 @@ func TestSnapshotFreshGeneration(t *testing.T) {
 	}
 
 	// The backup opens under its own anchor and reads back intact.
-	bdb, err := Open(sqlite.Config{Path: dst}, Options{Key: key, Authenticate: true, Anchor: floor})
+	bdb, err := Open(context.Background(), sqlite.Config{Path: dst}, Options{Key: key, Authenticate: true, Anchor: floor})
 	if err != nil {
 		t.Fatalf("open backup under its anchor: %v", err)
 	}
@@ -183,7 +184,7 @@ func TestSnapshotPlain(t *testing.T) {
 	src := filepath.Join(dir, "src.db")
 	dst := filepath.Join(dir, "copy.db")
 
-	db, err := Open(sqlite.Config{Path: src}, Options{Level: CompressionDefault})
+	db, err := Open(context.Background(), sqlite.Config{Path: src}, Options{Level: CompressionDefault})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +199,7 @@ func TestSnapshotPlain(t *testing.T) {
 	if err := Snapshot(dst, src, Options{}, Options{Level: CompressionBest}); err != nil {
 		t.Fatalf("Snapshot: %v", err)
 	}
-	cdb, err := Open(sqlite.Config{Path: dst}, Options{})
+	cdb, err := Open(context.Background(), sqlite.Config{Path: dst}, Options{})
 	if err != nil {
 		t.Fatalf("open copy: %v", err)
 	}

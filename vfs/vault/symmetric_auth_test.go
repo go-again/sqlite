@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"context"
 	"encoding/binary"
 	"hash/crc32"
 	"os"
@@ -20,7 +21,7 @@ func TestSymmetricAuthRoundTrip(t *testing.T) {
 	key := randKey(t)
 	path := filepath.Join(t.TempDir(), "sa.db")
 
-	db, err := Open(sqlite.Config{Path: path}, Options{Key: key, Authenticate: true})
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Key: key, Authenticate: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +41,7 @@ func TestSymmetricAuthRoundTrip(t *testing.T) {
 	// it is still verified, and it round-trips. (A stripped flag is NOT caught on
 	// this bare-key path — reopen with Authenticate to require it, see
 	// [TestSymmetricAuthFlagStripDetected].)
-	db2, err := Open(sqlite.Config{Path: path}, Options{Key: key})
+	db2, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Key: key})
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
@@ -59,7 +60,7 @@ func TestSymmetricAuthRoundTrip(t *testing.T) {
 // secret to key the MAC, so it is rejected at open.
 func TestSymmetricAuthRequiresKey(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "noauth.db")
-	if _, err := Open(sqlite.Config{Path: path}, Options{Authenticate: true}); err == nil {
+	if _, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Authenticate: true}); err == nil {
 		t.Fatal("Authenticate without a key: want an error")
 	}
 }
@@ -71,7 +72,7 @@ func TestSymmetricAuthDowngradeRejected(t *testing.T) {
 	key := randKey(t)
 	path := filepath.Join(t.TempDir(), "down.db")
 
-	db, err := Open(sqlite.Config{Path: path}, Options{Key: key}) // encrypted, NOT authenticated
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Key: key}) // encrypted, NOT authenticated
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +83,7 @@ func TestSymmetricAuthDowngradeRejected(t *testing.T) {
 
 	// The VFS rejects it (ErrUnauthorized, flattened to a generic open failure
 	// through SQLite's open path).
-	if db2, err := Open(sqlite.Config{Path: path}, Options{Key: key, Authenticate: true}); err == nil {
+	if db2, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Key: key, Authenticate: true}); err == nil {
 		_ = db2.Close()
 		t.Fatal("opening a non-authenticated container with Authenticate succeeded; want rejection")
 	}
@@ -98,7 +99,7 @@ func TestSymmetricAuthFlagStripDetected(t *testing.T) {
 	key := randKey(t)
 	path := filepath.Join(t.TempDir(), "strip.db")
 
-	db, err := Open(sqlite.Config{Path: path}, Options{Key: key, Authenticate: true})
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Key: key, Authenticate: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +138,7 @@ func TestSymmetricAuthFlagStripDetected(t *testing.T) {
 	// Reopen REQUIRING authentication: the cleared flag is rejected (ErrUnauthorized,
 	// flattened through SQLite's open path). Belt and suspenders: if the open somehow
 	// succeeds, a read must still fail.
-	if rdb, err := Open(sqlite.Config{Path: path}, Options{Key: key, Authenticate: true}); err == nil {
+	if rdb, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Key: key, Authenticate: true}); err == nil {
 		var n int
 		if qerr := rdb.QueryRow(`SELECT count(*) FROM t`).Scan(&n); qerr == nil {
 			t.Errorf("flag-stripped container opened and read %d rows with Authenticate; want rejection", n)
@@ -153,7 +154,7 @@ func TestSymmetricAuthDirectoryTamper(t *testing.T) {
 	key := randKey(t)
 	path := filepath.Join(t.TempDir(), "tamper.db")
 
-	db, err := Open(sqlite.Config{Path: path}, Options{Key: key, Authenticate: true})
+	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Key: key, Authenticate: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +192,7 @@ func TestSymmetricAuthDirectoryTamper(t *testing.T) {
 	// The directory no longer matches the MAC'd dirHash, so the open is rejected
 	// (ErrTampered, flattened through SQLite's open path). Belt and suspenders: if
 	// the open somehow succeeds, a read must still fail.
-	rdb, err := Open(sqlite.Config{Path: path}, Options{Key: key, Authenticate: true})
+	rdb, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Key: key, Authenticate: true})
 	if err == nil {
 		var n int
 		if qerr := rdb.QueryRow(`SELECT count(*) FROM t`).Scan(&n); qerr == nil {

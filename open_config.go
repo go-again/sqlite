@@ -16,7 +16,7 @@ import (
 // thinking about VFS lifecycle. Embedded *sql.DB means every
 // database/sql method works unchanged:
 //
-//	db, err := sqlite.Open(sqlite.Config{Path: "x.db"})
+//	db, err := sqlite.Open(ctx, sqlite.Config{Path: "x.db"})
 //	if err != nil { ... }
 //	defer db.Close()
 //
@@ -24,6 +24,18 @@ import (
 type DB struct {
 	*sql.DB
 	vfsCloser io.Closer // from Config.VFSCloser; closed after the pool drains
+}
+
+// shortcutOpenTimeout bounds the open done by the context-free shortcut
+// openers ([OpenInMemory], [OpenWAL], [OpenReadOnly], [OpenShared]).
+const shortcutOpenTimeout = 5 * time.Second
+
+// openBounded is [Open] under a [shortcutOpenTimeout] deadline, for the
+// shortcut openers that take no context.
+func openBounded(cfg Config) (*DB, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), shortcutOpenTimeout)
+	defer cancel()
+	return Open(ctx, cfg)
 }
 
 // Open is the modern Go-typed entry point. It builds a DSN that
@@ -34,32 +46,50 @@ type DB struct {
 // any PRAGMA error as an Open error, and returns a wrapper whose Close
 // also runs any [Config.VFSCloser].
 //
-// Lifecycle: a single defer db.Close() is sufficient — closing drains
-// the *sql.DB pool first, then closes any Config.VFSCloser.
+//	db, err := sqlite.Open(ctx, sqlite.Config{Path: "app.db", Pragmas: sqlite.RecommendedPragmas()})
+//	if err != nil { ... }
+//	defer db.Close()
 //
-// Backward-compat note: this does not replace `sql.Open("sqlite",
-// dsn)`. Both keep working. Open(Config) is the recommended new
-// path; the DSN form is what BuildDSN produces, exposed for
+// ctx bounds the open and nothing after it: Open adds no deadline of its own,
+// and the returned *DB never sees ctx, so cancelling it once Open has returned
+// has no effect. A ctx that is already done makes Open return before it
+// creates anything, with an error matching ctx.Err(). Otherwise ctx is checked
+// again before the first connection is made, and the ping that confirms that
+// connection runs under it; an error caused by ctx matches ctx.Err() with
+// [errors.Is]. The connection open itself — SQLite opening the file and
+// applying the PRAGMAs — is a blocking call that ctx cannot interrupt once it
+// has started.
+//
+// Open owns cfg.VFSCloser from the moment it is called: it closes it on every
+// error return, and the returned *DB closes it on Close. Lifecycle: a single
+// defer db.Close() is sufficient — closing drains the *sql.DB pool first, then
+// closes any Config.VFSCloser.
+//
+// Open does not replace `sql.Open("sqlite", dsn)`; both work. Open(ctx, Config)
+// is the recommended path; the DSN form is what BuildDSN produces, exposed for
 // callers integrating with code that already speaks DSN.
-func Open(cfg Config) (*DB, error) {
-	if cfg.Path == "" {
-		return nil, errors.New("sqlite: Config.Path is required")
-	}
-	if err := cfg.Pragmas.Validate(); err != nil {
+func Open(ctx context.Context, cfg Config) (*DB, error) {
+	fail := func(err error) (*DB, error) {
 		if cfg.VFSCloser != nil {
 			_ = cfg.VFSCloser.Close()
 		}
 		return nil, err
+	}
+	if cfg.Path == "" {
+		return fail(errors.New("sqlite: Config.Path is required"))
+	}
+	if err := cfg.Pragmas.Validate(); err != nil {
+		return fail(err)
+	}
+	if err := ctx.Err(); err != nil {
+		return fail(fmt.Errorf("sqlite: open: %w", err))
 	}
 
 	dsn := buildDSN(cfg, cfg.VFS)
 
 	sqlDB, err := sql.Open(DriverName, dsn)
 	if err != nil {
-		if cfg.VFSCloser != nil {
-			_ = cfg.VFSCloser.Close()
-		}
-		return nil, fmt.Errorf("sqlite: sql.Open: %w", err)
+		return fail(fmt.Errorf("sqlite: sql.Open: %w", err))
 	}
 
 	if cfg.MaxOpenConns > 0 {
@@ -75,23 +105,23 @@ func Open(cfg Config) (*DB, error) {
 	// Force an initial connection so a bad PRAGMA value (which would
 	// otherwise be deferred to the first lazy connect) surfaces as an
 	// Open error instead of a confusing first-query error later.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	if err := sqlDB.PingContext(ctx); err != nil {
 		_ = sqlDB.Close()
-		if cfg.VFSCloser != nil {
-			_ = cfg.VFSCloser.Close()
+		// A ctx that ended mid-open can surface as the driver's own error
+		// (an interrupted statement, say); keep it matchable as ctx.Err().
+		if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
+			err = fmt.Errorf("%w: %w", ctxErr, err)
 		}
-		return nil, fmt.Errorf("sqlite: open first connection: %w", err)
+		return fail(fmt.Errorf("sqlite: open first connection: %w", err))
 	}
 
 	return &DB{DB: sqlDB, vfsCloser: cfg.VFSCloser}, nil
 }
 
 // OpenInMemory is the shortest path to a private in-memory database:
-// equivalent to [Open] with Config{Path: [InMemory]}. Convenient for
-// tests, REPLs, and scratch usage that doesn't need PRAGMAs or
-// pool tuning.
+// equivalent to [Open] with Config{Path: [InMemory]} under a 5-second
+// deadline. Convenient for tests, REPLs, and scratch usage that doesn't
+// need PRAGMAs or pool tuning.
 //
 //	db, err := sqlite.OpenInMemory()
 //	defer db.Close()
@@ -102,38 +132,38 @@ func Open(cfg Config) (*DB, error) {
 // silently lose data. For an in-memory database shared across connections,
 // use [OpenShared] — or pin the pool with SetMaxOpenConns(1).
 func OpenInMemory() (*DB, error) {
-	return Open(Config{Path: InMemory})
+	return openBounded(Config{Path: InMemory})
 }
 
 // OpenWAL opens a file-backed database with the [RecommendedPragmas]
 // preset — WAL journaling, 5-second busy timeout, foreign keys
-// enforced. Equivalent to:
+// enforced. Equivalent to [Open] under a 5-second deadline:
 //
-//	sqlite.Open(sqlite.Config{Path: path, Pragmas: sqlite.RecommendedPragmas()})
+//	sqlite.Open(ctx, sqlite.Config{Path: path, Pragmas: sqlite.RecommendedPragmas()})
 //
 // Most production applications want exactly this. Tune the pool size
 // or other PRAGMAs by reaching for the full [Open]/[Config] form.
 func OpenWAL(path string) (*DB, error) {
-	return Open(Config{Path: path, Pragmas: RecommendedPragmas()})
+	return openBounded(Config{Path: path, Pragmas: RecommendedPragmas()})
 }
 
 // OpenReadOnly opens an existing file-backed database in read-only
 // mode. Refuses to create the file if missing — matches SQLite's
-// `mode=ro`. Equivalent to:
+// `mode=ro`. Equivalent to [Open] under a 5-second deadline:
 //
-//	sqlite.Open(sqlite.Config{Path: path, Mode: sqlite.ModeReadOnly})
+//	sqlite.Open(ctx, sqlite.Config{Path: path, Mode: sqlite.ModeReadOnly})
 //
 // Typical use: opening a shipped seed database or a read replica
 // without risking accidental writes.
 func OpenReadOnly(path string) (*DB, error) {
-	return Open(Config{Path: path, Mode: ModeReadOnly})
+	return openBounded(Config{Path: path, Mode: ModeReadOnly})
 }
 
 // OpenShared opens (or creates) a named in-memory database that
 // every connection in the same process pointing at the same name
-// shares. Equivalent to:
+// shares. Equivalent to [Open] under a 5-second deadline:
 //
-//	sqlite.Open(sqlite.Config{Path: name, Mode: sqlite.ModeMemory, Cache: sqlite.CacheShared})
+//	sqlite.Open(ctx, sqlite.Config{Path: name, Mode: sqlite.ModeMemory, Cache: sqlite.CacheShared})
 //
 // Unlike [OpenInMemory] / [InMemory] (which gives each conn its own
 // private store), OpenShared lets multiple *sql.DB handles see the
@@ -146,7 +176,7 @@ func OpenReadOnly(path string) (*DB, error) {
 // [gosqlite.org/vfs/mvcc] or
 // [gosqlite.org/vfs/memdb] sub-packages.
 func OpenShared(name string) (*DB, error) {
-	return Open(Config{Path: name, Mode: ModeMemory, Cache: CacheShared})
+	return openBounded(Config{Path: name, Mode: ModeMemory, Cache: CacheShared})
 }
 
 // Close drains the *sql.DB pool and then closes any [Config.VFSCloser]

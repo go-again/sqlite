@@ -109,7 +109,7 @@ func roundTrip(dir string) (int, error) {
 // two composing cleanly: the store compresses each chunk, the VFS then encrypts
 // each page (compress-then-encrypt, the correct order).
 func withStore(path string, key []byte, fn func(*blobstore.Store) error) error {
-	db, err := crypto.Open(sqlite.Config{Path: path, Pragmas: sqlite.RecommendedPragmas()}, crypto.Options{Key: key})
+	db, err := crypto.Open(context.Background(), sqlite.Config{Path: path, Pragmas: sqlite.RecommendedPragmas()}, crypto.Options{Key: key})
 	if err != nil {
 		return err
 	}
