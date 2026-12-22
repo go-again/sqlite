@@ -36,7 +36,7 @@ just examples                        # build + run all of them (smoke test)
 |---|---|---|
 | compat | `sql.Open("sqlite3", "file:app.db?_pragma=busy_timeout(5000)&_fk=1")` | dropping in for mattn — keep your DSN |
 | modern, plain | `sql.Open("sqlite", "file:app.db")` | the standard library way; reach for it any time |
-| modern, typed | `sqlite.Open(sqlite.Config{Path: "app.db", Pragmas: …})` | structured setup — pragmas, pool tuning in one Go value (encryption via `crypto.Open`) |
+| modern, typed | `sqlite.Open(ctx, sqlite.Config{Path: "app.db", Pragmas: …})` | structured setup — pragmas, pool tuning in one Go value (encryption via `crypto.Open`) |
 
 **Dial 2 — how you read/write data:**
 

@@ -20,7 +20,7 @@
 
 | Feature | Status | Test | Notes |
 |---|---|---|---|
-| `OpenSnapshot(cfg, opts)` round-trip (create → write → Close → reopen) | ✓ typed | `TestRoundTrip` | At-rest file is the container (not the SQLite magic); reopen reads the row back. |
+| `OpenSnapshot(ctx, cfg, opts)` round-trip (create → write → Close → reopen) | ✓ typed | `TestRoundTrip` | At-rest file is the container (not the SQLite magic); reopen reads the row back. |
 | Compression ratio on compressible data | ✓ typed | `TestCompressionRatio` | At-rest file is a small fraction of logical content when a level is set. |
 | Adopt a raw (uncompressed) `.db` | ✓ typed | `TestAdoptRawDatabase` | Header-classified; repacked on `Close`. |
 | Read-only open skips repack | ✓ typed | `TestReadOnlySkipsRecompress` | `Mode == ModeReadOnly` → at-rest bytes unchanged after `Close`. |
@@ -31,6 +31,10 @@
 | Short (1–3 byte) non-magic source rejected, no clobber | ✓ typed | `TestTinyJunkRejectedNoClobber` | `inflate` rejects empty-from-non-empty rather than adopting an empty DB and overwriting the original. |
 | Missing destination directory rejected at OpenSnapshot | ✓ typed | `TestMissingDestDirRejected` | Fail fast, not at Close. |
 | Double `Close` is idempotent | ✓ typed | `TestDoubleCloseIdempotent` | Second `Close` returns nil and leaves the on-disk file unchanged. |
+| `OpenSnapshot` under a done context creates nothing | ✓ typed | `TestOpenSnapshotDoneContext` | Error matches `context.Canceled`; no file, no working dir under `Options.TempDir`, an existing file byte-identical, a caller's `VFSCloser` closed. |
+| A deadline during inflation stops it between chunks | ✓ typed | `TestInflationHonoursContext` | zstd, LZ4 and raw-copy paths over an 8 MiB file; a context that expires after a fixed number of checks (no timing), asserted to stop well short of a full inflation's checks. Working dir removed, dest byte-identical, recompressor never armed. |
+| `OpenSnapshot`'s context is not retained | ✓ typed | `TestOpenSnapshotContextNotRetained` | Cancelling after the open leaves the handle usable; Close still recompresses. |
+| A caller's `Config.VFSCloser` is kept (`Open`, `OpenSnapshot`) | ✓ typed | `TestOpenOwnsCallerVFSCloser` | Closed once by `db.Close` after the opener's own teardown, and on every error return. |
 | `Open` validates `JournalMode` / `AutoVacuum` before registering anything | ✓ typed | `TestOpenRejectsInjectedPragmas` | Both run as SQL after the open, outside `sqlite.Open`'s own check; an injected statement or bad value fails with `ErrInvalidPragma` and the database is untouched. |
 | VFS `Close` refused while in use; concurrent `Close` safe | ✓ typed | `TestCloseRefusedWhileOpen`, `TestCloseConcurrent` | `vfs.ErrInUse` while a database is open; after the final Close the name is gone (`vfs.Find`). |
 | Empty (0-byte) file treated as fresh | ✓ typed | `TestEmptyFileTreatedAsFresh` | Writable; packed on Close. |
@@ -42,7 +46,11 @@
 
 | Feature | Status | Test | Notes |
 |---|---|---|---|
-| `Open(cfg, opts)` round-trip (create → write across txns → Close → reopen) | ✓ typed | `TestLiveRoundTrip` | Reopen reads all rows; `integrity_check == ok`; `page_size` matches the container. |
+| `Open(ctx, cfg, opts)` round-trip (create → write across txns → Close → reopen) | ✓ typed | `TestLiveRoundTrip` | Reopen reads all rows; `integrity_check == ok`; `page_size` matches the container. |
+| `Open` under a done context registers and creates nothing | ✓ typed | `TestOpenDoneContext` | Error matches `context.Canceled`; no file; no VFS name drawn or registered; a caller's `VFSCloser` closed. |
+| The open's context bounds the container load | ✓ typed | `TestOpenCancelledDuringContainerLoad`, `TestVFSOpenHonoursOpenContext`, `TestNewContainerOverHonoursContext`, `TestNewContainerOverEmptyFileNotInterrupted` | The main-DB open stops before touching the file, and between the reads that load an existing container; the error reaches `Open` via `mainOpenErr`, the VFS is unregistered and the file unchanged. A new file's initialisation is never interrupted. |
+| `CompactLogical` keeps its own open private | ✓ typed | `TestCompactLogicalIgnoresVFSCloser` | Its source open is bounded at five seconds and a `Config.VFSCloser` passed to it is not closed. |
+| `Open`'s context is not retained | ✓ typed | `TestOpenContextNotRetained` | Cancelling after the open leaves the handle usable, including new pooled connections and a reopen. |
 | At-rest file is the container, not raw SQLite | ✓ typed | `TestLiveRoundTrip` | On-disk bytes begin with the `VAULTv01` superblock magic, never the SQLite magic. |
 | Compression at rest when a level is set (logical ≫ physical) | ✓ typed | `TestLiveRoundTrip` | Physical container is a fraction of `page_count*page_size`. |
 | Updates + deletes persist (COW slot supersession) | ✓ typed | `TestLiveUpdatesAndDeletesPersist` | Rewrites + deletes across transactions survive reopen; `integrity_check == ok`. |

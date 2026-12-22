@@ -24,7 +24,8 @@ shared, _ := sqlite.OpenShared("name")   // shared in-memory (multi-conn tests)
 ro, _ := sqlite.OpenReadOnly("seed.db")  // refuses to create/write
 
 // 3. Typed Config — pragmas and pool tuning in one value (encryption is via the crypto/vault VFS).
-db, _ := sqlite.Open(sqlite.Config{
+// ctx bounds the open only (a done ctx returns before anything is created); the shortcuts above bound it at 5s.
+db, _ := sqlite.Open(ctx, sqlite.Config{
 	Path:    "app.db",
 	Pragmas: sqlite.RecommendedPragmas(),
 	MaxOpenConns: 8,

@@ -43,7 +43,7 @@ db, _ := gorm.Open(sqlitegorm.OpenWAL("app.db"), &gorm.Config{})
 ```go
 import sqlite "gosqlite.org"
 
-db, err := sqlite.Open(sqlite.Config{
+db, err := sqlite.Open(ctx, sqlite.Config{
 	Path:         "myapp.db",
 	Pragmas:      sqlite.RecommendedPragmas(), // WAL + busy_timeout=5s + foreign_keys
 	MaxOpenConns: 8,
@@ -52,7 +52,9 @@ if err != nil { /* ... */ }
 defer db.Close() // drains the *sql.DB pool
 ```
 
-For an encrypted database, the same `Config` flows through `crypto.Open` ([Encryption at rest](encryption.md)): `crypto.Open(sqlite.Config{Path: "myapp.db"}, crypto.Options{Key: key})`.
+The context bounds the open and nothing after it: a context that is already done makes `Open` return before it creates anything, the first connection's ping runs under it, and cancelling it once `Open` has returned does not affect the handle. `Open` adds no deadline of its own; the shortcuts (`OpenWAL`, `OpenInMemory`, `OpenReadOnly`, `OpenShared`) take no context and bound the open at five seconds.
+
+For an encrypted database, the same `Config` flows through `crypto.Open` ([Encryption at rest](encryption.md)): `crypto.Open(ctx, sqlite.Config{Path: "myapp.db"}, crypto.Options{Key: key})`.
 
 For gorm, the same `Config` via `sqlitegorm.OpenConfig`:
 
@@ -72,7 +74,7 @@ The legacy DSN entries (`sql.Open("sqlite", "file:...")`, `sqlitegorm.Open(dsn)`
 `Config.TxLock` sets the locking mode for transactions opened via `BeginTx` (the `_txlock` DSN flag): `"deferred"` (default), `"immediate"`, or `"exclusive"`. Reach for `"immediate"` on a **write-heavy concurrent WAL** workload: a DEFERRED transaction that reads then writes can fail to upgrade its snapshot with `SQLITE_BUSY_SNAPSHOT` (which `busy_timeout` does *not* retry), whereas IMMEDIATE takes the write lock at `BEGIN`, so writers queue cleanly on `busy_timeout` instead.
 
 ```go
-db, _ := sqlite.Open(sqlite.Config{Path: "myapp.db", Pragmas: sqlite.RecommendedPragmas(), TxLock: "immediate"})
+db, _ := sqlite.Open(ctx, sqlite.Config{Path: "myapp.db", Pragmas: sqlite.RecommendedPragmas(), TxLock: "immediate"})
 ```
 
 ## Typed pragma values
@@ -80,7 +82,7 @@ db, _ := sqlite.Open(sqlite.Config{Path: "myapp.db", Pragmas: sqlite.Recommended
 The `Pragmas` string-valued fields (`JournalMode`, `Synchronous`, `TempStore`) and `Config.Cache` accept typed string-derived enums — autocomplete-friendly and typo-proof:
 
 ```go
-db, _ := sqlite.Open(sqlite.Config{
+db, _ := sqlite.Open(ctx, sqlite.Config{
 	Path: "app.db",
 	Pragmas: sqlite.Pragmas{
 		JournalMode: sqlite.JournalWAL,
@@ -99,7 +101,7 @@ The constants live in the root package: `sqlite.JournalWAL` / `JournalDelete` / 
 By default SQLite keeps freed pages on a free list and reuses them, so a database file never shrinks. `Pragmas.AutoVacuum` changes that. It is special: the mode is fixed when the database is *created*, so set it on a fresh database — every `Config` pragma runs as the connection opens, before your first `CREATE TABLE` gives the database any content, so it takes hold.
 
 ```go
-db, _ := sqlite.Open(sqlite.Config{
+db, _ := sqlite.Open(ctx, sqlite.Config{
 	Path:    "app.db",
 	Pragmas: sqlite.Pragmas{JournalMode: sqlite.JournalWAL, AutoVacuum: sqlite.AutoVacuumIncremental},
 })

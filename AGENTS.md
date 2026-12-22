@@ -62,7 +62,7 @@ constants.go            SQLITE_* re-exports + ErrNo / ErrNoExtended
 compat_*.go             type aliases + reflective RegisterFunc / RegisterAggregator + conversion
 stmt_cache.go           per-conn prepared-stmt LRU + StmtCacheStats
 introspect.go           TableColumnMetadata / Status / TxnState + (*Stmt).Readonly / Status
-config.go / open_config.go   sqlite.Config / Pragmas / Encryption / TxLock + sqlite.Open(Config)
+config.go / open_config.go   sqlite.Config / Pragmas / Encryption / TxLock + sqlite.Open(ctx, Config)
 doc.go                  package doc (pkg.go.dev landing)
 ```
 

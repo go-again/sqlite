@@ -19,7 +19,7 @@ db, _ := sql.Open("sqlite", "file:secret.db?vfs="+name)
 defer db.Close()
 ```
 
-Or in one call via `crypto.Open` (registers the VFS, routes the Config through it, and bundles teardown into `db.Close()`): `crypto.Open(sqlite.Config{Path: "secret.db"}, crypto.Options{Key: key})`. Close any held `*sql.Conn`, `Rows` or `Tx` first: `sql.DB.Close` does not wait for them, so `db.Close()` otherwise returns an error wrapping `vfs.ErrInUse` and keeps the VFS (same for `vault.Open`). Confidentiality only — no SQLCipher format compatibility, no MAC. Cipher: `crypto.Options{Cipher: crypto.AESXTS}` (default Adiantum). `vfs/crypto` is its own module (`gosqlite.org/vfs/crypto`).
+Or in one call via `crypto.Open` (registers the VFS, routes the Config through it, and bundles teardown into `db.Close()`): `crypto.Open(ctx, sqlite.Config{Path: "secret.db"}, crypto.Options{Key: key})`. Close any held `*sql.Conn`, `Rows` or `Tx` first: `sql.DB.Close` does not wait for them, so `db.Close()` otherwise returns an error wrapping `vfs.ErrInUse` and keeps the VFS (same for `vault.Open`). Confidentiality only — no SQLCipher format compatibility, no MAC. Cipher: `crypto.Options{Cipher: crypto.AESXTS}` (default Adiantum). `vfs/crypto` is its own module (`gosqlite.org/vfs/crypto`).
 
 `vfs/crypto` is confidentiality-only with a single raw `Options.Key`. For **multiple recipients** (a wrapped data key, no shared secret), crash-safe key rotation, tamper-evident storage, rollback resistance, or space reclaim, use `gosqlite.org/vfs/vault` — the block-structured container detailed in **Container at rest** below.
 
@@ -68,7 +68,7 @@ db, _ := sql.Open("sqlite", "file:seed.db?vfs="+name+"&mode=ro"); defer db.Close
 
 ```go
 import "gosqlite.org/vfs/vault"
-db, _ := vault.Open(sqlite.Config{Path: "app.db"}, vault.Options{Level: vault.CompressionDefault, Key: key}) // both optional
+db, _ := vault.Open(ctx, sqlite.Config{Path: "app.db"}, vault.Options{Level: vault.CompressionDefault, Key: key}) // both optional
 defer db.Close()
 ```
 

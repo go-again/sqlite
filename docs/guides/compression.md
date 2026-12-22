@@ -23,7 +23,7 @@ Both are pure Go and share the same level ladder.
 ```go
 import "gosqlite.org/vfs/vault"
 
-db, _ := vault.Open(sqlite.Config{Path: "app.db"}, vault.Options{Level: vault.CompressionDefault})
+db, _ := vault.Open(ctx, sqlite.Config{Path: "app.db"}, vault.Options{Level: vault.CompressionDefault})
 defer db.Close()
 // use db exactly like *sql.DB — query, exec, transactions, a connection pool
 ```
@@ -42,7 +42,7 @@ It is a good fit for a large database that must stay open continuously and survi
 `vault.OpenSnapshot` inflates the file into a private working copy, opens that copy as an ordinary database, and repacks it back over the original path at `Close` — so a single `defer db.Close()` both drains the pool and rewrites the file, the same shape as a plain [`sqlite.Open`](configuration.md).
 
 ```go
-db, _ := vault.OpenSnapshot(sqlite.Config{Path: "app.db"}, vault.Options{Level: vault.CompressionDefault})
+db, _ := vault.OpenSnapshot(ctx, sqlite.Config{Path: "app.db"}, vault.Options{Level: vault.CompressionDefault})
 defer db.Close()
 ```
 

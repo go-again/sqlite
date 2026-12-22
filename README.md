@@ -109,8 +109,9 @@ import sqlite "gosqlite.org"
 db, _ := sqlite.OpenWAL("app.db")        // production: WAL + busy_timeout + foreign_keys
 mem, _ := sqlite.OpenInMemory()          // tests / scratch
 
-// Or the typed Config (pragmas, encryption, pool tuning in one value):
-db2, _ := sqlite.Open(sqlite.Config{
+// Or the typed Config (pragmas, encryption, pool tuning in one value);
+// ctx bounds the open only:
+db2, _ := sqlite.Open(ctx, sqlite.Config{
 	Path:    "myapp.db",
 	Pragmas: sqlite.RecommendedPragmas(),
 	MaxOpenConns: 8,

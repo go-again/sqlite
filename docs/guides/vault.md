@@ -21,7 +21,7 @@ import "gosqlite.org/vfs/vault"
 //   vault.Options{Level: vault.CompressionDefault}           — compressed
 //   vault.Options{Key: key}                                  — encrypted
 //   vault.Options{Level: vault.CompressionDefault, Key: key} — both (compress then encrypt)
-db, _ := vault.Open(sqlite.Config{Path: "app.db"}, vault.Options{Level: vault.CompressionDefault, Key: key})
+db, _ := vault.Open(ctx, sqlite.Config{Path: "app.db"}, vault.Options{Level: vault.CompressionDefault, Key: key})
 defer db.Close() // db is a normal *sql.DB
 ```
 
@@ -41,7 +41,7 @@ Set `Options.Key` to encrypt with a single raw key — 32 bytes for the default 
 
 ```go
 key, _ := crypto.DeriveKey(passphrase, salt, crypto.Adiantum)
-db, _ := vault.Open(sqlite.Config{Path: "app.db"}, vault.Options{Key: key})
+db, _ := vault.Open(ctx, sqlite.Config{Path: "app.db"}, vault.Options{Key: key})
 ```
 
 Each compressed block, the page directory, and the transient journal/WAL are encrypted. Outside authenticated mode (below) the guarantee is **confidentiality at rest only**, like `vfs/crypto`: no integrity tag, so the container checksums catch accidental corruption but not deliberate tampering, and a passive attacker still learns the container geometry and per-page compressed sizes. `vault.OpenSnapshot` does **not** encrypt — use live `vault.Open` with a `Key` for an encrypted database.
@@ -54,9 +54,9 @@ To let several parties open one database, each with their own key and no shared 
 alice, aliceID, _ := keyring.GeneratePostQuantum() // or keyring.PostQuantumRecipient(the age1pq1… line `age-keygen -y key.txt` prints)
 bob, bobID, _ := keyring.GeneratePostQuantum()
 
-db, _ := vault.Open(sqlite.Config{Path: "shared.db"}, vault.Options{Recipients: []keyring.Recipient{alice, bob}})
+db, _ := vault.Open(ctx, sqlite.Config{Path: "shared.db"}, vault.Options{Recipients: []keyring.Recipient{alice, bob}})
 db.Close()
-db, _ = vault.Open(sqlite.Config{Path: "shared.db"}, vault.Options{Identities: []keyring.Identity{aliceID}})
+db, _ = vault.Open(ctx, sqlite.Config{Path: "shared.db"}, vault.Options{Identities: []keyring.Identity{aliceID}})
 ```
 
 **Post-quantum or classic.** Post-quantum keys (age's ML-KEM-768 + X25519) keep the data key safe from an attacker who records the file now and decrypts it later with a quantum computer; SSH keys and passphrases are classic. A keyslot holds one kind or the other, masters and writers included: mixing them fails with `keyring.ErrMixedPostQuantum`, since the data key would only be as safe as the weakest recipient. To move a classic database over, `vault.Rekey` it to an all-post-quantum membership; a `Rewrap` alone leaves the old data key exposed to anyone who kept the classic keyslot.
@@ -85,14 +85,14 @@ By default encryption gives confidentiality only — a tampered or rolled-back c
 - **`Options.Writers`** (ed25519, requires `Masters`) — every commit is signed by a writer, so a holder of the read key who is not a writer cannot forge a write others accept. This is the asymmetric flavour, for read-only recipients.
 
 ```go
-db, _ := vault.Open(cfg, vault.Options{Recipients: recipients, Authenticate: true}) // multi-recipient + tamper-evident
+db, _ := vault.Open(ctx, cfg, vault.Options{Recipients: recipients, Authenticate: true}) // multi-recipient + tamper-evident
 ```
 
 Authenticated mode is tamper-evident; full-rollback resistance is **opt-in**. The signed root binds the commit generation, so a state cannot be renumbered — but an attacker who overwrites the file with a *complete, self-consistent earlier committed image* produces a still-validly-signed container that opens. Supply `Options.Anchor` — a monotonic counter kept **outside** the file (a TPM/keystore counter, or `vault.FileAnchor` on separate storage) — to close that: each commit records its generation, and open rejects a generation below the recorded floor with `vault.ErrRolledBack`.
 
 ```go
 anchor := vault.FileAnchor("/secure-mount/app.floor") // or a TPM/keystore-backed ReplayAnchor
-db, _ := vault.Open(cfg, vault.Options{Key: key, Authenticate: true, Anchor: anchor})
+db, _ := vault.Open(ctx, cfg, vault.Options{Key: key, Authenticate: true, Anchor: anchor})
 ```
 
 The anchor is only as strong as its storage — on the same disk as the database it stops nothing. Without an anchor, `Rekey` is the durable revocation path (a fresh data key, so a rolled-back snapshot can no longer be read).

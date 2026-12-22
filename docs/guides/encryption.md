@@ -23,7 +23,7 @@ defer db.Close()
 Or in one call via `crypto.Open`, which registers the VFS, routes a typed [`Config`](configuration.md) through it, and bundles VFS teardown into `db.Close()`:
 
 ```go
-db, _ := crypto.Open(
+db, _ := crypto.Open(ctx,
 	sqlite.Config{Path: "secret.db", Pragmas: sqlite.RecommendedPragmas()},
 	crypto.Options{Key: key}, // 32-byte Adiantum key (default cipher)
 )
