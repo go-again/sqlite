@@ -34,16 +34,24 @@ var (
 // (Extensions, ConnectHook, registered functions/collations, vtab modules) —
 // those have no meaning against a server that runs the engine itself.
 //
-// scheme is matched case-insensitively against the text before "://" in the DSN.
-// The reserved "file" scheme and an empty scheme panic, as does registering the
-// same scheme twice. Safe to call from init(); it must run before the first
-// sql.Open that uses the scheme.
+// A DSN targets a network backend only if it starts with a URL scheme directly
+// followed by "://", and that scheme, matched case-insensitively, is not "file".
+// A scheme is an ASCII letter followed by one or more ASCII letters, digits, "+",
+// "-" or "." — the RFC 3986 grammar, less the one-letter schemes, which are
+// Windows drives. Anything else is local, including a path or file: URI with
+// "://" further in ("data/a://b.db"). The one ambiguous case is a relative path
+// whose first directory is itself named like a scheme: "data://b.db" is remote,
+// so write that path "./data://b.db" or "file:data://b.db".
+//
+// RegisterRemoteScheme panics if scheme does not match that grammar, is the
+// reserved "file", or is already registered, and if opener is nil. Safe to call
+// from init(); it must run before the first sql.Open that uses the scheme.
 func RegisterRemoteScheme(scheme string, opener func(dsn string) (driver.Conn, error)) {
 	if opener == nil {
 		panic("sqlite: RegisterRemoteScheme: opener is nil")
 	}
 	s := strings.ToLower(scheme)
-	if s == "" || s == "file" {
+	if n := schemeLen(scheme); n == 0 || n != len(scheme) || s == "file" {
 		panic(fmt.Sprintf("sqlite: RegisterRemoteScheme: invalid scheme %q", scheme))
 	}
 	remoteMu.Lock()
@@ -54,16 +62,32 @@ func RegisterRemoteScheme(scheme string, opener func(dsn string) (driver.Conn, e
 	remoteOpeners[s] = opener
 }
 
-// dsnScheme returns the lower-cased URL scheme of dsn (the text before "://") and
-// whether dsn is URL-shaped in that sense. Local DSNs never match: a bare path
-// and ":memory:" contain no "://", and while a "file://" URI does, its scheme is
-// "file", which is reserved and handled locally.
+// dsnScheme returns the lower-cased URL scheme dsn starts with and whether it
+// starts with one, by the rule documented on [RegisterRemoteScheme]. A "file://"
+// URI does: its scheme is "file", which is reserved and handled locally.
 func dsnScheme(dsn string) (string, bool) {
-	i := strings.Index(dsn, "://")
-	if i <= 0 {
+	n := schemeLen(dsn)
+	if n == 0 || !strings.HasPrefix(dsn[n:], "://") {
 		return "", false
 	}
-	return strings.ToLower(dsn[:i]), true
+	return strings.ToLower(dsn[:n]), true
+}
+
+// schemeLen returns the length of the URL scheme s starts with, or 0 if it does
+// not start with one. A single letter counts as a Windows drive, not a scheme.
+func schemeLen(s string) int {
+	n := 0
+	for ; n < len(s); n++ {
+		c := s[n]
+		letter := 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
+		if !letter && (n == 0 || !('0' <= c && c <= '9' || c == '+' || c == '-' || c == '.')) {
+			break
+		}
+	}
+	if n < 2 {
+		return 0
+	}
+	return n
 }
 
 // remoteOpenerFor resolves the opener for a URL-shaped, non-file DSN. It returns

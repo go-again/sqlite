@@ -51,6 +51,7 @@
 | The open's context bounds the container load | ✓ typed | `TestOpenCancelledDuringContainerLoad`, `TestVFSOpenHonoursOpenContext`, `TestNewContainerOverHonoursContext`, `TestNewContainerOverEmptyFileNotInterrupted` | The main-DB open stops before touching the file, and between the reads that load an existing container; the error reaches `Open` via `mainOpenErr`, the VFS is unregistered and the file unchanged. A new file's initialisation is never interrupted. |
 | `CompactLogical` keeps its own open private | ✓ typed | `TestCompactLogicalIgnoresVFSCloser` | Its source open is bounded at five seconds and a `Config.VFSCloser` passed to it is not closed. |
 | `Open`'s context is not retained | ✓ typed | `TestOpenContextNotRetained` | Cancelling after the open leaves the handle usable, including new pooled connections and a reopen. |
+| A path containing `://` opens as a local container | ✓ typed | `TestOpenPathContainingSchemeSeparator` | Not taken for a network DSN. |
 | At-rest file is the container, not raw SQLite | ✓ typed | `TestLiveRoundTrip` | On-disk bytes begin with the `VAULTv01` superblock magic, never the SQLite magic. |
 | Compression at rest when a level is set (logical ≫ physical) | ✓ typed | `TestLiveRoundTrip` | Physical container is a fraction of `page_count*page_size`. |
 | Updates + deletes persist (COW slot supersession) | ✓ typed | `TestLiveUpdatesAndDeletesPersist` | Rewrites + deletes across transactions survive reopen; `integrity_check == ok`. |

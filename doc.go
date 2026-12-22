@@ -77,8 +77,11 @@
 //	import _ "quicsql.net/client/sqldriver" // registers the "quicsql" scheme
 //	db, _ := sql.Open("sqlite", "quicsql://host/app?transport=h2&token=…")
 //
-// A DSN with no "://" (a bare path, ":memory:") opens locally as always;
-// the "file" scheme is reserved for local URIs. The root gains no network
+// A DSN is remote only if it starts with a scheme directly followed by
+// "://"; every other one (a bare path, ":memory:", a path with "://"
+// further in) opens locally, and the "file" scheme is reserved for local
+// URIs. A relative path under a directory named like a scheme ("data:")
+// must be written "./data://b.db" or as a file: URI. The root gains no network
 // dependency of its own — the opener and its transports live in the
 // registering package and enter a build only when it is imported. This is
 // the seam the quicSQL forwarding driver uses; see remote.go.

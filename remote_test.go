@@ -5,8 +5,13 @@
 package sqlite
 
 import (
+	"context"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -32,6 +37,32 @@ func TestDSNScheme(t *testing.T) {
 		{"file:///tmp/x.db", "file", true}, // URL-shaped but reserved → handled locally
 		{"quicsql://host:7801/db?token=x", "quicsql", true},
 		{"H2C://Host/DB", "h2c", true}, // case-insensitive
+		{"my+scheme.v1://h", "my+scheme.v1", true},
+		{"quicsql://host/db?next=file:///x", "quicsql", true},
+
+		// "://" further into a local path or its query is not a scheme.
+		{"file:data/a://b.db", "", false},
+		{"file:a%3A//b.db", "", false},
+		{"file:x.db?note=http://h", "", false},
+		{"x.db?note=http://h", "", false},
+		{"data/a://b.db", "", false},
+		{"./a://b.db", "", false},
+		{"/abs/a://b.db", "", false},
+		{"://b.db", "", false},
+		{"1a://b.db", "", false},
+		{"my_dir://b.db", "", false},
+		{"quicsql%3A//host/db", "", false},
+		{"FILE:x", "", false},
+		{"File:///tmp/x.db", "file", true},
+
+		// One letter is a Windows drive.
+		{"C://x.db", "", false},
+		{"c:/x.db", "", false},
+
+		// Ambiguous: also a relative path under a directory named "data:".
+		{"data://b.db", "data", true},
+		{"./data://b.db", "", false},
+		{"file:data://b.db", "", false},
 	}
 	for _, c := range cases {
 		got, ok := dsnScheme(c.dsn)
@@ -39,12 +70,60 @@ func TestDSNScheme(t *testing.T) {
 			t.Errorf("dsnScheme(%q) = (%q, %v), want (%q, %v)", c.dsn, got, ok, c.scheme, c.ok)
 		}
 	}
-	// A file:// URI must never be treated as remote, even though it is URL-shaped.
-	if _, remote := remoteOpenerFor("file:///tmp/x.db"); remote {
-		t.Error("file:// URI treated as remote")
+	// Remote is every URL-shaped DSN but a file:// URI, in any letter case.
+	for _, c := range cases {
+		want := c.ok && c.scheme != "file"
+		if _, remote := remoteOpenerFor(c.dsn); remote != want {
+			t.Errorf("remoteOpenerFor(%q) remote = %v, want %v", c.dsn, remote, want)
+		}
 	}
-	if _, remote := remoteOpenerFor(":memory:"); remote {
-		t.Error(":memory: treated as remote")
+}
+
+// TestLocalPathContainingSchemeSeparator opens a real database whose path
+// contains "://" through every local form of DSN.
+func TestLocalPathContainingSchemeSeparator(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("':' is not allowed in Windows file names")
+	}
+	viaDSN := func(prefix string) func(string) (*sql.DB, error) {
+		return func(path string) (*sql.DB, error) { return sql.Open("sqlite", prefix+path) }
+	}
+	cases := []struct {
+		name string
+		open func(path string) (*sql.DB, error)
+	}{
+		{"Config.Path", func(path string) (*sql.DB, error) {
+			db, err := Open(context.Background(), Config{Path: path})
+			if err != nil {
+				return nil, err
+			}
+			return db.DB, nil
+		}},
+		{"file URI", viaDSN("file:")},
+		{"bare path", viaDSN("")},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "a:")
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			db, err := c.open(dir + "//b.db")
+			if err != nil {
+				t.Fatalf("open: %v", err)
+			}
+			defer db.Close()
+			if _, err := db.Exec(`CREATE TABLE t(v TEXT); INSERT INTO t VALUES ('hi')`); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			var v string
+			if err := db.QueryRow(`SELECT v FROM t`).Scan(&v); err != nil || v != "hi" {
+				t.Fatalf("read = %q, %v; want \"hi\"", v, err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "b.db")); err != nil {
+				t.Fatalf("database is not at the path given: %v", err)
+			}
+		})
 	}
 }
 
@@ -96,6 +175,11 @@ func TestRegisterRemoteSchemePanics(t *testing.T) {
 	mustPanic(t, "nil opener", func() { RegisterRemoteScheme("nilop", nil) })
 	mustPanic(t, "empty scheme", func() { RegisterRemoteScheme("", op) })
 	mustPanic(t, "reserved file scheme", func() { RegisterRemoteScheme("file", op) })
+	mustPanic(t, "reserved file scheme, upper case", func() { RegisterRemoteScheme("FILE", op) })
+	// Schemes no DSN can dispatch to.
+	for _, s := range []string{"c", "1ab", "+ab", "my_scheme", "a b", "a/b", "ab:", "ab://", "schéme"} {
+		mustPanic(t, "scheme "+s, func() { RegisterRemoteScheme(s, op) })
+	}
 
 	dup := uniqueName("dupscheme")
 	RegisterRemoteScheme(dup, op)

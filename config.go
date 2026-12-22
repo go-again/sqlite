@@ -33,7 +33,9 @@ const InMemory = ":memory:"
 // new way, not the only way.
 type Config struct {
 	// Path is the on-disk file path. Use [InMemory] (or the literal
-	// ":memory:") for a private per-conn in-memory database. Required.
+	// ":memory:") for a private per-conn in-memory database. Always local,
+	// even if it looks like a network DSN ("quicsql://host/db"): open those
+	// with sql.Open (see [RegisterRemoteScheme]). Required.
 	Path string
 
 	// Mode selects the open mode. Zero value is [ModeReadWriteCreate]
