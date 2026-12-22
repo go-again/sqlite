@@ -96,7 +96,17 @@ func DefaultDriver() *Driver { return d }
 // (format 4 from https://www.sqlite.org/lang_datefunc.html#time_values with sub-second
 // precision and timezone specifier) and (2) "datetime" for YYYY-MM-DD HH:MM:SS
 // (format 3, matching the output of SQLite's datetime() function).
-// If this parameter is not specified, then the default String() format will be used.
+// If this parameter is not specified, times are written in the layout of
+// time.Time.String without the monotonic clock reading,
+// "2006-01-02 15:04:05.999999999 -0700 MST". When a DATE, DATETIME or
+// TIMESTAMP column is read, that text comes back as the same instant: the
+// numeric offset is authoritative, and the zone name, a single word, is kept
+// only when Go parses it as an abbreviation for that offset; otherwise (a
+// lowercase name, or the repeated offset String prints for an unnamed zone)
+// it is ignored. String prints offsets in whole minutes, so a zone whose
+// offset has a seconds part reads back off by those seconds, and a zone name
+// containing a space does not read back as a time. SQLite's own date and time
+// functions do not understand this layout; use "sqlite" for text they do.
 //
 // _time_integer_format: The name of a integer format to use when writing time values.
 // By default, the time is stored as string and the format can be set with _time_format

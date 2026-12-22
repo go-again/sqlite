@@ -197,6 +197,9 @@ func toString(v driver.Value) (string, error) {
 }
 
 func parseTime(s string) (time.Time, error) {
+	if t, ok := parseStringLayout(s); ok {
+		return t, nil
+	}
 	for _, f := range parseTimeFormats {
 		if t, err := time.Parse(f, s); err == nil {
 			return t, nil

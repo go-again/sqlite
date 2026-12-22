@@ -271,8 +271,8 @@ func newConn(dsn string) (*conn, error) {
 // Attempt to parse s as a time. Return (s, false) if s is not
 // recognized as a valid time encoding.
 func (c *conn) parseTime(s string) (any, bool) {
-	if v, ok := c.parseTimeString(s, strings.Index(s, "m=")); ok {
-		return v, true
+	if t, ok := parseStringLayout(s); ok {
+		return c.applyTimezone(t), true
 	}
 
 	ts, hadZ := strings.CutSuffix(s, "Z")
@@ -293,22 +293,48 @@ func (c *conn) parseTime(s string) (any, bool) {
 	return s, false
 }
 
-// Attempt to parse s as a time string produced by t.String().  If x > 0 it's
-// the index of substring "m=" within s.  Return (s, false) if s is
-// not recognized as a valid time encoding.
-// This intentionally uses time.Parse, not time.ParseInLocation,
-// because the format already contains timezone information (-0700 MST).
-func (c *conn) parseTimeString(s0 string, x int) (any, bool) {
-	s := s0
-	if x > 0 {
-		s = s[:x] // "2006-01-02 15:04:05.999999999 -0700 MST m=+9999" -> "2006-01-02 15:04:05.999999999 -0700 MST "
+// parseStringLayout parses s as text in the default write layout, that of
+// time.Time.String: "2006-01-02 15:04:05.999999999 -0700 MST", optionally
+// followed by a " m=±…" monotonic clock reading. It uses time.Parse, not
+// time.ParseInLocation, because the text carries its own offset.
+func parseStringLayout(s string) (time.Time, bool) {
+	if x := strings.Index(s, "m="); x > 0 {
+		s = s[:x] // "… -0700 MST m=+9999" -> "… -0700 MST "
 	}
-	s = strings.TrimSpace(s)
-	if t, err := time.Parse("2006-01-02 15:04:05.999999999 -0700 MST", s); err == nil {
-		return c.applyTimezone(t), true
+	// String() prints the zone name as one field, but Go's MST element
+	// accepts only abbreviation-shaped names: "plus2", or the repeated
+	// offset String() prints for an unnamed zone ("+0200 +0200"), fail it.
+	// The numeric offset alone fixes the instant, so parse by it and treat
+	// the name as informational. Exactly four fields keeps free text that
+	// merely starts with a timestamp from reading as a time.
+	f := strings.Split(strings.TrimSpace(s), " ")
+	if len(f) != 4 || f[3] == "" || !isNumericZoneOffset(f[2]) {
+		return time.Time{}, false
 	}
+	t, err := time.Parse("2006-01-02 15:04:05.999999999 -0700", f[0]+" "+f[1]+" "+f[2])
+	if err != nil {
+		return time.Time{}, false
+	}
+	// Keep the zone name when Go accepts it, but only for the same instant:
+	// Go reads a "UTC" name as UTC whatever offset precedes it.
+	if named, err := time.Parse("2006-01-02 15:04:05.999999999 -0700 MST", strings.Join(f, " ")); err == nil && named.Equal(t) {
+		return named, true
+	}
+	return t, true
+}
 
-	return s0, false
+// isNumericZoneOffset reports whether s is a ±hhmm offset, the form
+// time.Time.String prints before the zone name.
+func isNumericZoneOffset(s string) bool {
+	if len(s) != 5 || (s[0] != '+' && s[0] != '-') {
+		return false
+	}
+	for _, b := range []byte(s[1:]) {
+		if b < '0' || b > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *conn) applyTimezone(t time.Time) time.Time {
