@@ -120,7 +120,7 @@ Optional interface. Activated when gorm needs nested transactions.
 - `gorm.ParamsFilter` — for filtering query parameters; rare, not needed.
 - `gorm.MigratorIndexInterface` — doesn't exist in gorm as a separate interface; index methods are part of `gorm.Migrator`.
 
-## Known behaviour differences from glebarez
+## Known behavior differences from glebarez
 
 - `gorm.ErrorTranslator.Translate` prefers `interface{ ExtendedCode() int }` (this module) over `interface{ Code() int }` (glebarez). Both produce `gorm.ErrDuplicatedKey` for unique violations; glebarez does it via the full extended code, we do it via the same code. End-state is identical.
 - Receiver name typo fix: `SavePoint` and `RollbackTo` had a `dialectopr` receiver in glebarez; we corrected to `dialector` per `ST1016`.

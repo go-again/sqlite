@@ -45,7 +45,7 @@ type registeredVFS struct {
 }
 
 // openFile is the per-open state recovered from a file's tail
-// allocation. It remembers the open flags and name so xClose can honour
+// allocation. It remembers the open flags and name so xClose can honor
 // OpenDeleteOnClose without a second lookup. shm/shmKey are populated
 // lazily on the first xShmMap when the File implements [ShmFile].
 type openFile struct {
@@ -69,7 +69,7 @@ var (
 	// fileRegistry maps a file's tail token → *openFile.
 	fileRegistry = cabi.NewRegistry[openFile]()
 
-	// stateMu guards byName and serialises register/unregister so the C
+	// stateMu guards byName and serializes register/unregister so the C
 	// VFS list and the Go bookkeeping never diverge.
 	stateMu sync.Mutex
 	byName  = map[string]*registeredVFS{}

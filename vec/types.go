@@ -61,7 +61,7 @@ func (m Metric) Keyword() string {
 	return "l2"
 }
 
-// ParseMetric maps a case-insensitive keyword to a Metric. Recognised
+// ParseMetric maps a case-insensitive keyword to a Metric. Recognized
 // values: "l2" (default), "cosine", "dot", "l1", "hamming". Useful when
 // reading metric names from tags, configs, or user input.
 func ParseMetric(s string) (Metric, error) {
@@ -119,7 +119,7 @@ func (e Encoding) columnType() string {
 }
 
 // ParseEncoding maps a case-insensitive keyword to an Encoding.
-// Recognised values: "json" (default), "binary", "int8", "bit".
+// Recognized values: "json" (default), "binary", "int8", "bit".
 func ParseEncoding(s string) (Encoding, error) {
 	switch strings.ToLower(s) {
 	case "", "json":

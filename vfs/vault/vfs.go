@@ -72,7 +72,7 @@ type VFS struct {
 	// openCtx is the context of the [Open] call establishing the first
 	// connection, set only for that call's duration (guarded by cipherMu): the
 	// main-DB open checks it between the reads that load the container, so a
-	// cancelled Open stops there. Nil at any other time, so no caller's
+	// canceled Open stops there. Nil at any other time, so no caller's
 	// context outlives its Open.
 	openCtx          context.Context
 	preserveNewFiles bool
@@ -201,7 +201,7 @@ func (v *VFS) Access(name string, _ vfs.AccessOp) (bool, error) {
 	}
 }
 
-// FullPathname canonicalises to an absolute path so a database and its journal
+// FullPathname canonicalizes to an absolute path so a database and its journal
 // siblings share a cache key.
 func (v *VFS) FullPathname(name string) (string, error) { return filepath.Abs(name) }
 
@@ -263,7 +263,7 @@ func requireOnDiskPath(cfg sqlite.Config) error {
 // returns a connection handle that shares the (possibly already-open) container
 // with other connections on the same path.
 //
-//   - empty file (size 0): a fresh container is initialised and an empty
+//   - empty file (size 0): a fresh container is initialized and an empty
 //     committed superblock is persisted immediately, so the file always carries
 //     a valid superblock — a crash before the first real commit reopens as an
 //     empty database, and a foreign file is never mistaken for ours.
@@ -352,7 +352,7 @@ func openMainOver(back backing, readOnly bool, blockSize, pageSize, segEntries u
 	return &mainFile{c: ct}, nil
 }
 
-// newContainerOver loads or initialises a container over an already-open
+// newContainerOver loads or initializes a container over an already-open
 // backing. It closes back on any error.
 func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cfgSegEntries uint64, codec Compression, kc keyConfig) (*container, error) {
 	size, err := back.Size()
@@ -365,8 +365,8 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 
 	// kc.ctx (an [Open] in progress) is checked between the steps that read an
 	// existing container; each step runs to completion once begun. An empty file's
-	// initialisation is never interrupted, so a cancelled open does not leave
-	// behind a file it created but did not initialise.
+	// initialization is never interrupted, so a canceled open does not leave
+	// behind a file it created but did not initialize.
 	interrupted := func() error {
 		if size == 0 {
 			return nil
@@ -409,7 +409,7 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 		if readOnly {
 			if kc.encrypting() {
 				// A key was supplied for an empty, read-only file: there is nothing to
-				// decrypt and we cannot initialise it. Fail loudly rather than hand back
+				// decrypt and we cannot initialize it. Fail loudly rather than hand back
 				// a silent plaintext container that ignored the key.
 				_ = back.Close()
 				return nil, errors.New("vault: cannot open an empty database read-only with a key or identity")
@@ -422,7 +422,7 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 		}
 		if err := c.commit(); err != nil { // persist an empty committed container
 			_ = back.Close()
-			return nil, fmt.Errorf("initialise container: %w", err)
+			return nil, fmt.Errorf("initialize container: %w", err)
 		}
 		return c, nil
 	}
@@ -901,7 +901,7 @@ func NewVFS(opts Options) (*VFS, error) {
 //
 // Not interruptible once begun: a single read of the container, the key
 // resolution (a keyslot unwrap), the anchor's LoadGeneration, a new file's
-// initialisation (key generation, keyslot and first commit), and SQLite's own
+// initialization (key generation, keyslot and first commit), and SQLite's own
 // work inside the connection open after the container has loaded (reading the
 // header, applying the connection PRAGMAs, rolling back a hot journal). An
 // error caused by ctx matches ctx.Err() with [errors.Is]; every other failed
@@ -911,7 +911,7 @@ func NewVFS(opts Options) (*VFS, error) {
 // Open is distinct from the snapshot [OpenSnapshot]: OpenSnapshot trades
 // per-transaction durability and an at-rest-only footprint for simplicity (a
 // plaintext working copy, recompressed at Close); Open keeps the on-disk file
-// compressed throughout and never materialises the whole database in the clear.
+// compressed throughout and never materializes the whole database in the clear.
 func Open(ctx context.Context, cfg sqlite.Config, opts Options) (*sqlite.DB, error) {
 	if err := checkLiveConfig(cfg); err != nil {
 		closeCallerCloser(cfg.VFSCloser)
@@ -1091,7 +1091,7 @@ var uriShorthands = map[string]string{
 	sqlite.FlagTimeout:     "busy_timeout",
 }
 
-// checkExtra refuses the p.Extra entries vault can't honour: those in
+// checkExtra refuses the p.Extra entries vault can't honor: those in
 // pragmaRefusals, one header pragma under two spellings, and default_cache_size
 // next to a cache_size. The former runs once and the latter on every
 // connection, and both set the cache size, so the connection that ran the setup

@@ -262,11 +262,11 @@ func TestAllocatorReleaseThenReallocRoundTrips(t *testing.T) {
 	}
 }
 
-func TestNewAllocatorNormalisesInput(t *testing.T) {
+func TestNewAllocatorNormalizesInput(t *testing.T) {
 	// Unsorted, adjacent input must come out sorted and coalesced.
 	a := newAllocator([]extent{{start: 12, count: 3}, {start: 5, count: 7}}, 100)
 	if !reflect.DeepEqual(a.free, []extent{{5, 10}}) {
-		t.Fatalf("normalised free = %v, want [{5 10}] (sorted+coalesced)", a.free)
+		t.Fatalf("normalized free = %v, want [{5 10}] (sorted+coalesced)", a.free)
 	}
 }
 

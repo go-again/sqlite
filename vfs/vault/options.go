@@ -55,7 +55,7 @@ type Options struct {
 
 	// PageSize is the logical SQLite page size for the live compressing VFS
 	// ([Open]/[NewVFS]); it is ignored by the snapshot [OpenSnapshot]. A large page
-	// amortises the per-page directory overhead and widens the compression
+	// amortizes the per-page directory overhead and widens the compression
 	// window. Zero uses a 64 KiB default. It must be a power of two in
 	// [512, 65536] and must equal the database's page_size — [Open] sets
 	// both for you.

@@ -38,7 +38,7 @@ func Errno(code int) *VFSError { return &VFSError{Code: code} }
 
 // ErrNotFound is the sentinel a [FileControl] implementation returns for
 // an opcode it does not handle; the dispatcher maps it to
-// SQLITE_NOTFOUND so SQLite falls back to its default behaviour.
+// SQLITE_NOTFOUND so SQLite falls back to its default behavior.
 var ErrNotFound = Errno(sqlite3.SQLITE_NOTFOUND)
 
 // codeOf resolves err to a SQLite result code. A *VFSError yields its
@@ -59,6 +59,6 @@ func codeOf(err error, fallback int32) int32 {
 	return fallback
 }
 
-// isNotExist reports whether err signals a missing file, honouring both
+// isNotExist reports whether err signals a missing file, honoring both
 // a *VFSError wrapping fs.ErrNotExist and a bare fs.ErrNotExist.
 func isNotExist(err error) bool { return errors.Is(err, fs.ErrNotExist) }

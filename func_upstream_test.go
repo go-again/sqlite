@@ -226,7 +226,7 @@ func init() {
 	})
 
 	// Used by BenchmarkUDFArgsAllocation. Returns nil without inspecting args so
-	// that the cost measured is dominated by argument marshalling in
+	// that the cost measured is dominated by argument marshaling in
 	// functionArgs, not by user code.
 	MustRegisterDeterministicScalarFunction(
 		"issue226_noop",

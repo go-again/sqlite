@@ -21,7 +21,7 @@ import (
 const (
 	// superblockMagic prefixes both superblock copies. It is deliberately not
 	// the SQLite magic: SQLite never sees the physical file, only what ReadAt
-	// synthesises, so the container is free to brand block 0 as its own.
+	// synthesizes, so the container is free to brand block 0 as its own.
 	superblockMagic = "VAULTv01" // exactly 8 bytes
 
 	// containerVersion is bumped on any incompatible wire-format change. Version 2
@@ -35,7 +35,7 @@ const (
 	// and leaves room for Phase 2 per-block encryption.
 	defaultBlockSize = 4096
 
-	// defaultPageSize is the logical SQLite page size. A large page amortises
+	// defaultPageSize is the logical SQLite page size. A large page amortizes
 	// the per-page directory entry and widens the compression window.
 	defaultPageSize = 65536
 
@@ -539,7 +539,7 @@ type allocator struct {
 }
 
 // newAllocator builds an allocator over a free list and a high-water mark. The
-// free list is copied and normalised (sorted + coalesced) so callers can pass
+// free list is copied and normalized (sorted + coalesced) so callers can pass
 // the raw parsed extents.
 func newAllocator(free []extent, highWater uint64) *allocator {
 	a := &allocator{free: append([]extent(nil), free...), highWater: highWater}
@@ -616,7 +616,7 @@ func (a *allocator) allocAt(start, blocks uint64) {
 	panic("vault: allocAt run not within a free extent")
 }
 
-// release returns a run to the free list and coalesces it with neighbours. The
+// release returns a run to the free list and coalesces it with neighbors. The
 // commit protocol calls this only for extents superseded by a durable commit,
 // so freed space is never reused before the generation that vacated it is safe.
 func (a *allocator) release(start, count uint64) {

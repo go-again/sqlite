@@ -89,10 +89,10 @@ Change the membership on a **closed** database two ways: `vault.Rewrap` re-wraps
 
 ## Tamper-evidence and rollback resistance
 
-By default encryption gives confidentiality only — a tampered or rolled-back container still opens. Authenticated mode adds integrity: every commit carries a keyed proof over the committed state and each slot a hash, so a modified, truncated, or partially-rolled-back container fails to open with `vault.ErrTampered`. There are two flavours, by who the attacker is:
+By default encryption gives confidentiality only — a tampered or rolled-back container still opens. Authenticated mode adds integrity: every commit carries a keyed proof over the committed state and each slot a hash, so a modified, truncated, or partially-rolled-back container fails to open with `vault.ErrTampered`. There are two flavors, by who the attacker is:
 
 - **`Options.Authenticate`** (symmetric) — the root proof is an HMAC keyed from the data key, so any key holder both writes and verifies. It protects against an attacker **without** the key and needs no extra keys (just `Key` or `Recipients`).
-- **`Options.Writers`** (ed25519, requires `Masters`) — every commit is signed by a writer, so a holder of the read key who is not a writer cannot forge a write others accept. This is the asymmetric flavour, for read-only recipients.
+- **`Options.Writers`** (ed25519, requires `Masters`) — every commit is signed by a writer, so a holder of the read key who is not a writer cannot forge a write others accept. This is the asymmetric flavor, for read-only recipients.
 
 ```go
 db, _ := vault.Open(ctx, cfg, vault.Options{Recipients: recipients, Authenticate: true}) // multi-recipient + tamper-evident

@@ -152,7 +152,7 @@ func SSHRecipient(authorizedKeyLine []byte) (Recipient, error) {
 	return recipient{r: r, pub: pub, label: label}, nil
 }
 
-// sshPublicForm canonicalises an authorized_keys line to its comment-free key
+// sshPublicForm canonicalizes an authorized_keys line to its comment-free key
 // string (type + base64, the stable identifier) and its trailing comment as a
 // label. On a parse failure it falls back to the trimmed line with no label.
 func sshPublicForm(line []byte) (key, label string) {

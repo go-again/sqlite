@@ -8,7 +8,7 @@
 // usable with the R-Tree MATCH operator:
 //
 //	CREATE VIRTUAL TABLE demo USING rtree(id, minX, maxX, minY, maxY);
-//	-- rows whose box overlaps the circle of radius 5 centred at (10, 10):
+//	-- rows whose box overlaps the circle of radius 5 centered at (10, 10):
 //	SELECT id FROM demo WHERE id MATCH circle(10, 10, 5);
 //
 // For arbitrary custom geometry, call
@@ -44,14 +44,14 @@ import (
 // Register installs this package's geometry functions on c:
 //
 //   - circle(cx, cy, r): matches rows of a 2D R-Tree whose bounding box
-//     overlaps the circle of radius r centred at (cx, cy).
+//     overlaps the circle of radius r centered at (cx, cy).
 func Register(c *sqlite.Conn) error {
 	return c.RegisterRTreeGeometry("circle", circle)
 }
 
 // circle reports whether the 2D bounding box coords ([minX, maxX, minY, maxY])
 // overlaps the circle params=[cx, cy, r]. The test compares the box's nearest
-// point to the centre against the radius, so it is exact for both internal
+// point to the center against the radius, so it is exact for both internal
 // nodes (descend when the subtree box reaches the circle) and leaf rows.
 func circle(coords, params []float64) (bool, error) {
 	if len(coords) < 4 {

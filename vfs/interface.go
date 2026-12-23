@@ -46,7 +46,7 @@ type VFS interface {
 	// genuine I/O failure.
 	Access(name string, op AccessOp) (bool, error)
 
-	// FullPathname canonicalises name to an absolute path SQLite uses as
+	// FullPathname canonicalizes name to an absolute path SQLite uses as
 	// the cache key that ties a database to its journal/WAL siblings.
 	// A backend with a flat namespace may return name unchanged.
 	FullPathname(name string) (string, error)
@@ -109,7 +109,7 @@ type FileControl interface {
 	// FileControl handles opcode op. arg is the opcode's raw C pointer
 	// argument. Return a *VFSError to surface a specific result code; a
 	// nil error means handled (SQLITE_OK). Returning ErrNotFound (the
-	// default behaviour) tells SQLite the opcode is unhandled.
+	// default behavior) tells SQLite the opcode is unhandled.
 	FileControl(op int, arg uintptr) error
 }
 

@@ -81,7 +81,7 @@ func main() {
 	fmt.Printf("[regexp]  %d rows matched (?i)^login\n", len(loginRows))
 
 	// --- ext/uuid ---
-	// Synthesise a v7 UUID per row right inside the query — useful for
+	// Synthesize a v7 UUID per row right inside the query — useful for
 	// API responses that need an opaque ID without changing the schema.
 	var uuids []struct{ ID, Title string }
 	if err := db.Raw(

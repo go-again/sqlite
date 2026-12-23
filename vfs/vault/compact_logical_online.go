@@ -12,7 +12,7 @@ package vault
 // un-checkpointed frames: every page on the container's freelist is either still free
 // (its slot reads back as zeros, which is correct — SQLite never reads free-page
 // content as data) or was re-allocated in the -wal (then it has a -wal frame that
-// shadows the dropped container slot on read and re-materialises it on the next
+// shadows the dropped container slot on read and re-materializes it on the next
 // checkpoint). A re-allocated page always has a -wal frame, so a "free-in-container,
 // live, no -wal frame" page cannot exist. So the operation preserves logical content
 // regardless of -wal state; a committed generation (!c.dirty) is the only requirement.

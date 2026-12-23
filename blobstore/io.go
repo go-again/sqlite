@@ -318,7 +318,7 @@ func (s *Store) readAt(ctx context.Context, id int64, p []byte, off int64) (int,
 
 	// Open the snapshot first, then read size/chunk inside it. Release with
 	// ROLLBACK on the way out — a read transaction has nothing to commit, and
-	// the background ctx keeps a cancelled ctx from stranding it on the conn.
+	// the background ctx keeps a canceled ctx from stranding it on the conn.
 	if _, err := sc.ExecContext(ctx, "BEGIN"); err != nil {
 		return 0, fmt.Errorf("blobstore: ReadAt %d: %w", id, err)
 	}
@@ -472,7 +472,7 @@ func commit(ctx context.Context, sc *sql.Conn) error {
 }
 
 // rollbackIf rolls back when committed is still false (error or panic path).
-// It runs on a fresh background context so a cancelled ctx can't strand an
+// It runs on a fresh background context so a canceled ctx can't strand an
 // open transaction on the pooled connection.
 func rollbackIf(sc *sql.Conn, committed *bool) {
 	if !*committed {

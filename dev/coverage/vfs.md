@@ -50,7 +50,7 @@ On write, crypto encrypts and forwards to cksm, which stamps the checksum traile
 
 | feature | Reason |
 |---|---|
-| ncruces `vfs/` core framework (api.go, file.go, lock_*.go, os_*.go, shm_*.go) | Specific to ncruces' Wazero-WASM runtime. Our platform VFS is the transpiled SQLite default VFS, and custom VFSes go through the `vfs.Register` dispatcher — different runtime, same end behaviour. |
+| ncruces `vfs/` core framework (api.go, file.go, lock_*.go, os_*.go, shm_*.go) | Specific to ncruces' Wazero-WASM runtime. Our platform VFS is the transpiled SQLite default VFS, and custom VFSes go through the `vfs.Register` dispatcher — different runtime, same end behavior. |
 
 ## User-implementable VFS interface
 
@@ -68,7 +68,7 @@ This is the from-scratch path; the wrap-and-forward sub-packages below (crypto/c
 
 Every VFS here — `vfs.Register`/`Unregister`, `vfs.New`/`NewReader`, cksm, crypto, memdb, mvcc, vault — refuses to close with an error wrapping `vfs.ErrInUse` while it is visibly in use, and a closed VFS's C struct, name and method table are never freed, so a user the check cannot see gets an error instead of reading freed memory. Mechanism: [`internal/cabi/vfsuse.go`](../../internal/cabi/vfsuse.go) (per-name user count, `UnregisterIfUnused`, `AcquireRegisteredVFS`, `OpenGuard`); the driver counts each connection under the VFS it actually opened on.
 
-| Case | Behaviour | Test |
+| Case | Behavior | Test |
 |---|---|---|
 | Database with files open | refused; VFS stays usable | `vfs/close_in_use_test.go`, `vfs/{cksm,crypto,memdb,mvcc,vault}/close_test.go` |
 | Connection with no file (`:memory:`) | refused | `vfs/close_users_test.go::TestCloseRefusedWithFilelessConn` |

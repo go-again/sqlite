@@ -216,7 +216,7 @@ type KeyedNeighbor[K Key] struct {
 	Distance float64
 }
 
-// KNN issues a k-nearest-neighbour query, yielding results in ascending-distance
+// KNN issues a k-nearest-neighbor query, yielding results in ascending-distance
 // order. Accepts the same [QueryOption]s as [Table.KNN] (WithFilter, …);
 // WithSelect / WithJoin require [KeyedTable.KNNSQL].
 func (t *KeyedTable[K]) KNN(ctx context.Context, query []float32, k int, opts ...QueryOption) iter.Seq2[KeyedNeighbor[K], error] {

@@ -11,10 +11,10 @@ import (
 
 // TestInMemoryConnSurvivesInterrupt is a regression test for the ported
 // modernc.org/sqlite #196 fix. An in-memory database lives only in its
-// connection, so after an interrupt (e.g. a cancelled QueryContext) the
+// connection, so after an interrupt (e.g. a canceled QueryContext) the
 // conn must stay usable() — otherwise database/sql discards the sole
 // handle and the whole store is lost. File-backed connections keep the
-// #198 behaviour: an interrupted one is reported unusable so the pool
+// #198 behavior: an interrupted one is reported unusable so the pool
 // drops it, since its data is safe on disk.
 //
 // Ported from modernc.org/sqlite's TestInMemoryDBSurvivesContextCancel.

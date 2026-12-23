@@ -28,6 +28,6 @@ SQLite's page-cache hook is a process-global switch that must be set **before** 
 
 ## Precedence over `PRAGMA cache_size`
 
-`maxPages` is a hard per-cache ceiling. SQLite still issues the `cache_size` hint, but it's advisory here: the cache never holds more than `maxPages` resident pages (a cache may briefly exceed it only while SQLite has more than that many pages pinned at once — pinned pages can't be evicted). A smaller `cache_size` is honoured implicitly.
+`maxPages` is a hard per-cache ceiling. SQLite still issues the `cache_size` hint, but it's advisory here: the cache never holds more than `maxPages` resident pages (a cache may briefly exceed it only while SQLite has more than that many pages pinned at once — pinned pages can't be evicted). A smaller `cache_size` is honored implicitly.
 
 In-memory databases don't evict (their pages aren't purgeable); the LRU bound applies to on-disk (purgeable) pages.

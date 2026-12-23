@@ -585,7 +585,7 @@ func Members(blob []byte, by MasterIdentity) ([]Member, error) {
 	return unmarshalMembers(plain)
 }
 
-// marshalMembers serialises the public forms of m's parties — the plaintext
+// marshalMembers serializes the public forms of m's parties — the plaintext
 // [SealKeyslot] seals to the masters. Recipients with no enumerable public form
 // (passphrase) are skipped. Layout: uint16 count, then per entry a role byte and
 // two uint16-length-prefixed strings (key, label) — three (key, label,

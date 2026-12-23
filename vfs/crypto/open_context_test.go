@@ -101,7 +101,7 @@ func TestOpenOwnsCallerVFSCloser(t *testing.T) {
 	}
 }
 
-// TestOpenContextNotRetained: cancelling the open's context afterwards leaves
+// TestOpenContextNotRetained: canceling the open's context afterwards leaves
 // the encrypted handle usable, including connections opened later.
 func TestOpenContextNotRetained(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

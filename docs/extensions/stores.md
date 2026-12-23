@@ -1,13 +1,13 @@
 ---
 title: Store extensions
-description: Persistent specialised stores — a Bloom filter and the spellfix1 fuzzy vocabulary — that survive db.Close.
+description: Persistent specialized stores — a Bloom filter and the spellfix1 fuzzy vocabulary — that survive db.Close.
 sidebar:
   order: 21
 ---
 
 # Stores
 
-Persistent specialised stores. Both are virtual tables whose data survives `db.Close` (they keep a shadow table) and both expose a typed Go handle.
+Persistent specialized stores. Both are virtual tables whose data survives `db.Close` (they keep a shadow table) and both expose a typed Go handle.
 
 ## Bloom filter — `ext/bloom`
 

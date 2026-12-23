@@ -54,7 +54,7 @@ type RTreeQueryInfo struct {
 	// Coords is the node bounding box as [min0, max0, min1, max1, …].
 	Coords []float64
 	// Params are the arguments to the SQL query function (e.g. the radius and
-	// centre of a circle).
+	// center of a circle).
 	Params []float64
 	// Level is the current node's height above the leaves; Leaf reports
 	// whether Level == 0 (a row, not an internal node).

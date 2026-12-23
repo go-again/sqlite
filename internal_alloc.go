@@ -9,7 +9,7 @@ import (
 //
 // Callers must free the returned pointer via [freeIfNonZero].
 //
-// (Earlier versions of this helper consulted sqlite3_db_name to honour
+// (Earlier versions of this helper consulted sqlite3_db_name to honor
 // an ATTACH-renamed main, but every caller passes the result to
 // sqlite3_backup_init or sqlite3_file_control, both of which copy the
 // input string — and "main" is itself the canonical name regardless of

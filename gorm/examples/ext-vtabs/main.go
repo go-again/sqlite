@@ -252,7 +252,7 @@ func demoBloom(db *gorm.DB) {
 
 // --- ext/spellfix1 ---
 // Fuzzy text vtab. Insert a vocabulary, then MATCH a misspelling to
-// retrieve the nearest neighbours with edit distance + Soundex
+// retrieve the nearest neighbors with edit distance + Soundex
 // prefilter.
 func demoSpellfix1(db *gorm.DB) {
 	if err := db.Exec(

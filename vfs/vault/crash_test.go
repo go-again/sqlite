@@ -26,7 +26,7 @@ var errSimCrash = errors.New("simulated crash")
 // crashBacking is an in-memory [backing] with a fault point. data is the
 // working image; synced is the durable image as of the last successful Sync.
 // When ops reaches failAt, the operation "crashes" — it is not applied and
-// returns errSimCrash — modelling a power loss at that instant.
+// returns errSimCrash — modeling a power loss at that instant.
 type crashBacking struct {
 	data   []byte
 	synced []byte

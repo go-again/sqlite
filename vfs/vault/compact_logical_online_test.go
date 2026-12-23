@@ -14,7 +14,7 @@ import (
 // table, checkpoint, and CompactLogicalOnline shrinks the OPEN encrypted image to
 // ~live size by reading the freelist and dropping the dead slots — NO
 // incremental_vacuum, NO secure_delete, no re-encryption. Data stays intact and the
-// database stays writable (re-allocating a dropped page re-materialises its block). Run
+// database stays writable (re-allocating a dropped page re-materializes its block). Run
 // with auto_vacuum off (default) and incremental (pointer-map pages present) to prove
 // the parser is independent of the inner-db setting.
 func TestCompactLogicalOnlineReclaims(t *testing.T) {

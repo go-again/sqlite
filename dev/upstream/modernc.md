@@ -37,7 +37,7 @@ Each file was copied verbatim from the corresponding upstream `modernc.org/sqlit
 
 ## `func_test.go`: the "hang" was the test's own length
 
-An earlier port left `func_test.go` out because `QueryContext_with_context_expiring` seemed to hang against this driver. It does not: the subtest loops 1000 times for 200 ms each, cancelling the context mid-loop, so it takes 200 s by design (as does its `ExecContext` twin), against modernc too. Vendored on 2026-12-18 and green; the suite's timeout accounts for it.
+An earlier port left `func_test.go` out because `QueryContext_with_context_expiring` seemed to hang against this driver. It does not: the subtest loops 1000 times for 200 ms each, canceling the context mid-loop, so it takes 200 s by design (as does its `ExecContext` twin), against modernc too. Vendored on 2026-12-18 and green; the suite's timeout accounts for it.
 
 ## Why we keep these vendored rather than running modernc's suite directly
 

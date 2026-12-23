@@ -560,7 +560,7 @@ func (c *container) writeBlocks(data []byte, physOffset, blocks uint64) error {
 //   - Two fsyncs are the required minimum for this COW + ping-pong protocol —
 //     slots+directory must be durable before the superblock flip is durable.
 //     Collapsing to one fsync would break atomicity.
-//   - The whole directory is re-marshalled and rewritten every commit (its size
+//   - The whole directory is re-marshaled and rewritten every commit (its size
 //     is O(pageCount)), even for a one-page change. This is fine up to a few
 //     hundred MB; for large databases with a high small-transaction rate it is
 //     the main scaling cost, and an incremental/segmented directory is a

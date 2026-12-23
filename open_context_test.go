@@ -77,7 +77,7 @@ func calledFrom(target string) bool {
 // it creates anything, with an error matching ctx.Err(), and the caller's
 // VFSCloser is still closed.
 func TestOpenDoneContext(t *testing.T) {
-	cancelled, cancel := context.WithCancel(context.Background())
+	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
 	expired, cancel2 := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel2()
@@ -87,7 +87,7 @@ func TestOpenDoneContext(t *testing.T) {
 		ctx  context.Context
 		want error
 	}{
-		{"canceled", cancelled, context.Canceled},
+		{"canceled", canceled, context.Canceled},
 		{"deadline", expired, context.DeadlineExceeded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

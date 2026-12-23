@@ -94,7 +94,7 @@ func Open(ctx context.Context, db *sql.DB, name string) (*Table, error) {
 		return nil, fmt.Errorf("rtree.Open: %w", err)
 	}
 	// id + two coordinate columns per dimension; auxiliary columns are not
-	// modelled here.
+	// modeled here.
 	if len(cnames) < 3 || (len(cnames)-1)%2 != 0 {
 		return nil, fmt.Errorf("rtree.Open: %q has %d columns, not an id + min/max layout", name, len(cnames))
 	}
@@ -171,7 +171,7 @@ func (t *Table) Search(ctx context.Context, query ...float64) ([]int64, error) {
 }
 
 // SearchCircle returns the ids of every box overlapping the circle of radius r
-// centred at (cx, cy). It is valid only for a 2-dimensional table and requires
+// centered at (cx, cy). It is valid only for a 2-dimensional table and requires
 // the circle geometry registered on the connection — blank-import
 // "gosqlite.org/ext/rtree/auto" and pin the pool, or call
 // [Register] on a pinned *sqlite.Conn. For other shapes, register a custom

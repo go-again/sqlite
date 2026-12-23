@@ -405,7 +405,7 @@ type Neighbor struct {
 	Distance float64
 }
 
-// KNN issues an approximate k-nearest-neighbour query for the given vector
+// KNN issues an approximate k-nearest-neighbor query for the given vector
 // and returns an iter.Seq2 cursor over the results in ascending-distance
 // order. Yielding stops at k rows or on error.
 //

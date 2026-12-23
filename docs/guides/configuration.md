@@ -52,7 +52,7 @@ if err != nil { /* ... */ }
 defer db.Close() // drains the *sql.DB pool
 ```
 
-The context bounds the open and nothing after it: a context that is already done makes `Open` return before it creates anything, the first connection's ping runs under it, and cancelling it once `Open` has returned does not affect the handle. `Open` adds no deadline of its own; the shortcuts (`OpenWAL`, `OpenInMemory`, `OpenReadOnly`, `OpenShared`) take no context and bound the open at five seconds.
+The context bounds the open and nothing after it: a context that is already done makes `Open` return before it creates anything, the first connection's ping runs under it, and canceling it once `Open` has returned does not affect the handle. `Open` adds no deadline of its own; the shortcuts (`OpenWAL`, `OpenInMemory`, `OpenReadOnly`, `OpenShared`) take no context and bound the open at five seconds.
 
 For an encrypted database, the same `Config` flows through `crypto.Open` ([Encryption at rest](encryption.md)): `crypto.Open(ctx, sqlite.Config{Path: "myapp.db"}, crypto.Options{Key: key})`.
 

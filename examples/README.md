@@ -1,6 +1,6 @@
 # Examples
 
-Runnable, smoke-tested programs for `gosqlite.org`. They serve two kinds of reader, and the folders are organised around that:
+Runnable, smoke-tested programs for `gosqlite.org`. They serve two kinds of reader, and the folders are organized around that:
 
 - **Migrating** off another SQLite package (mattn, modernc, glebarez, gorm)? Start in [`migrating/`](migrating/) — your existing code works with a one-line import change.
 - **Starting fresh** and want the recommended, modern surface? Start in [`getting-started/`](getting-started/), then dip into [`features/`](features/) for the capability you need.

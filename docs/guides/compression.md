@@ -51,7 +51,7 @@ It packs the database **at rest only**: while open it runs from a full working c
 - **Durability is per-session, not per-transaction.** The durable artifact is the snapshot written at `Close`; a crash while the database is open loses that session's changes (no corruption — the file reverts to its previous `Close`).
 - **The working copy is plaintext on disk** for the lifetime of the handle — so `OpenSnapshot` is **not** a substitute for at-rest encryption; use live `Open` with a `Key` for an encrypted database.
 
-Opening a raw, uncompressed `.db` with `vault.OpenSnapshot` adopts it (rewritten on `Close`); the on-disk file is recognised by its header, so you can point it at either form. Opening a file from an **untrusted source** can inflate a tiny crafted frame into an arbitrarily large working copy (a decompression bomb) — set `Options.MaxInflatedSize` to cap how much `OpenSnapshot` will inflate.
+Opening a raw, uncompressed `.db` with `vault.OpenSnapshot` adopts it (rewritten on `Close`); the on-disk file is recognized by its header, so you can point it at either form. Opening a file from an **untrusted source** can inflate a tiny crafted frame into an arbitrarily large working copy (a decompression bomb) — set `Options.MaxInflatedSize` to cap how much `OpenSnapshot` will inflate.
 
 ### Shipping a `.db`
 

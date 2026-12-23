@@ -48,7 +48,7 @@ func (r *captureRecorder) OnSync(kind byte, dur time.Duration, rc int32) {
 // clockResolution returns the smallest non-zero duration the monotonic
 // clock can report, by spinning until two reads differ. Used to decide
 // whether a dur==0 event is a real signal (timing not wired) or just a
-// coarse-clock artefact — some virtualized Windows CI runners tick the
+// coarse-clock artifact — some virtualized Windows CI runners tick the
 // monotonic clock at millisecond scale, so these sub-millisecond
 // in-memory encrypted ops legitimately measure 0.
 func clockResolution() time.Duration {
@@ -117,7 +117,7 @@ func TestRecorder_FiresOnReadsAndWrites(t *testing.T) {
 	// meaningful when the monotonic clock can resolve these
 	// sub-millisecond in-memory encrypted ops: virtualized Windows CI
 	// runners expose a coarse (ms-scale) monotonic clock where every fast
-	// op legitimately measures 0 — a clock artefact, not a wiring bug.
+	// op legitimately measures 0 — a clock artifact, not a wiring bug.
 	var sawNonZeroDur bool
 	for _, e := range append(append([]event(nil), rec.reads...), rec.writes...) {
 		if e.dur > 0 {

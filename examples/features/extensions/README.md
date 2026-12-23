@@ -26,7 +26,7 @@ Opt-in loadable Go extensions. Each registers per-connection (or pool-wide via i
 | [`array`](array/) | bind a Go slice as a table-valued function |
 | [`csv`](csv/) | read a CSV file/string as a virtual table (delimiters, affinity, `skip=`), + the typed `csv.Table` |
 | [`lines`](lines/) | read a file line-by-line as rows, + the typed `lines.Table` |
-| [`statement`](statement/) | parameterised stored-statement vtab |
+| [`statement`](statement/) | parameterized stored-statement vtab |
 | [`pivot`](pivot/) | pivot a table on a column |
 | [`rtree`](rtree/) | R-Tree spatial index with a typed `rtree.Table` + a `circle()` geometry |
 | [`closure`](closure/) | transitive-closure graph queries with a typed `closure.Graph` |

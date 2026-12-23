@@ -15,7 +15,7 @@ These are [Agent Skills](https://docs.claude.com/en/docs/agents-and-tools/agent-
 | [`custom-vfs`](custom-vfs/SKILL.md) | backing a DB with custom Go storage |
 | [`extensions`](extensions/SKILL.md) | needing a SQL function/vtab (regexp, uuid, hash, csv, …) |
 | [`blob-storage`](blob-storage/SKILL.md) | storing large / growable / streamed byte objects (files, uploads) in SQLite |
-| [`pitfalls`](pitfalls/SKILL.md) | debugging surprising behaviour, or before shipping |
+| [`pitfalls`](pitfalls/SKILL.md) | debugging surprising behavior, or before shipping |
 
 ## For maintainers
 

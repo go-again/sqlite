@@ -1273,7 +1273,7 @@ func (c *conn) usable() bool {
 		return false
 	}
 	// In-memory databases live only in this connection; discarding it
-	// because the previous query was interrupted (e.g. a cancelled
+	// because the previous query was interrupted (e.g. a canceled
 	// QueryContext) destroys the database. Keep it usable so database/sql
 	// returns it to the pool rather than dropping it. See the inMemory field.
 	if c.inMemory {

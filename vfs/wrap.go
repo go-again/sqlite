@@ -43,7 +43,7 @@ type Recorder interface {
 //	}
 //	vfs.Register("app", impl)
 //
-// Wrap observes; it does not alter behaviour. A backend that wants to
+// Wrap observes; it does not alter behavior. A backend that wants to
 // inject faults or shape latency implements [VFS] / [File] directly.
 func Wrap(base VFS, rec Recorder) VFS {
 	if rec == nil {

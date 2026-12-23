@@ -30,7 +30,7 @@
 // maxPages is a hard per-cache ceiling. SQLite still issues the
 // "PRAGMA cache_size" hint, but it is advisory here: the cache never
 // holds more than maxPages pages regardless of a larger cache_size. A
-// smaller cache_size is honoured implicitly (fewer pages get fetched).
+// smaller cache_size is honored implicitly (fewer pages get fetched).
 // A cache may briefly exceed maxPages only when SQLite has more than
 // that many pages pinned at once (pinned pages cannot be evicted) — the
 // bound governs the resident, evictable working set.

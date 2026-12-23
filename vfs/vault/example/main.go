@@ -189,7 +189,7 @@ func antiReplay(path string) {
 	fmt.Println("anti-replay:      a rolled-back (but validly signed) image is rejected via Options.Anchor")
 }
 
-// writerSigned: the asymmetric authenticated flavour. An admin (master) signs the
+// writerSigned: the asymmetric authenticated flavor. An admin (master) signs the
 // keyslot and authorizes a writer; commits are signed by a writer (ed25519), so a
 // recipient holding the read key who is NOT a writer can read and verify but cannot
 // forge a write others accept — it is read-only. A reader's trust anchor is the

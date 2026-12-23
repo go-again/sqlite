@@ -1,6 +1,6 @@
 ---
 name: pitfalls
-description: Use when debugging surprising behaviour with gosqlite, or as a pre-ship checklist — the gotchas around per-conn hooks, the connection pool, vec quirks, bind limits, and what is not supported.
+description: Use when debugging surprising behavior with gosqlite, or as a pre-ship checklist — the gotchas around per-conn hooks, the connection pool, vec quirks, bind limits, and what is not supported.
 ---
 
 # Pitfalls & gotchas
@@ -26,7 +26,7 @@ description: Use when debugging surprising behaviour with gosqlite, or as a pre-
 ## Other
 
 - **Bind values cap at ~2 GiB** (one BLOB/TEXT parameter < INT_MAX bytes) — surfaced as an error.
-- **A write that times out inside a transaction rolls the whole transaction back.** SQLite's documented behaviour for an interrupted INSERT/UPDATE/DELETE in an explicit transaction: a per-statement `context.WithTimeout` that fires leaves no transaction to commit (`Commit` then fails with "no transaction is active"). Give per-row writes in a long transaction a deadline only if losing the whole batch is acceptable; read-only statements are not affected.
+- **A write that times out inside a transaction rolls the whole transaction back.** SQLite's documented behavior for an interrupted INSERT/UPDATE/DELETE in an explicit transaction: a per-statement `context.WithTimeout` that fires leaves no transaction to commit (`Commit` then fails with "no transaction is active"). Give per-row writes in a long transaction a deadline only if losing the whole batch is acceptable; read-only statements are not affected.
 - **A canceled context's error means the write did not finish; nil means it did.** A write whose context ends just as it commits reports success, not `context.Canceled`, because the change is saved. That holds for `ExecContext`, and for `QueryContext` of an `INSERT … RETURNING`, which returns the rows. A multi-statement `ExecContext` cut short reports the cancel, but the statements before the cut have already committed, so make a script that must apply all-or-nothing a transaction.
 - **Check `sql.Open`'s error.** A DSN whose query string does not parse, or that names conflicting `vfs=` values, fails at `sql.Open` itself, which returns a nil `*sql.DB` — `db, _ := sql.Open(...)` then panics on first use. Everything else about a DSN is still reported by the first query or `Ping`.
 - **`_auth*` DSN flags are rejected** — userauth was removed upstream. Remove them when migrating from mattn.

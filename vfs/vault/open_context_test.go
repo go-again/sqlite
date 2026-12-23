@@ -226,7 +226,7 @@ func TestOpenSnapshotDoneContext(t *testing.T) {
 		}
 		requireEmptyDir(t, tmp)
 		if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
-			t.Fatal("a cancelled OpenSnapshot changed cfg.Path")
+			t.Fatal("a canceled OpenSnapshot changed cfg.Path")
 		}
 		if c.n != 1 {
 			t.Fatalf("VFSCloser closed %d times, want 1", c.n)
@@ -300,7 +300,7 @@ func inflationFixtures(t *testing.T) []struct{ name, path string } {
 }
 
 // inflateChecks inflates path under a context that never ends and returns how
-// many times inflate consulted it — the baseline a cancelled inflation must stop
+// many times inflate consulted it — the baseline a canceled inflation must stop
 // well short of.
 func inflateChecks(t *testing.T, path string) (checks int, size int64) {
 	t.Helper()
@@ -316,12 +316,12 @@ func inflateChecks(t *testing.T, path string) (checks int, size int64) {
 	return ctx.Calls(), fi.Size()
 }
 
-// TestInflationHonoursContext: a context that ends while an 8 MiB file inflates
+// TestInflationHonorsContext: a context that ends while an 8 MiB file inflates
 // — zstd, LZ4 and raw copy — stops the inflation between chunks. The context
 // ends after a fixed number of checks, so nothing depends on timing; the
 // decoders' read-ahead varies the exact count, so each case asserts the
 // inflation stopped well short of the checks a full one makes.
-func TestInflationHonoursContext(t *testing.T) {
+func TestInflationHonorsContext(t *testing.T) {
 	for _, fx := range inflationFixtures(t) {
 		fullChecks, fullSize := inflateChecks(t, fx.path)
 		if fullChecks < 12 {
@@ -356,7 +356,7 @@ func TestInflationHonoursContext(t *testing.T) {
 			}
 			requireEmptyDir(t, tmp)
 			if after, _ := os.ReadFile(fx.path); !bytes.Equal(before, after) {
-				t.Fatal("a cancelled inflation changed the destination")
+				t.Fatal("a canceled inflation changed the destination")
 			}
 			if c.n != 1 {
 				t.Fatalf("VFSCloser closed %d times, want 1", c.n)
@@ -381,12 +381,12 @@ func TestInflationHonoursContext(t *testing.T) {
 	}
 }
 
-// TestOpenCancelledDuringContainerLoad: Open's context ends exactly when the
+// TestOpenCanceledDuringContainerLoad: Open's context ends exactly when the
 // first connection's container load first consults it. The open fails with an
 // error matching context.Canceled (carried out of SQLite by mainOpenErr), the
 // VFS is unregistered, the caller's VFSCloser is closed and the file is
 // byte-identical.
-func TestOpenCancelledDuringContainerLoad(t *testing.T) {
+func TestOpenCanceledDuringContainerLoad(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "app.dbz")
 	key := bytes.Repeat([]byte{7}, 32)
 	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Key: key})
@@ -422,12 +422,12 @@ func TestOpenCancelledDuringContainerLoad(t *testing.T) {
 		t.Fatalf("VFSCloser closed %d times, want 1", c.n)
 	}
 	if after, _ := os.ReadFile(path); !bytes.Equal(before, after) {
-		t.Fatal("a cancelled open changed the file")
+		t.Fatal("a canceled open changed the file")
 	}
 	// Nothing was left registered or open: the same file opens normally.
 	db, err = Open(context.Background(), sqlite.Config{Path: path}, Options{Key: key})
 	if err != nil {
-		t.Fatalf("reopen after a cancelled open: %v", err)
+		t.Fatalf("reopen after a canceled open: %v", err)
 	}
 	defer db.Close()
 	var n int
@@ -436,7 +436,7 @@ func TestOpenCancelledDuringContainerLoad(t *testing.T) {
 	}
 }
 
-// TestOpenContextNotRetained: cancelling Open's context after it returns leaves
+// TestOpenContextNotRetained: canceling Open's context after it returns leaves
 // the handle usable — including a new pooled connection, whose container open
 // would see a retained context.
 func TestOpenContextNotRetained(t *testing.T) {
@@ -480,7 +480,7 @@ func TestOpenContextNotRetained(t *testing.T) {
 	}
 }
 
-// TestOpenSnapshotContextNotRetained: cancelling OpenSnapshot's context after it
+// TestOpenSnapshotContextNotRetained: canceling OpenSnapshot's context after it
 // returns leaves the handle usable, and the recompression at Close still runs.
 func TestOpenSnapshotContextNotRetained(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "app.db.az")
@@ -500,14 +500,14 @@ func TestOpenSnapshotContextNotRetained(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !isCompressed(t, path) {
-		t.Fatal("Close did not recompress after the open's context was cancelled")
+		t.Fatal("Close did not recompress after the open's context was canceled")
 	}
 }
 
-// TestVFSOpenHonoursOpenContext: while an Open is in progress, the main-DB open
+// TestVFSOpenHonorsOpenContext: while an Open is in progress, the main-DB open
 // stops before it touches the file once that Open's context is done, and the
 // failure is what Open reports (mainOpenErr) — matching ctx.Err().
-func TestVFSOpenHonoursOpenContext(t *testing.T) {
+func TestVFSOpenHonorsOpenContext(t *testing.T) {
 	v, err := NewVFS(Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -532,9 +532,9 @@ func TestVFSOpenHonoursOpenContext(t *testing.T) {
 	}
 }
 
-// TestNewContainerOverHonoursContext: loading an existing container stops
+// TestNewContainerOverHonorsContext: loading an existing container stops
 // between reads once kc.ctx is done, closing the backing.
-func TestNewContainerOverHonoursContext(t *testing.T) {
+func TestNewContainerOverHonorsContext(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "app.dbz")
 	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{})
 	if err != nil {
@@ -606,7 +606,7 @@ func TestOpenOwnsCallerVFSCloser(t *testing.T) {
 }
 
 // TestNewContainerOverEmptyFileNotInterrupted: a new (empty) file's
-// initialisation is never cut short by the open's context, so a cancelled open
+// initialization is never cut short by the open's context, so a canceled open
 // cannot leave an empty file it created behind.
 func TestNewContainerOverEmptyFileNotInterrupted(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "fresh.dbz")
@@ -616,14 +616,14 @@ func TestNewContainerOverEmptyFileNotInterrupted(t *testing.T) {
 	}
 	ct, err := newContainerOver(fileBacking{f}, false, defaultBlockSize, defaultPageSize, defaultSegEntries, CompressionDefault, keyConfig{ctx: doneContext()})
 	if err != nil {
-		t.Fatalf("initialising an empty file under a done context: %v", err)
+		t.Fatalf("initializing an empty file under a done context: %v", err)
 	}
 	ct.refs = 1
 	if err := ct.release(); err != nil {
 		t.Fatal(err)
 	}
 	if fi, err := os.Stat(path); err != nil || fi.Size() == 0 {
-		t.Fatalf("the empty file was not initialised (stat: %v, %v)", fi, err)
+		t.Fatalf("the empty file was not initialized (stat: %v, %v)", fi, err)
 	}
 }
 

@@ -60,7 +60,7 @@ func openBounded(cfg Config) (*DB, error) {
 //	defer db.Close()
 //
 // ctx bounds the open and nothing after it: Open adds no deadline of its own,
-// and the returned *DB never sees ctx, so cancelling it once Open has returned
+// and the returned *DB never sees ctx, so canceling it once Open has returned
 // has no effect. A ctx that is already done makes Open return before it
 // creates anything, with an error matching ctx.Err(). Otherwise ctx is checked
 // again before the first connection is made, and the ping that confirms that

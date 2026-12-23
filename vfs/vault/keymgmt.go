@@ -134,7 +134,7 @@ func Rekey(path string, by keyring.Identity, writeAs keyring.WriterIdentity, m k
 		return mapKeyslotErr(err)
 	}
 
-	// Re-encrypt every materialised page: decrypt with the old key, then re-store
+	// Re-encrypt every materialized page: decrypt with the old key, then re-store
 	// under the new key into a fresh copy-on-write slot (the old slot is released
 	// at commit). Sparse pages carry no ciphertext and stay sparse. loadPage uses
 	// c.cipher, so the old cipher must be installed when reading each page and the

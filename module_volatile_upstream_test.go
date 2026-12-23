@@ -25,7 +25,7 @@ import (
 // volNoopModule is a minimal vtab module used by the VolatileArgs vtab
 // benchmarks and correctness tests. Filter and the Updater callbacks do as
 // little as possible so that the cost measured is dominated by argument
-// marshalling in functionArgs, not by user code.
+// marshaling in functionArgs, not by user code.
 type volNoopModule struct {
 	volatile      bool
 	recordFilter  func(vals []vtab.Value)
@@ -78,7 +78,7 @@ func (t *volNoopTable) Disconnect() error          { return nil }
 func (t *volNoopTable) Destroy() error             { return nil }
 
 // Updater methods (optional). These are no-ops so the cost measured in the
-// vtab Update benchmarks is dominated by argument marshalling.
+// vtab Update benchmarks is dominated by argument marshaling.
 func (t *volNoopTable) Insert(cols []vtab.Value, rowid *int64) error {
 	t.mod.mu.Lock()
 	t.mod.insertedRowid++
@@ -266,7 +266,7 @@ func init() {
 }
 
 // benchVTabFilterArgs runs many xFilter invocations with a TEXT and a BLOB
-// argv value, so that the per-call cost is dominated by argument marshalling
+// argv value, so that the per-call cost is dominated by argument marshaling
 // in functionArgs.
 func benchVTabFilterArgs(b *testing.B, moduleName string) {
 	db, err := sql.Open(driverName, "file::memory:")

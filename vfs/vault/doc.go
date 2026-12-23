@@ -182,9 +182,9 @@
 // edits). Authenticated mode adds integrity — every commit carries a keyed proof
 // over the committed state and each slot a hash, so a modified, truncated, or
 // partially-rolled-back container (one block old, the rest new) fails to open with
-// [ErrTampered]. There are two flavours, by who the attacker is.
+// [ErrTampered]. There are two flavors, by who the attacker is.
 //
-// Set [Options.Authenticate] for the symmetric flavour: the root proof is an HMAC
+// Set [Options.Authenticate] for the symmetric flavor: the root proof is an HMAC
 // keyed by a key derived from the data key, so any holder of the data key can both
 // write and verify. It protects against an attacker WITHOUT the key — modification
 // or a partial/inconsistent rollback is detected and rejected with [ErrTampered] —
@@ -213,7 +213,7 @@
 //
 //	db, err := vault.Open(ctx, cfg, vault.Options{Key: key, Authenticate: true})
 //
-// For the asymmetric flavour — where a holder of the read key must NOT be able to
+// For the asymmetric flavor — where a holder of the read key must NOT be able to
 // forge a write others accept — pin one or more writers with [Options.Writers]
 // (ed25519 keys; requires Masters). Every commit is then signed by a writer, so a
 // recipient that is not a writer can read and verify but cannot produce a write

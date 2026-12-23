@@ -6,7 +6,7 @@ import (
 )
 
 // Caverphone 2.0 (Caversham Project, 2004): a phonetic code tuned for
-// matching names, especially anglicised ones. The algorithm is a fixed,
+// matching names, especially anglicized ones. The algorithm is a fixed,
 // ordered pipeline of replacements that ends in a 10-character code
 // padded with '1's — two names that sound alike collapse to the same
 // code. Reference: https://caversham.otago.ac.nz/files/working/ctp150804.pdf
