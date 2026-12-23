@@ -9,9 +9,9 @@ replace gosqlite.org/blobstore => ../../blobstore
 replace gosqlite.org/vfs/crypto => ../../vfs/crypto
 
 require (
-	gosqlite.org v0.16.0
-	gosqlite.org/blobstore v0.16.0
-	gosqlite.org/vfs/crypto v0.16.0
+	gosqlite.org v0.16.1
+	gosqlite.org/blobstore v0.16.1
+	gosqlite.org/vfs/crypto v0.16.1
 )
 
 require (

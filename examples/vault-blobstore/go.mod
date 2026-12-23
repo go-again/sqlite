@@ -13,10 +13,10 @@ replace gosqlite.org/vfs/crypto => ../../vfs/crypto
 replace gosqlite.org/crypto/keyring => ../../crypto/keyring
 
 require (
-	gosqlite.org v0.16.0
-	gosqlite.org/blobstore v0.16.0
-	gosqlite.org/crypto/keyring v0.16.0
-	gosqlite.org/vfs/vault v0.16.0
+	gosqlite.org v0.16.1
+	gosqlite.org/blobstore v0.16.1
+	gosqlite.org/crypto/keyring v0.16.1
+	gosqlite.org/vfs/vault v0.16.1
 )
 
 require (
@@ -31,7 +31,7 @@ require (
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
-	gosqlite.org/vfs/crypto v0.16.0 // indirect
+	gosqlite.org/vfs/crypto v0.16.1 // indirect
 	lukechampine.com/adiantum v1.1.1 // indirect
 	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
