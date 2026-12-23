@@ -81,7 +81,7 @@ func Compact(cfg sqlite.Config, opts Options) error {
 // durable, so a crash leaves the original intact. The temp container and VACUUM's
 // spill files are encrypted by the same VFS — no plaintext ever touches disk.
 func CompactLogical(cfg sqlite.Config, opts Options) error {
-	if err := requireOnDiskPath(cfg); err != nil {
+	if err := checkLiveConfig(cfg); err != nil {
 		return err
 	}
 	if opts.Anchor != nil {

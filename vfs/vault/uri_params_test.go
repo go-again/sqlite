@@ -97,3 +97,113 @@ func TestOpenAcceptsOtherURIParams(t *testing.T) {
 		t.Fatalf("page_size = %d, want the container's page size", pageSize)
 	}
 }
+
+// TestOpenersValidateBeforeSetup: a Config that sqlite.Open would refuse is
+// refused by every opener before it has any side effect — no working
+// directory, no VFS name drawn, no file — with sqlite's own error, and the
+// caller's VFSCloser is closed.
+func TestOpenersValidateBeforeSetup(t *testing.T) {
+	ctx := context.Background()
+	// A path OpenSnapshot would inflate: junk, so that reaching the inflation
+	// reports a format error instead of the Config's.
+	junk := filepath.Join(t.TempDir(), "junk.db.az")
+	if err := os.WriteFile(junk, []byte("not a database, not a frame"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		cfg   sqlite.Config
+		want  string
+		wraps error
+	}{
+		"URIParams": {sqlite.Config{URIParams: url.Values{sqlite.FlagTxLock: {"immediate"}}}, "sqlite: Config.URIParams sets _txlock", nil},
+		"pragma":    {sqlite.Config{Pragmas: sqlite.Pragmas{Synchronous: "bogus"}}, "sqlite: invalid PRAGMA", sqlite.ErrInvalidPragma},
+	} {
+		for opener, open := range map[string]func(context.Context, sqlite.Config, Options) (*sqlite.DB, error){
+			"Open":         Open,
+			"OpenSnapshot": OpenSnapshot,
+		} {
+			t.Run(name+"/"+opener, func(t *testing.T) {
+				tmp := t.TempDir()
+				t.Chdir(tmp)
+				c := &countingCloser{}
+				cfg := tc.cfg
+				cfg.Path = junk
+				cfg.VFSCloser = c
+				// TempDir names a directory that does not exist, so creating the
+				// working directory under it would fail with that error instead.
+				check := vfsNameProbe(t)
+				db, err := open(ctx, cfg, Options{TempDir: filepath.Join(tmp, "missing")})
+				if err == nil {
+					db.Close()
+					t.Fatal("open succeeded, want the Config refused")
+				}
+				if !strings.HasPrefix(err.Error(), tc.want) {
+					t.Fatalf("err = %v, want it to start with %q", err, tc.want)
+				}
+				if tc.wraps != nil && !errors.Is(err, tc.wraps) {
+					t.Fatalf("err = %v, want it to match %v", err, tc.wraps)
+				}
+				check()
+				if _, err := open(ctx, cfg, Options{TempDir: tmp}); err == nil {
+					t.Fatal("open succeeded, want the Config refused")
+				}
+				requireEmptyDir(t, tmp)
+				if c.n != 2 {
+					t.Fatalf("VFSCloser closed %d times over two opens, want 2", c.n)
+				}
+			})
+		}
+	}
+}
+
+// TestOpenersRefuseVFSAndModeInURIParams: vault's openers require Config.VFS
+// to be empty and an on-disk mode, so they refuse a vfs or mode=memory URI
+// parameter in those terms rather than pointing at the Config field.
+func TestOpenersRefuseVFSAndModeInURIParams(t *testing.T) {
+	for name, tc := range map[string]struct {
+		params url.Values
+		want   string
+	}{
+		"vfs":         {url.Values{"vfs": {"unix"}}, "vault: Config.URIParams must not set vfs"},
+		"mode=memory": {url.Values{"mode": {"memory"}}, "vault: an on-disk path is required"},
+	} {
+		for opener, open := range map[string]func(sqlite.Config) (*sqlite.DB, error){
+			"Open":         func(cfg sqlite.Config) (*sqlite.DB, error) { return Open(context.Background(), cfg, Options{}) },
+			"OpenSnapshot": func(cfg sqlite.Config) (*sqlite.DB, error) { return OpenSnapshot(context.Background(), cfg, Options{}) },
+			"CompactLogical": func(cfg sqlite.Config) (*sqlite.DB, error) {
+				return nil, CompactLogical(cfg, Options{})
+			},
+		} {
+			t.Run(name+"/"+opener, func(t *testing.T) {
+				db, err := open(sqlite.Config{Path: filepath.Join(t.TempDir(), "x.dbz"), URIParams: tc.params})
+				if err == nil {
+					if db != nil {
+						db.Close()
+					}
+					t.Fatalf("%s accepted URIParams %v", opener, tc.params)
+				}
+				if !strings.HasPrefix(err.Error(), tc.want) {
+					t.Fatalf("err = %v, want it to start with %q", err, tc.want)
+				}
+			})
+		}
+	}
+	// Any other mode is one Config.Mode takes, so sqlite's advice holds.
+	_, err := Open(context.Background(), sqlite.Config{Path: filepath.Join(t.TempDir(), "x.dbz"), URIParams: url.Values{"mode": {"ro"}}}, Options{})
+	if err == nil || !strings.Contains(err.Error(), "use Config.Mode") {
+		t.Fatalf("mode=ro: err = %v, want the Config.Mode advice", err)
+	}
+}
+
+// TestCompactLogicalValidatesFirst: CompactLogical refuses a bad Config before
+// it creates its temp sibling — here in a directory that does not exist, where
+// creating it would fail first.
+func TestCompactLogicalValidatesFirst(t *testing.T) {
+	err := CompactLogical(sqlite.Config{
+		Path:    filepath.Join(t.TempDir(), "missing", "x.dbz"),
+		Pragmas: sqlite.Pragmas{Synchronous: "bogus"},
+	}, Options{})
+	if !errors.Is(err, sqlite.ErrInvalidPragma) {
+		t.Fatalf("err = %v, want one matching ErrInvalidPragma", err)
+	}
+}

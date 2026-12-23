@@ -46,12 +46,18 @@ import (
 //
 // cfg.Path is required and must be on disk; an in-memory cfg (Path
 // [gosqlite.org.InMemory] or Mode [gosqlite.org.ModeMemory]) is rejected, and
-// cfg.VFS must be empty. A cfg.VFSCloser the caller sets is kept: OpenSnapshot
-// closes it on every error return, and the returned handle's Close closes it
-// after the recompression.
+// cfg.VFS must be empty. cfg is checked (see [gosqlite.org.Config.Validate])
+// before anything is inflated. A cfg.VFSCloser the caller sets is kept:
+// OpenSnapshot closes it on every error return, and the returned handle's Close
+// closes it after the recompression.
 func OpenSnapshot(ctx context.Context, cfg sqlite.Config, opts Options) (*sqlite.DB, error) {
 	callerCloser := cfg.VFSCloser
 	if err := requireOnDiskPath(cfg); err != nil {
+		closeCallerCloser(callerCloser)
+		return nil, err
+	}
+	// sqlite.Open checks cfg too, but only once the file has been inflated.
+	if err := cfg.Validate(); err != nil {
 		closeCallerCloser(callerCloser)
 		return nil, err
 	}

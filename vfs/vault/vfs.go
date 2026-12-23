@@ -24,6 +24,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -236,12 +237,17 @@ func releasePath(abs string) {
 
 // requireOnDiskPath validates the precondition shared by Open, OpenSnapshot, and
 // Compact: a non-empty on-disk path, and no caller-supplied VFS (vault sets its
-// own).
+// own). It covers the URI parameters for both too: sqlite.Config.Validate would
+// refuse them, but by pointing at Config.VFS and Config.Mode, which can't take
+// them here either.
 func requireOnDiskPath(cfg sqlite.Config) error {
 	if cfg.VFS != "" {
 		return errors.New("vault: Config.VFS must be empty (vault sets its own VFS)")
 	}
-	if cfg.Path == sqlite.InMemory || cfg.Mode == sqlite.ModeMemory {
+	if _, ok := cfg.URIParams["vfs"]; ok {
+		return errors.New("vault: Config.URIParams must not set vfs (vault sets its own VFS)")
+	}
+	if cfg.Path == sqlite.InMemory || cfg.Mode == sqlite.ModeMemory || slices.Contains(cfg.URIParams["mode"], string(sqlite.ModeMemory)) {
 		return errors.New("vault: an on-disk path is required (refusing :memory: / mode=memory)")
 	}
 	if cfg.Path == "" {
@@ -893,7 +899,7 @@ func NewVFS(opts Options) (*VFS, error) {
 // plaintext working copy, recompressed at Close); Open keeps the on-disk file
 // compressed throughout and never materialises the whole database in the clear.
 func Open(ctx context.Context, cfg sqlite.Config, opts Options) (*sqlite.DB, error) {
-	if err := requireOnDiskPath(cfg); err != nil {
+	if err := checkLiveConfig(cfg); err != nil {
 		closeCallerCloser(cfg.VFSCloser)
 		return nil, err
 	}
@@ -906,26 +912,10 @@ func Open(ctx context.Context, cfg sqlite.Config, opts Options) (*sqlite.DB, err
 // follow the open run under setupCtx ([Open] passes ctx for both). preserveNewFiles
 // makes a NEW main-DB file created through the VFS — a VACUUM INTO target — seal to
 // the first-opened database's key and membership; only [CompactLogical] sets it. The
-// caller has already validated cfg. cfg.VFSCloser, if set, is closed on every error
+// caller has already run [checkLiveConfig] on cfg. cfg.VFSCloser, if set, is closed on every error
 // return and otherwise after the VFS when the handle closes.
 func openThroughVault(ctx, setupCtx context.Context, cfg sqlite.Config, opts Options, preserveNewFiles bool) (*sqlite.DB, error) {
 	callerCloser := cfg.VFSCloser
-	// journal_mode and auto_vacuum are taken out of cfg below and run as SQL
-	// text after the open, outside sqlite.Open's own check, so validate the
-	// whole set here, before anything is registered or opened: a value such as
-	// "delete; DROP TABLE t" must fail, not run.
-	if err := cfg.Validate(); err != nil {
-		closeCallerCloser(callerCloser)
-		return nil, fmt.Errorf("vault: %w", err)
-	}
-	// The pragmas vault applies itself, below, can't come from cfg.URIParams
-	// either: page_size has to be the container's, and a journal_mode or
-	// auto_vacuum in the DSN would write the header before page_size takes
-	// hold. Check cfg as if vault's own settings were already in Pragmas.
-	if err := withVaultPragmas(cfg).Validate(); err != nil {
-		closeCallerCloser(callerCloser)
-		return nil, errors.New("vault: Config.URIParams must not set page_size, mmap_size, journal_mode, auto_vacuum or busy_timeout, which vault applies itself, nor a pragma that writes the database header (application_id, user_version, encoding, legacy_file_format, default_cache_size); set journal_mode, auto_vacuum and busy_timeout through Config.Pragmas")
-	}
 	if err := ctx.Err(); err != nil {
 		closeCallerCloser(callerCloser)
 		return nil, fmt.Errorf("vault: open: %w", err)
@@ -1018,6 +1008,28 @@ func openThroughVault(ctx, setupCtx context.Context, cfg sqlite.Config, opts Opt
 		}
 	}
 	return db, nil
+}
+
+// checkLiveConfig reports everything [Open] and [CompactLogical] refuse in cfg,
+// so both can call it before any side effect. [openThroughVault] takes pragmas
+// out of cfg and runs them as SQL text, outside sqlite.Open's own check, so the
+// whole set is validated here: a value such as "delete; DROP TABLE t" must fail,
+// not run.
+func checkLiveConfig(cfg sqlite.Config) error {
+	if err := requireOnDiskPath(cfg); err != nil {
+		return err
+	}
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	// The pragmas vault applies itself can't come from cfg.URIParams either:
+	// page_size has to be the container's, and a journal_mode or auto_vacuum in
+	// the DSN would write the header before page_size takes hold. Check cfg as if
+	// vault's own settings were already in Pragmas.
+	if err := withVaultPragmas(cfg).Validate(); err != nil {
+		return errors.New("vault: Config.URIParams must not set page_size, mmap_size, journal_mode, auto_vacuum or busy_timeout, which vault applies itself, nor a pragma that writes the database header (application_id, user_version, encoding, legacy_file_format, default_cache_size); set journal_mode, auto_vacuum and busy_timeout through Config.Pragmas")
+	}
+	return nil
 }
 
 // withVaultPragmas returns cfg with every pragma [openThroughVault] applies on

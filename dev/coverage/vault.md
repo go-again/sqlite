@@ -36,6 +36,8 @@
 | `OpenSnapshot`'s context is not retained | ✓ typed | `TestOpenSnapshotContextNotRetained` | Cancelling after the open leaves the handle usable; Close still recompresses. |
 | A caller's `Config.VFSCloser` is kept (`Open`, `OpenSnapshot`) | ✓ typed | `TestOpenOwnsCallerVFSCloser` | Closed once by `db.Close` after the opener's own teardown, and on every error return. |
 | `Open` validates `JournalMode` / `AutoVacuum` before registering anything | ✓ typed | `TestOpenRejectsInjectedPragmas` | Both run as SQL after the open, outside `sqlite.Open`'s own check; an injected statement or bad value fails with `ErrInvalidPragma` and the database is untouched. |
+| `Open`, `OpenSnapshot` and `CompactLogical` check `Config` before any side effect | ✓ typed | `TestOpenersValidateBeforeSetup`, `TestCompactLogicalValidatesFirst` | No VFS name drawn, no working dir or temp sibling; `sqlite.Config.Validate`'s error is returned as is, so `ErrInvalidPragma` still matches. |
+| `vfs` and `mode=memory` in `Config.URIParams` refused in vault's terms | ✓ typed | `TestOpenersRefuseVFSAndModeInURIParams` | Not with advice to use `Config.VFS` / `Config.Mode`, which can't take them here. |
 | VFS `Close` refused while in use; concurrent `Close` safe | ✓ typed | `TestCloseRefusedWhileOpen`, `TestCloseConcurrent` | `vfs.ErrInUse` while a database is open; after the final Close the name is gone (`vfs.Find`). |
 | Empty (0-byte) file treated as fresh | ✓ typed | `TestEmptyFileTreatedAsFresh` | Writable; packed on Close. |
 | WAL session persists through Close→reopen | ✓ typed | `TestWALPersistence` | `consolidate` folds uncheckpointed frames into the main file before packing. |

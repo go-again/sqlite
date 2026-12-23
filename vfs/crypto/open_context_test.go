@@ -3,9 +3,11 @@ package crypto_test
 import (
 	"context"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"unsafe"
 
@@ -128,5 +130,51 @@ func TestOpenContextNotRetained(t *testing.T) {
 	}
 	for _, sc := range conns {
 		sc.Close()
+	}
+}
+
+// TestOpenValidatesBeforeSetup: a Config that sqlite.Open would refuse, or
+// that conflicts with the crypto VFS, is refused before crypto.Open builds and
+// registers its VFS, and a caller-supplied VFSCloser is closed. The invalid
+// key makes reaching New visible: its error would come first.
+func TestOpenValidatesBeforeSetup(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cfg  sqlite.Config
+		want string
+	}{
+		"no path":            {sqlite.Config{}, "sqlite: Config.Path is required"},
+		"bad URIParams":      {sqlite.Config{Path: "x.db", URIParams: url.Values{sqlite.FlagTxLock: {"immediate"}}}, "sqlite: Config.URIParams sets _txlock"},
+		"bad pragma":         {sqlite.Config{Path: "x.db", Pragmas: sqlite.Pragmas{Synchronous: "bogus"}}, "sqlite: invalid PRAGMA"},
+		"vfs param":          {sqlite.Config{Path: "x.db", URIParams: url.Values{"vfs": {"unix"}}}, "crypto: Config.URIParams must not set vfs"},
+		"mode=memory":        {sqlite.Config{Path: "x.db", URIParams: url.Values{"mode": {"memory"}}}, "crypto: encryption requires an on-disk path"},
+		"mode=ro as a param": {sqlite.Config{Path: "x.db", URIParams: url.Values{"mode": {"ro"}}}, "sqlite: Config.URIParams sets mode; use Config.Mode"},
+	} {
+		for keyName, key := range map[string][]byte{"valid key": make([]byte, 32), "invalid key": []byte("short")} {
+			t.Run(name+"/"+keyName, func(t *testing.T) {
+				dir := t.TempDir()
+				t.Chdir(dir)
+				c := &countingCloser{}
+				cfg := tc.cfg
+				cfg.VFSCloser = c
+				before := registeredVFSNames()
+				db, err := crypto.Open(context.Background(), cfg, crypto.Options{Key: key})
+				if err == nil {
+					db.Close()
+					t.Fatal("Open succeeded, want the Config refused")
+				}
+				if !strings.HasPrefix(err.Error(), tc.want) {
+					t.Fatalf("err = %v, want it to start with %q", err, tc.want)
+				}
+				if after := registeredVFSNames(); !slices.Equal(before, after) {
+					t.Fatalf("registered VFSes changed: before %v, after %v", before, after)
+				}
+				if c.n != 1 {
+					t.Fatalf("VFSCloser closed %d times, want 1", c.n)
+				}
+				if ents, err := os.ReadDir(dir); err != nil || len(ents) != 0 {
+					t.Fatalf("Open left files behind: %v (%v)", ents, err)
+				}
+			})
+		}
 	}
 }

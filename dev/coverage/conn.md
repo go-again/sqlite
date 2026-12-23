@@ -104,6 +104,7 @@ A call's context ends not just a running statement (via `sqlite3_interrupt`) but
 | `Config.URIParams` refuses a key with a field of its own, before anything is created | `TestOpenURIParamsRejectsFieldKeys` |
 | `Config.URIParams` refuses a pragma `Config.Pragmas` also sets, or one set twice in any spelling | `TestOpenURIParamsRejectsPragmaOverlap`, `TestConfigValidateURIParams` |
 | `Config.URIParams` refuses any other key with more than one value, and `_loc` together with `_timezone` | `TestConfigValidateURIParams` |
+| `crypto.Open` checks `Config` before it registers its VFS, and refuses `vfs` and `mode=memory` URI parameters in its own terms | `vfs/crypto`: `TestOpenValidatesBeforeSetup` |
 
 ## Statement lifecycle & row scanning — [`conn.go`](../../conn.go), [`stmt.go`](../../stmt.go), [`rows.go`](../../rows.go), [`rows_go127.go`](../../rows_go127.go)
 

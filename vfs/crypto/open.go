@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 
 	sqlite "gosqlite.org"
@@ -29,8 +30,9 @@ import (
 //
 // Encryption requires an on-disk database, so an in-memory cfg (Path
 // [gosqlite.org.InMemory] or Mode [gosqlite.org.ModeMemory]) is rejected.
-// cfg.VFS must be empty — Open sets it to the crypto VFS it registers. A
-// cfg.VFSCloser the caller sets is kept: Open closes it on every error return,
+// cfg.VFS must be empty, and cfg.URIParams must not set vfs — Open sets it to
+// the crypto VFS it registers. cfg is checked (see [gosqlite.org.Config.Validate])
+// before Open registers anything. A cfg.VFSCloser the caller sets is kept: Open closes it on every error return,
 // and the returned handle's Close closes it after the crypto VFS.
 func Open(ctx context.Context, cfg sqlite.Config, opts Options) (*sqlite.DB, error) {
 	fail := func(err error) (*sqlite.DB, error) {
@@ -42,8 +44,16 @@ func Open(ctx context.Context, cfg sqlite.Config, opts Options) (*sqlite.DB, err
 	if cfg.VFS != "" {
 		return fail(errors.New("crypto: Config.VFS must be empty (Open sets it to the crypto VFS)"))
 	}
-	if cfg.Path == sqlite.InMemory || cfg.Mode == sqlite.ModeMemory {
+	// Config.Validate would refuse these two as well, but by pointing at
+	// Config.VFS and Config.Mode, which can't take them here either.
+	if _, ok := cfg.URIParams["vfs"]; ok {
+		return fail(errors.New("crypto: Config.URIParams must not set vfs (Open sets it to the crypto VFS)"))
+	}
+	if cfg.Path == sqlite.InMemory || cfg.Mode == sqlite.ModeMemory || slices.Contains(cfg.URIParams["mode"], string(sqlite.ModeMemory)) {
 		return fail(errors.New("crypto: encryption requires an on-disk path (refusing :memory: / mode=memory)"))
+	}
+	if err := cfg.Validate(); err != nil {
+		return fail(err)
 	}
 	if err := ctx.Err(); err != nil {
 		return fail(fmt.Errorf("crypto: open: %w", err))
