@@ -136,7 +136,8 @@ func CompactLogical(cfg sqlite.Config, opts Options) error {
 		return err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(`VACUUM INTO '` + strings.ReplaceAll(tmpPath, "'", "''") + `'`); err != nil {
+	// A query_only in cfg is for the caller's statements, and would refuse this one.
+	if _, err := db.Exec(`PRAGMA query_only = 0; VACUUM INTO '` + strings.ReplaceAll(tmpPath, "'", "''") + `'`); err != nil {
 		_ = db.Close()
 		return fmt.Errorf("vault: CompactLogical VACUUM INTO: %w", err)
 	}

@@ -1167,12 +1167,13 @@ func splitHeaderPragmas(extra map[string]string) (perConn map[string]string, set
 // pragmaSetting is the setting a pragma name addresses, as pragmaRefusals and
 // vaultHeaderPragmas spell it: lower-cased, without the default main schema.
 // Another schema's prefix stays, as that is a different setting, except on the
-// pragmas that apply to the whole connection whatever schema they name.
+// pragmas that reach the main database whatever schema they name: busy_timeout
+// and encoding at once, page_size and auto_vacuum at its next VACUUM.
 func pragmaSetting(name string) string {
 	name = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(name)), "main.")
 	if _, base, ok := strings.Cut(name, "."); ok {
 		switch base {
-		case "page_size", "mmap_size", "busy_timeout", "encoding":
+		case "auto_vacuum", "busy_timeout", "encoding", "page_size":
 			return base
 		}
 	}

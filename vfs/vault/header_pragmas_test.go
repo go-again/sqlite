@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -198,6 +199,7 @@ func TestOpenRefusesPragmasInExtra(t *testing.T) {
 		"temp.encoding":     {sqlite.Pragmas{Extra: map[string]string{"temp.encoding": "'UTF-16le'"}}, "encoding"},
 		"temp.busy_timeout": {sqlite.Pragmas{Extra: map[string]string{"temp.busy_timeout": "1"}}, "Config.Pragmas.BusyTimeout"},
 		"temp.page_size":    {sqlite.Pragmas{Extra: map[string]string{"temp.page_size": "4096"}}, "Options.PageSize"},
+		"temp.auto_vacuum":  {sqlite.Pragmas{Extra: map[string]string{"temp.auto_vacuum": "full"}}, "Config.Pragmas.AutoVacuum"},
 		"two spellings":     {sqlite.Pragmas{Extra: map[string]string{"user_version": "7", "main.user_version": "8"}}, "user_version more than once"},
 		"both cache sizes": {sqlite.Pragmas{CacheSize: -2000, Extra: map[string]string{"default_cache_size": "77"}},
 			"default_cache_size"},
@@ -371,6 +373,48 @@ func TestOpenSkipsSetupForReadOnlyRecipient(t *testing.T) {
 				if _, err := os.Stat(path + "-journal"); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("Open(%+v) left a journal (stat: %v)", p, err)
 				}
+			}
+		})
+	}
+}
+
+// TestCompactLogicalUnderQueryOnly: query_only does not stop CompactLogical,
+// whose statements are its own, from rebuilding the file and carrying a header
+// pragma into it.
+func TestCompactLogicalUnderQueryOnly(t *testing.T) {
+	ctx := context.Background()
+	for name, cfg := range map[string]sqlite.Config{
+		"Extra": {Pragmas: sqlite.Pragmas{Extra: map[string]string{"query_only": "1", "user_version": "7"}}},
+		"URIParams": {
+			Pragmas:   sqlite.Pragmas{Extra: map[string]string{"user_version": "7"}},
+			URIParams: url.Values{sqlite.FlagQueryOnly: {"1"}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "x.dbz")
+			db, err := Open(ctx, sqlite.Config{Path: path}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustExec(t, db, `CREATE TABLE t(x); INSERT INTO t VALUES (1)`)
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			cfg.Path = path
+			if err := CompactLogical(cfg, Options{}); err != nil {
+				t.Fatalf("CompactLogical: %v", err)
+			}
+			db, err = Open(ctx, sqlite.Config{Path: path}, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if got := pragmaOn(t, db, "user_version"); got != "7" {
+				t.Errorf("user_version = %s, want 7", got)
+			}
+			var n int
+			if err := db.QueryRow(`SELECT count(*) FROM t`).Scan(&n); err != nil || n != 1 {
+				t.Errorf("rows = (%d, %v), want 1", n, err)
 			}
 		})
 	}
