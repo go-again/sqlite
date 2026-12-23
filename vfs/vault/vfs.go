@@ -76,6 +76,11 @@ type VFS struct {
 	openCtx          context.Context
 	preserveNewFiles bool
 	preserve         *preservedKey
+	// held lists the containers this VFS created sealed to Recipients. Its
+	// Identities, if any, need not open that keyslot, so it may not be able to load
+	// them again. The VFS keeps a reference to each until Close, so they stay in
+	// the registry while the pool closes and opens connections (guarded by cipherMu).
+	held []*container
 
 	// closeMu serializes Close; closed records that it has succeeded. name
 	// itself never changes, so Name stays safe to call concurrently.
@@ -91,6 +96,10 @@ func (v *VFS) Name() string { return v.name }
 // has files open, or a connection opened on it is still open; the VFS stays
 // registered, so close those and call Close again. Once it has succeeded,
 // further calls are no-ops. Close is safe for concurrent use.
+//
+// A container the VFS created from [Options.Recipients] stays open until Close,
+// so the pool can open new connections without an identity that opens it:
+// [Options.Identities] need not be given at create. Close releases it.
 func (v *VFS) Close() error {
 	v.closeMu.Lock()
 	defer v.closeMu.Unlock()
@@ -101,7 +110,15 @@ func (v *VFS) Close() error {
 		return err
 	}
 	v.closed = true
-	return nil
+	v.cipherMu.Lock()
+	held := v.held
+	v.held = nil
+	v.cipherMu.Unlock()
+	var err error
+	for _, c := range held {
+		err = errors.Join(err, c.release())
+	}
+	return err
 }
 
 // Open routes the main database to a compressing File and everything else
@@ -111,6 +128,7 @@ func (v *VFS) Close() error {
 func (v *VFS) Open(name string, flags vfs.OpenFlags) (vfs.File, vfs.OpenFlags, error) {
 	if flags.Has(vfs.OpenMainDB) {
 		kc := v.keyCfg
+		kc.owner = v
 		v.cipherMu.Lock()
 		kc.ctx = v.openCtx
 		if v.preserveNewFiles {
@@ -147,6 +165,14 @@ func (v *VFS) Open(name string, flags vfs.OpenFlags) (vfs.File, vfs.OpenFlags, e
 				dek: f.c.dek, keyslot: f.c.keyslotBlob, enc: f.c.enc,
 				auth: f.c.authenticated, writers: f.c.writers, writeAs: f.c.writeAs,
 			}
+		}
+		// A container in recipients mode can only be loaded with an identity that
+		// opens its keyslot. This VFS created it from Recipients, and its Identities
+		// (if any) were never checked against them, so once its last connection
+		// closed it might not open the file again. Keep it open until Close.
+		if !v.preserveNewFiles && f.c.owner == v && f.c.created && f.c.keyslotOffset != 0 && !slices.Contains(v.held, f.c) {
+			f.c.retain()
+			v.held = append(v.held, f.c)
 		}
 		v.cipherMu.Unlock()
 		return f, flags, nil
@@ -316,8 +342,16 @@ func openMain(path string, flags vfs.OpenFlags, blockSize, pageSize, segEntries 
 	}
 	ct.name = path
 	ct.refs = 1
+	ct.owner = kc.owner
 	containers.m[path] = ct
 	return &mainFile{c: ct}, nil
+}
+
+// retain adds a reference to a shared container, which a matching release drops.
+func (c *container) retain() {
+	containers.mu.Lock()
+	c.refs++
+	containers.mu.Unlock()
 }
 
 // release drops one handle's reference. When the last handle on a shared
@@ -428,6 +462,7 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 			_ = back.Close()
 			return nil, fmt.Errorf("initialize container: %w", err)
 		}
+		c.created = true
 		return c, nil
 	}
 
@@ -833,8 +868,10 @@ func (p *passFile) Close() error {
 // NewVFS registers a live compressing VFS configured by opts and returns it.
 // The caller is responsible for using the returned name as sqlite.Config.VFS,
 // for ensuring the database's page_size equals the resolved page size, and for
-// calling Close to unregister. Most callers want [Open], which wires all of
-// that up.
+// calling Close to unregister. A database it creates from Recipients stays
+// open until Close (see [VFS.Close]), so without Close its file stays busy for
+// key management for the life of the process. Most callers want [Open], which
+// wires all of that up.
 func NewVFS(opts Options) (*VFS, error) {
 	blockSize, pageSize, segEntries, err := opts.resolveLive()
 	if err != nil {

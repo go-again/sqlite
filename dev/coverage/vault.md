@@ -120,6 +120,7 @@
 | Writer-signed: authenticated commit crash-safety | ✓ typed | `TestAuthCommitCrash` | A crash at every commit step of a writer-signed container reopens — signature verifying — to the previous or new committed generation, never torn. |
 | Role mismatch across the registry | ✓ typed | `TestRoleMismatchConcurrent` | A read-only recipient opening a path a writer already has open does not inherit the writer's signing role through the shared container registry. |
 | Second-opener key validation | ✓ typed | `TestRegistryKeyReuse`, `TestEmptyReadOnlyEncrypted` | A second opener of a shared encrypted container must hold the matching key/identity; an empty read-only open with a key errors. |
+| A creator without a usable identity keeps its pool | ✓ typed | `TestCreatorWithoutIdentityKeepsItsPool` | `Recipients` (and `Writers`) with no `Identities`, or with one that opens nothing: the pool opens a second connection and new ones after every connection closed, because the VFS that created the container lets its own connections in and holds the container until it closes. After `Close` a recipient opens the file and `Rewrap` can take it; another `Open` with the creating options still gets `ErrEncrypted` or `ErrNoIdentity`. |
 
 ## Anti-replay anchor and compaction
 

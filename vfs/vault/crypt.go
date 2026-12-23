@@ -305,6 +305,11 @@ type keyConfig struct {
 	// container checks it between reads (see newContainerOver). It never
 	// outlives that Open, and the offline paths leave it nil.
 	ctx context.Context
+
+	// owner is the VFS opening the main database, set by [VFS.Open]. A container
+	// that VFS loaded or created lets its later connections in without checking
+	// the key again (see [container.matchesKeyConfig]).
+	owner *VFS
 }
 
 // interrupted reports why loading the container should stop: kc.ctx's error
@@ -519,14 +524,22 @@ func (c *container) resolveCipherForOpen(kc keyConfig, sb *superblock, fileSize 
 // the same data key it was opened under. It is the guard on the container
 // registry: a second opener of the same path (a different VFS / Open call)
 // shares the live in-memory container, so it must prove it holds the right key
-// rather than silently inheriting the first opener's cipher. Same-VFS pooled
-// connections pass trivially (same kc); a mismatched key/identity, or a key
-// supplied for a plaintext database (or vice versa), is rejected.
+// rather than silently inheriting the first opener's cipher. Connections of the
+// VFS that loaded or created the container pass without a check (same kc); a
+// mismatched key/identity, or a key supplied for a plaintext database (or vice
+// versa), is rejected.
 //
 // For recipients mode this re-unwraps the cached keyslot with kc's identities;
 // a passphrase recipient therefore re-runs its KDF here, but only once per
 // pooled connection's first open, never per query.
 func (c *container) matchesKeyConfig(kc keyConfig) error {
+	if kc.owner != nil && kc.owner == c.owner {
+		// The same VFS, so the same key configuration, which was checked when this
+		// container was loaded, or which created it. Checking again would fail a
+		// creator that gave Recipients but no Identities: it has nothing to unwrap
+		// the keyslot with.
+		return nil
+	}
 	encrypted := c.cipher != nil
 	if encrypted != kc.encrypting() {
 		if encrypted {

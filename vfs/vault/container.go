@@ -176,8 +176,17 @@ type container struct {
 
 	// Registry bookkeeping (guarded by the registry mutex in vfs.go). name is
 	// the canonical path, or "" for an unshared container (tests / anonymous).
-	name string
-	refs int
+	// owner is the VFS whose open loaded or created the container: its key
+	// configuration has already been checked against it (or made it), so its
+	// later connections share the container without proving the key again.
+	name  string
+	refs  int
+	owner *VFS
+
+	// created reports that this open initialized the container from an empty
+	// file, so the data key and keyslot came from the opener's create options
+	// rather than from the file.
+	created bool
 
 	// reserved is the canonical path this container holds via reservePath (offline
 	// Compact/Rewrap/Rekey); closeContainer releases it. Empty for live containers.
