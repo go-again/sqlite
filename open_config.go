@@ -504,14 +504,18 @@ func pragmaKey(name string) string {
 // terminate the URI path or be reserved for the query / fragment.
 // Other characters (including `/`, `:`, `.`, alphanumerics) pass
 // through verbatim so common paths render exactly as the user wrote
-// them.
+// them. The exception is a path starting with "//": after "file:" SQLite
+// would read what follows as a URI authority (a host), so the second
+// slash is encoded, which SQLite decodes back after it has looked for one.
 func escapeDSNPath(p string) string {
 	var b strings.Builder
-	b.Grow(len(p))
+	b.Grow(len(p) + 2)
 	for i := 0; i < len(p); i++ {
 		c := p[i]
-		switch c {
-		case '%', '?', '&', '#', ' ':
+		switch {
+		case i == 1 && c == '/' && p[0] == '/':
+			b.WriteString("%2F")
+		case c == '%' || c == '?' || c == '&' || c == '#' || c == ' ':
 			fmt.Fprintf(&b, "%%%02X", c)
 		default:
 			b.WriteByte(c)

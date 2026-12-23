@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -338,6 +340,9 @@ func TestBuildDSN(t *testing.T) {
 		{"named in-memory", sqlite.Config{Path: "named", Mode: sqlite.ModeMemory}, "file:named?mode=memory"},
 		// Path with chars that would corrupt the URI: space + `?` + `&` + `#` + `%`.
 		{"escaped path", sqlite.Config{Path: "weird ?&#%path.db"}, "file:weird%20%3F%26%23%25path.db"},
+		// "file://b.db" would make b.db a URI authority (a host).
+		{"leading double slash", sqlite.Config{Path: "//b.db"}, "file:/%2Fb.db"},
+		{"inner double slash", sqlite.Config{Path: "a//b.db"}, "file:a//b.db"},
 		// Pragmas land as `_pragma=` URL flags. Order: `_pragma=` (multiple) sort alphabetically by KEY first, then values keep insertion order.
 		{"pragmas as URL flags",
 			sqlite.Config{
@@ -500,5 +505,31 @@ func TestOpen_ErrorsAreWrapped(t *testing.T) {
 	var probe interface{ Error() string }
 	if !errors.As(err, &probe) {
 		t.Errorf("err not satisfying error interface: %v", err)
+	}
+}
+
+// TestOpenPathWithLeadingDoubleSlash opens a path that starts with "//". As a
+// file: URI it would name a host; it must open the local file instead. POSIX
+// reads a leading "//" as "/"; on Windows it is a UNC path, so skip there.
+func TestOpenPathWithLeadingDoubleSlash(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip(`a leading "//" is a UNC path on Windows`)
+	}
+	dir := t.TempDir()
+	if !filepath.IsAbs(dir) || !strings.HasPrefix(dir, "/") {
+		t.Skipf("temp dir %q is not a POSIX absolute path", dir)
+	}
+	db, err := sqlite.Open(context.Background(), sqlite.Config{Path: "/" + filepath.Join(dir, "x.db")})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if _, err := db.Exec(`CREATE TABLE t(v)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "x.db")); err != nil {
+		t.Errorf("database file not where the path points: %v", err)
 	}
 }
