@@ -24,11 +24,12 @@ const (
 	// synthesizes, so the container is free to brand block 0 as its own.
 	superblockMagic = "VAULTv01" // exactly 8 bytes
 
-	// containerVersion is bumped on any incompatible wire-format change. Version 2
-	// introduced the segmented page directory: the superblock points at a small
-	// segment index, and the directory lives in fixed-size segments rewritten
-	// independently, so a commit's directory write is O(changed pages).
-	containerVersion = 2
+	// containerVersion is bumped on any incompatible wire-format change. There is
+	// one reader, for this version, and a file of any other is refused. A fallback
+	// reader would undo the root's HMAC: earlier formats let an encrypted container
+	// go without an HMAC, so relabeling a file as such would be enough for someone
+	// without the key to get past it.
+	containerVersion = 3
 
 	// defaultBlockSize is the physical block granularity B: every physical
 	// read and write is a multiple of it. 4 KiB matches common device sectors
@@ -52,15 +53,16 @@ const (
 	superblockBlocks = 2
 
 	// superblockSize is the fixed encoded length of a superblock: base fields, a
-	// 1-byte authenticated flag, the authenticated-mode fields (a directory hash +
-	// writer signature, left zero when not authenticated), and a trailing CRC over
-	// everything before it. One fixed layout with one CRC — a torn write anywhere
+	// 1-byte authenticated flag, a directory hash (zero when not authenticated), a
+	// writer signature (zero without writers), an HMAC (zero when not encrypted), and
+	// a trailing CRC over everything before it. One fixed layout with one CRC — a torn write anywhere
 	// fails that CRC, so the ping-pong falls back to the prior generation. It is
 	// padded out by the block write to occupy block 0/1 alone.
-	superblockSize = sbCRCOff + 4 // 164
+	superblockSize = sbCRCOff + 4 // 197
 
 	dirHashLen   = 32 // crypto hash of the on-disk directory (authenticated mode)
-	writerSigLen = 64 // ed25519 signature over the signed prefix (authenticated mode)
+	writerSigLen = 64 // ed25519 signature over the signed prefix (writer mode)
+	macTagLen    = 32 // HMAC-SHA256 over all that and the keyslot (every encrypted container)
 
 	// Superblock byte offsets. marshal and parse must agree byte-for-byte, so the
 	// interior offsets are named once here rather than spelled as literals.
@@ -69,7 +71,8 @@ const (
 	sbDirHashOff    = sbSegEntriesOff + 4           // 65: dirHash[dirHashLen] (hashes the segment index)
 	sbWriterSigOff  = sbDirHashOff + dirHashLen     // 97: writerSig[writerSigLen]
 	sbSignedLen     = sbWriterSigOff                // 97: bytes a writer signs (base ‖ auth flag ‖ segEntries ‖ dirHash)
-	sbCRCOff        = sbWriterSigOff + writerSigLen // 161: CRC32C over [0:sbCRCOff]
+	sbRootMACOff    = sbWriterSigOff + writerSigLen // 161: rootMAC[macTagLen], over [0:sbRootMACOff] ‖ keyslot
+	sbCRCOff        = sbRootMACOff + macTagLen      // 193: CRC32C over [0:sbCRCOff]
 
 	// dirEntrySize is the encoded length of one page-directory entry;
 	// dirEntrySizeAuth adds a 16-byte per-slot crypto hash in authenticated mode.
@@ -121,17 +124,25 @@ type superblock struct {
 	dirChecksum   uint32 // CRC32C of the directory content bytes (0 ⇒ empty directory)
 	keyslotOffset uint64 // physical byte offset of the keyslot block (0 ⇒ none)
 
-	// Authenticated mode (authenticated ⇒ writer-signed container). dirHash is a
-	// crypto hash of the on-disk directory bytes; writerSig is an ed25519 signature
-	// over the signed prefix (base ‖ auth flag ‖ dirHash) by an authorized writer.
+	// authenticated says that dirHash, a crypto hash of the on-disk segment index,
+	// and the per-slot hashes below it are there to be verified.
 	authenticated bool
 	dirHash       [dirHashLen]byte
-	writerSig     [writerSigLen]byte
+
+	// writerSig is, in writer mode, an ed25519 signature over the signed prefix (see
+	// signedState) by an authorized writer. rootMAC is an HMAC, keyed from the data
+	// key, over that prefix, writerSig and the keyslot. Every encrypted container has
+	// it, so it takes the key to change any of these, whether or not the container is
+	// authenticated. Writer mode has both: the signature keeps out a key holder who
+	// is not a writer, the HMAC anyone without the key. The keyslot is covered
+	// because it lists the masters and writers in the clear, next to a wrapped data
+	// key that anyone can copy into a keyslot listing others.
+	writerSig [writerSigLen]byte
+	rootMAC   [macTagLen]byte
 }
 
 // marshal encodes s into a fresh superblockSize-byte block, terminating it with a
-// CRC32C over every preceding byte. The authenticated fields are zero when the
-// container is not authenticated; the single CRC covers them either way.
+// CRC32C over every preceding byte.
 func (s *superblock) marshal() []byte {
 	b := make([]byte, superblockSize)
 	copy(b[0:8], superblockMagic)
@@ -149,9 +160,10 @@ func (s *superblock) marshal() []byte {
 	binary.LittleEndian.PutUint32(b[sbSegEntriesOff:sbSegEntriesOff+4], s.segEntries)
 	if s.authenticated {
 		b[sbAuthOff] = 1
-		copy(b[sbDirHashOff:], s.dirHash[:])
-		copy(b[sbWriterSigOff:], s.writerSig[:])
 	}
+	copy(b[sbDirHashOff:], s.dirHash[:])
+	copy(b[sbWriterSigOff:], s.writerSig[:])
+	copy(b[sbRootMACOff:], s.rootMAC[:])
 	binary.LittleEndian.PutUint32(b[sbCRCOff:], crc32.Checksum(b[:sbCRCOff], crc32C))
 	return b
 }
@@ -159,15 +171,23 @@ func (s *superblock) marshal() []byte {
 // signedState is the byte string a writer signs (and a reader verifies): the
 // superblock prefix [0:sbSignedLen] — base fields, the authenticated flag, and the
 // directory hash — binding the committed state (generation, page count, directory
-// location + hash, cipher, keyslot) to the writer. It excludes the signature and
-// CRC. Independent of writerSig, so it is valid before the signature is set.
+// location + hash, cipher, keyslot) to the writer. It excludes the signature, the
+// HMAC and the CRC, so it is valid before they are set.
 func (s *superblock) signedState() []byte {
 	return s.marshal()[:sbSignedLen]
 }
 
-// parseSuperblock decodes one superblock copy, rejecting a wrong magic, a
-// failed checksum, or an unknown version. A short buffer fails as a checksum
-// error: it cannot carry a valid block.
+// computeMAC returns the HMAC that rootMAC must hold: over the signed state, the
+// writer signature, which must be set first, and the keyslot blob (nil for a raw
+// key).
+func (s *superblock) computeMAC(key, keyslot []byte) []byte {
+	return macTag(key, s.marshal()[:sbRootMACOff], keyslot)
+}
+
+// parseSuperblock decodes one superblock copy, rejecting a wrong magic, an unknown
+// version, or a failed checksum. The version comes before the checksum because
+// where that is depends on it. Zero is no version but a block whose first write was
+// torn. A short buffer fails as a checksum error: it cannot carry a valid block.
 func parseSuperblock(b []byte) (*superblock, error) {
 	if len(b) < superblockSize {
 		return nil, errBadChecksum
@@ -175,11 +195,14 @@ func parseSuperblock(b []byte) (*superblock, error) {
 	if string(b[0:8]) != superblockMagic {
 		return nil, errBadMagic
 	}
+	if v := binary.LittleEndian.Uint16(b[8:10]); v != containerVersion && v != 0 {
+		return nil, errBadVersion
+	}
 	if got := crc32.Checksum(b[:sbCRCOff], crc32C); got != binary.LittleEndian.Uint32(b[sbCRCOff:]) {
 		return nil, errBadChecksum
 	}
 	if v := binary.LittleEndian.Uint16(b[8:10]); v != containerVersion {
-		return nil, errBadVersion
+		return nil, errBadVersion // zero after all
 	}
 	sb := &superblock{
 		blockSize:     binary.LittleEndian.Uint32(b[10:14]),
@@ -195,18 +218,20 @@ func parseSuperblock(b []byte) (*superblock, error) {
 		segEntries:    binary.LittleEndian.Uint32(b[sbSegEntriesOff : sbSegEntriesOff+4]),
 		authenticated: b[sbAuthOff] != 0,
 	}
-	if sb.authenticated {
-		copy(sb.dirHash[:], b[sbDirHashOff:sbDirHashOff+dirHashLen])
-		copy(sb.writerSig[:], b[sbWriterSigOff:sbWriterSigOff+writerSigLen])
-	}
+	copy(sb.dirHash[:], b[sbDirHashOff:sbDirHashOff+dirHashLen])
+	copy(sb.writerSig[:], b[sbWriterSigOff:sbWriterSigOff+writerSigLen])
+	copy(sb.rootMAC[:], b[sbRootMACOff:sbRootMACOff+macTagLen])
 	return sb, nil
 }
 
 // pickSuperblockSlot selects the authoritative superblock from the two on-disk
 // copies — the valid-checksum copy with the highest generation — and reports
 // which slot (0 or 1) it came from, so the caller knows the older slot to write
-// next. It errors only when NEITHER copy is valid (a corrupt or non-container
-// file).
+// next. It errors when NEITHER copy is valid: with errBadVersion when either is a
+// superblock of another format version (a file this code did not write), and
+// with errNoSuperblock otherwise (a corrupt or non-container file). A copy of
+// another version beside a valid one is damage to that copy, like a failed
+// checksum, so the valid copy is used.
 func pickSuperblockSlot(a, b []byte) (sb *superblock, slot int, err error) {
 	sa, ea := parseSuperblock(a)
 	sbB, eb := parseSuperblock(b)
@@ -220,6 +245,8 @@ func pickSuperblockSlot(a, b []byte) (sb *superblock, slot int, err error) {
 		return sa, 0, nil
 	case eb == nil:
 		return sbB, 1, nil
+	case ea == errBadVersion || eb == errBadVersion:
+		return nil, -1, errBadVersion
 	default:
 		return nil, -1, errNoSuperblock
 	}

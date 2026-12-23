@@ -2,8 +2,7 @@ package vault
 
 import (
 	"context"
-	"encoding/binary"
-	"hash/crc32"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,9 +13,7 @@ import (
 
 // TestSymmetricAuthRoundTrip: Options{Key, Authenticate} authenticates with a
 // symmetric MAC'd root (no ed25519 writers). It round-trips, and a reopen with
-// only the Key still verifies while the on-disk authenticated flag is intact (the
-// honest case). To REQUIRE verification against a keyless attacker who strips the
-// flag, reopen with Authenticate — see [TestSymmetricAuthFlagStripDetected].
+// only the Key still verifies.
 func TestSymmetricAuthRoundTrip(t *testing.T) {
 	key := randKey(t)
 	path := filepath.Join(t.TempDir(), "sa.db")
@@ -37,10 +34,6 @@ func TestSymmetricAuthRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Reopen with only the key (no Authenticate): while the on-disk flag is intact
-	// it is still verified, and it round-trips. (A stripped flag is NOT caught on
-	// this bare-key path — reopen with Authenticate to require it, see
-	// [TestSymmetricAuthFlagStripDetected].)
 	db2, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Key: key})
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
@@ -89,61 +82,41 @@ func TestSymmetricAuthDowngradeRejected(t *testing.T) {
 	}
 }
 
-// TestSymmetricAuthFlagStripDetected: a keyless attacker can clear the on-disk
-// authenticated flag (the superblock CRC is unkeyed) so a bare key-only reopen would
-// skip verification — the raw-key symmetric flag is not self-protecting. The defense
-// is to REQUIRE authentication on reopen: Options{Key, Authenticate} rejects the
-// stripped container. (Recipients-with-Masters / Writers mode is self-protecting and
-// covered by TestAuthDowngradeRejected.)
+// TestSymmetricAuthFlagStripDetected: clearing the authenticated flag and
+// re-sealing the superblock's CRC takes no key, but the root's HMAC covers the
+// flag, so the open fails with ErrTampered whether or not it asks for
+// authentication. That includes a container with next to nothing in it, where no
+// page or directory entry would otherwise look wrong.
 func TestSymmetricAuthFlagStripDetected(t *testing.T) {
 	key := randKey(t)
-	path := filepath.Join(t.TempDir(), "strip.db")
+	for _, rows := range []int{-1, 0, 1, 30} { // -1: no table either
+		t.Run(strconv.Itoa(rows)+" rows", func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "strip.db")
+			db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Key: key, Authenticate: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rows >= 0 {
+				if _, err := db.Exec(`CREATE TABLE t(v TEXT)`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i := range rows {
+				if _, err := db.Exec(`INSERT INTO t VALUES(?)`, "row"+strconv.Itoa(i)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
 
-	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Key: key, Authenticate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`CREATE TABLE t(v TEXT)`); err != nil {
-		t.Fatal(err)
-	}
-	for i := range 30 {
-		if _, err := db.Exec(`INSERT INTO t VALUES(?)`, "row"+strconv.Itoa(i)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	_ = db.Close()
-
-	// Strip the authenticated flag from the authoritative superblock and re-seal its
-	// (unkeyed) CRC — exactly what a keyless on-disk attacker can do.
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := parseOrNil(raw, 0)
-	if a == nil {
-		t.Fatal("no superblock A")
-	}
-	bs := int64(a.blockSize)
-	_, slot, perr := pickSuperblockSlot(raw[:superblockSize], raw[bs:bs+superblockSize])
-	if perr != nil {
-		t.Fatalf("pick superblock: %v", perr)
-	}
-	off := int64(slot) * bs
-	raw[off+sbAuthOff] = 0
-	binary.LittleEndian.PutUint32(raw[off+sbCRCOff:off+sbCRCOff+4], crc32.Checksum(raw[off:off+sbCRCOff], crc32C))
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	// Reopen REQUIRING authentication: the cleared flag is rejected (ErrUnauthorized,
-	// flattened through SQLite's open path). Belt and suspenders: if the open somehow
-	// succeeds, a read must still fail.
-	if rdb, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Key: key, Authenticate: true}); err == nil {
-		var n int
-		if qerr := rdb.QueryRow(`SELECT count(*) FROM t`).Scan(&n); qerr == nil {
-			t.Errorf("flag-stripped container opened and read %d rows with Authenticate; want rejection", n)
-		}
-		_ = rdb.Close()
+			editRoot(t, path, func(sb *superblock) { sb.authenticated = false })
+			for _, authenticate := range []bool{true, false} {
+				if err := openErr(path, Options{Key: key, Authenticate: authenticate}); !errors.Is(err, ErrTampered) {
+					t.Errorf("Authenticate %v: %v, want ErrTampered", authenticate, err)
+				}
+			}
+		})
 	}
 }
 

@@ -126,15 +126,20 @@ type container struct {
 	dek           []byte
 	keyslotBlob   []byte
 
-	// Authenticated mode (writer-signed container): commits are signed with
-	// writeAs and verified against writers (the keyslot's authorized writer set);
-	// each slot carries a crypto hash. A container that is authenticated but has
-	// no writeAs is read-only (it cannot produce a signed commit).
+	// macKey keys the HMAC over the root of an encrypted container, authenticated or
+	// not. writerSigned says that authorized writers sign the root too. Set by useKey.
+	macKey       []byte
+	writerSigned bool
+
+	// Authenticated mode: each slot and directory extent carries a crypto hash,
+	// chained to the root. In its writer-signed flavor commits are signed with
+	// writeAs and verified against writers (the keyslot's authorized writer set); a
+	// container opened without a writeAs is read-only, as it cannot produce a
+	// signed commit.
 	authenticated     bool
 	writeAs           keyring.WriterIdentity
 	writers           []ed25519.PublicKey
-	macKey            []byte // symmetric authenticated mode (no writers): HMAC key for the root proof
-	readOnlyRecipient bool   // authenticated but no writer identity: writes are refused
+	readOnlyRecipient bool // writer-signed but no writer identity: writes are refused
 
 	// anchor, if set, is the external monotonic replay floor: open rejects a
 	// committed generation below it, and each commit records the new generation.
@@ -145,7 +150,7 @@ type container struct {
 	alloc     *allocator // physical block allocator
 
 	// segEntries is the per-segment directory entry count (geometry, read from the
-	// superblock); the segmented commit/open path (containerVersion 2) uses it to
+	// superblock); the segmented commit/open path uses it to
 	// rewrite only the directory segments whose pages changed. segIndex mirrors the
 	// committed on-disk segment index, so a commit releases the segments it
 	// supersedes after the durable flip. dirtySegs holds the segments whose entries
@@ -582,7 +587,8 @@ func (c *container) writeBlocks(data []byte, physOffset, blocks uint64) error {
 func (c *container) commit() error {
 	// Persist the directory as segments + a segment index; an encrypted container
 	// always writes the index (at least the canary) so a wrong key is caught at
-	// open even on an empty database. oldSegs are released after the durable flip.
+	// open even on an empty database (rootMismatch relies on it). oldSegs are
+	// released after the durable flip.
 	dirOffset, dirBlocks, dirChecksum, dirHash, oldSegs, err := c.writeDirectory()
 	if err != nil {
 		return err
@@ -607,19 +613,19 @@ func (c *container) commit() error {
 		authenticated: c.authenticated,
 		dirHash:       dirHash,
 	}
-	if c.authenticated {
-		if c.macKey != nil {
-			// Symmetric mode: HMAC the committed state with the data-key-derived key.
-			copy(sb.writerSig[:macTagLen], macTag(c.macKey, sb.signedState()))
-		} else {
-			// Writer mode: ed25519-sign the committed state (base fields + directory
-			// hash). A container with no writer identity is read-only and never
-			// reaches commit.
-			if c.writeAs == nil {
-				return errReadOnly
-			}
-			copy(sb.writerSig[:], keyring.SignState(c.writeAs, sb.signedState()))
+	if c.writerSigned {
+		// ed25519-sign the committed state (base fields + directory hash). A
+		// container with no writer identity is read-only and never reaches commit.
+		if c.writeAs == nil {
+			return errReadOnly
 		}
+		copy(sb.writerSig[:], keyring.SignState(c.writeAs, sb.signedState()))
+	}
+	if c.cipher != nil {
+		// Unauthenticated containers have this too: without it, whoever can write the
+		// file could clear the authenticated flag and pass the container off as one
+		// that never had it.
+		copy(sb.rootMAC[:], sb.computeMAC(c.macKey, c.keyslotBlob))
 	}
 	if _, err := c.back.WriteAt(sb.marshal(), c.nextSlot*int64(c.blockSize)); err != nil {
 		return err

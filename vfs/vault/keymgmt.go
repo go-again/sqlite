@@ -45,6 +45,13 @@ import (
 // can still decrypt data they previously had. To make removal cryptographically
 // effective, use [Rekey].
 //
+// Whether the database has writers cannot change: one created without
+// [Options.Writers] cannot gain any, and one created with them keeps at least one,
+// which writeAs must be to sign the result. writeAs is nil for the former.
+//
+// The new generation is not recorded in an [Options.Anchor]; the next commit through
+// [Open] does that. Until then the anchor accepts the file from before the change.
+//
 // The database must be closed (not open in this process) and encrypted to
 // recipients; a raw-key database ([Options.Key]) has no keyslot and is rejected.
 func Rewrap(path string, by keyring.Identity, writeAs keyring.WriterIdentity, m keyring.Membership) error {
@@ -71,23 +78,23 @@ func Rewrap(path string, by keyring.Identity, writeAs keyring.WriterIdentity, m 
 }
 
 // applyMembership prepares the container to re-commit under a new membership: it
-// fixes the writer that re-signs the superblock (authenticated databases only).
-// The authenticated status itself cannot change here — toggling it on would
-// require re-hashing every slot — so the writer set may change (staying
-// non-empty) but a non-authenticated database cannot gain writers via key
-// management (recreate it with [Options.Writers]).
+// fixes the writer that re-signs the superblock (writer-signed databases only).
+// The mode itself cannot change here: a database created with [Options.Writers]
+// keeps at least one writer, and one created without cannot gain any, as its root
+// would then lack the signature the new keyslot calls for. Whether it is
+// authenticated stays as it was.
 func (c *container) applyMembership(m keyring.Membership, writeAs keyring.WriterIdentity) error {
 	switch {
-	case c.authenticated:
+	case c.writerSigned:
 		if len(m.Writers) == 0 {
-			return errors.New("vault: an authenticated database must keep at least one writer")
+			return errors.New("vault: a writer-signed database must keep at least one writer")
 		}
 		if !keyring.WriterAuthorized(m.Writers, writeAs) {
 			return errors.New("vault: WriteAs must be one of the new Writers to re-sign the database")
 		}
 		c.writeAs = writeAs
 	case len(m.Writers) > 0:
-		return errors.New("vault: cannot add writers to a non-authenticated database (recreate it with Options.Writers)")
+		return errors.New("vault: cannot add writers to a database created without them (recreate it with Options.Writers)")
 	}
 	return nil
 }
@@ -99,7 +106,8 @@ func (c *container) applyMembership(m keyring.Membership, writeAs keyring.Writer
 // cryptographic revocation, at O(database size), and the only way to truly
 // remove a master. The cipher (Adiantum / AES-XTS) is preserved; only the key
 // changes. The master gate is the same as [Rewrap]: for a master-protected
-// database by must be a current master ([ErrNotMaster] otherwise).
+// database by must be a current master ([ErrNotMaster] otherwise). So is what it
+// says there about writers and an [Options.Anchor].
 //
 // The database must be closed and encrypted to recipients.
 func Rekey(path string, by keyring.Identity, writeAs keyring.WriterIdentity, m keyring.Membership) error {
@@ -156,8 +164,7 @@ func Rekey(path string, by keyring.Identity, writeAs keyring.WriterIdentity, m k
 		}
 	}
 
-	c.cipher = newCipher
-	c.dek = newDEK
+	c.useKey(newCipher, c.enc, newDEK, c.writerSigned)
 	if err = c.installKeyslot(blob); err != nil {
 		return err
 	}

@@ -110,6 +110,10 @@
 // metadata on open and bounds every page decode, so it rejects a hostile
 // container rather than trusting it.
 //
+// [Open] reads one version of the container format, the one it writes, and fails
+// with "unsupported container version" on any other. To move such a file over,
+// export its contents with a release that reads it.
+//
 // # Compression
 //
 // Compression is optional and chosen with Options.Level (see [Compression]). The
@@ -195,16 +199,22 @@
 // or a partial/inconsistent rollback is detected and rejected with [ErrTampered] —
 // and needs no extra keys (it requires only encryption, Key or Recipients).
 //
-// Reopen with [Options.Authenticate] set so the open REQUIRES authentication: it
-// then rejects a container whose flag is clear with [ErrUnauthorized]. This matters
-// because the on-disk flag itself is not self-protecting in raw-key symmetric mode —
-// it sits in the CRC-checked but unkeyed superblock, so a keyless attacker can clear
-// it and re-seal the CRC, and a bare Open with only the Key, finding the flag clear,
-// would skip verification entirely. Passing Authenticate makes the requirement
-// explicit and is the secure way to reopen an authenticated database. Recipients with
-// [Options.Masters] and writer mode ARE self-protecting without re-asserting it: the
-// writer set comes from the master-signed keyslot, so clearing the flag there is
-// rejected on open regardless (see [Options.Writers]).
+// A container keeps its mode without being told again. The flag that records it is
+// part of the root, and the root of every encrypted container is keyed, including one
+// created without authentication: changing the flag, or anything else in the root,
+// without the key fails the open, whatever Options it is opened with. The error is
+// [ErrTampered], unless the change is to where the key comes from, or whether there
+// is one, which can fail before there is a key to check with. So reopening an authenticated container needs only its Key or Identities.
+// Setting [Options.Authenticate] there as well is a policy: refuse the file unless it
+// is authenticated. That matters for a container that was created without
+// authentication, which is intact but whose pages nothing vouches for; it is refused
+// with [ErrUnauthorized].
+//
+// What none of this covers is a different file in the container's place. Recipient
+// keys are public, so anyone can create a new container for them; pin
+// [Options.Masters] to accept only one that a master you trust has signed. And an
+// unauthenticated copy made with the same key, by [Snapshot] say, opens like the
+// original unless the open sets [Options.Authenticate].
 //
 // It is tamper-evident; rollback resistance is OPTIONAL. The signed root binds the
 // commit generation, so an attacker cannot renumber a state — but a complete, self-

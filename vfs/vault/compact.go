@@ -20,12 +20,13 @@ import (
 
 // Compact rewrites the container at cfg.Path into a fresh, densely-packed file and
 // atomically replaces the original, returning freed space to the filesystem. The
-// database must NOT be open. Pass the same Options used to open it (key/recipients/
-// authenticated mode); Options.Level may differ to recompress at a new level. The
-// page/block geometry is taken from the source — Options.PageSize/BlockSize are
-// ignored — and an encrypted source must be given Options.Key or Options.Recipients
-// (Identities alone open it but cannot re-seal the copy), else Compact errors rather
-// than write a plaintext file.
+// database must NOT be open. Pass the Key or Recipients (see below for Identities);
+// an [Options.Authenticate] container stays one whether or not that is set again.
+// Options.Level may differ to recompress at a new level. The page/block geometry is
+// taken from the source — Options.PageSize/BlockSize are ignored — and an encrypted
+// source must be given Options.Key or Options.Recipients (or, to keep a keyslot as
+// it is, Identities: see below), else Compact errors rather than write a plaintext
+// file.
 //
 // It preserves the exact logical database and its encryption: every live page is
 // re-encoded into a freshly allocated container, so the physical fragmentation that
@@ -39,11 +40,12 @@ import (
 // container is written to a temp sibling and renamed only once durable).
 //
 // For a multi-recipient database (Options.Recipients) there are two modes. Pass
-// the full Recipients (and Masters/SignWith) and the compacted file is re-wrapped
-// under a FRESH random data key — Compact doubles as a key rotation, like [Rekey].
-// Pass only the Identities needed to read the source (no Recipients) and Compact
-// PRESERVES the existing keyslot and data key verbatim — the copy keeps the same
-// membership — so a single holder can `compact -identity <key>` a shared image
+// the full Recipients (and Masters/SignWith, and Writers if it has any) and the
+// compacted file is re-wrapped under a FRESH random data key — Compact doubles as a
+// key rotation, like [Rekey].
+// Pass only the Identities needed to read the source (no Recipients or Masters) and
+// Compact PRESERVES the existing keyslot and data key verbatim — the copy keeps the
+// same membership — so a single holder can `compact -identity <key>` a shared image
 // without re-specifying every recipient. A raw-key database keeps its key. (A
 // writer-signed database still needs Options.WriteAs to re-sign the copy's commits.)
 func Compact(cfg sqlite.Config, opts Options) error {
@@ -57,7 +59,13 @@ func Compact(cfg sqlite.Config, opts Options) error {
 	// In place: read and write with the same key config, and CONTINUE the source
 	// generation so an external replay anchor stays monotonic across the rewrite.
 	// allowPreserve: only Identities keeps the source keyslot + data key.
-	return rewrite(cfg.Path, cfg.Path, kc, kc, opts.Level, true, true)
+	readKc := kc
+	if len(kc.writers) > 0 && (len(kc.recipients) > 0 || len(kc.masters) > 0) {
+		// Sealed again: WriteAs signs under the new keyslot, and need not be a writer of
+		// the old one.
+		readKc.writeAs = nil
+	}
+	return rewrite(cfg.Path, cfg.Path, readKc, kc, opts.Level, true, true)
 }
 
 // CompactLogical rebuilds the container at cfg.Path into a fresh, densely-packed
@@ -68,10 +76,10 @@ func Compact(cfg sqlite.Config, opts Options) error {
 // PRAGMA incremental_vacuum or VACUUM: a large deletion shrinks in one pass,
 // proportional to what is KEPT rather than what was freed.
 //
-// It preserves the encryption and membership — pass the same Options used to open the
-// database (Key, or Identities; Masters/WriteAs for writer-signed mode), and the
-// rebuilt file is sealed to the SAME data key and recipients. It is a reclaim, not a
-// rotation: it never re-seals to a new recipient set or rotates the key (use [Compact]
+// It preserves the encryption, membership and authentication — pass the same Options
+// used to open the database (Key, or Identities; Masters/WriteAs for writer-signed
+// mode), and the rebuilt file is sealed to the SAME data key and recipients. It is a
+// reclaim, not a rotation: it never re-seals to a new recipient set or rotates the key (use [Compact]
 // with Recipients, or [Rekey], for that), and it does not continue an [Options.Anchor]
 // generation (the rebuild starts fresh), so an anchored database must use [Compact] —
 // CompactLogical refuses one.
@@ -267,7 +275,7 @@ func rewrite(dstPath, srcPath string, readKc, writeKc keyConfig, writeLevel Comp
 		if !allowPreserve || src.keyslotOffset == 0 || len(readKc.identities) == 0 {
 			return errors.New("vault: rewriting an encrypted database needs Options.Key or Options.Recipients to re-seal the copy")
 		}
-		if src.authenticated && src.macKey == nil && src.writeAs == nil {
+		if src.writerSigned && src.writeAs == nil {
 			// Writer-signed source: every commit of the copy must be re-signed, which
 			// needs a writer identity a read-only recipient does not hold.
 			return errors.New("vault: compacting a writer-signed database needs Options.WriteAs (a read-only recipient cannot re-sign the copy)")
@@ -276,6 +284,9 @@ func rewrite(dstPath, srcPath string, readKc, writeKc keyConfig, writeLevel Comp
 			dek: src.dek, keyslot: src.keyslotBlob, enc: src.enc,
 			auth: src.authenticated, writers: src.writers, writeAs: src.writeAs,
 		}
+	}
+	if continueGen && src.writerSigned && preserve == nil && len(writeKc.writers) == 0 {
+		return errors.New("vault: compacting a writer-signed database under a new key needs Options.Writers and Options.WriteAs; to keep its key and membership, pass only Identities and WriteAs")
 	}
 	blockSize, pageSize := src.blockSize, src.pageSize
 
@@ -290,6 +301,11 @@ func rewrite(dstPath, srcPath string, readKc, writeKc keyConfig, writeLevel Comp
 	dstKc := writeKc
 	dstKc.anchor = nil
 	dstKc.preserve = preserve // keep the source's keyslot + data key when no new creds were given
+	if continueGen && src.authenticated {
+		// Compacting in place must not strip authentication from a container opened
+		// without Options.Authenticate, which an open does not require.
+		dstKc.authenticate = true
+	}
 	dst, err := newContainerOver(fileBacking{tmp}, false, blockSize, pageSize, src.segEntries, writeLevel, dstKc)
 	if err != nil {
 		_ = os.Remove(tmpPath)

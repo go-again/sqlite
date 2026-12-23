@@ -93,6 +93,25 @@ func TestSuperblockBadVersion(t *testing.T) {
 	}
 }
 
+// TestSuperblockTornFirstWrite: a first write torn inside the version leaves zero
+// there, which is a torn block to pass over. Under a good checksum it is another
+// version like any other.
+func TestSuperblockTornFirstWrite(t *testing.T) {
+	good := sampleSuperblock().marshal()
+	for n := 8; n <= 10; n++ {
+		torn := make([]byte, superblockSize)
+		copy(torn, good[:n])
+		if _, slot, err := pickSuperblockSlot(good, torn); err != nil || slot != 0 {
+			t.Errorf("torn after %d bytes: slot %d, %v, want the other copy", n, slot, err)
+		}
+	}
+	binary.LittleEndian.PutUint16(good[8:10], 0)
+	binary.LittleEndian.PutUint32(good[sbCRCOff:], crc32Checksum(good[:sbCRCOff]))
+	if _, err := parseSuperblock(good); err != errBadVersion {
+		t.Errorf("version zero, sealed: got %v, want errBadVersion", err)
+	}
+}
+
 func TestSuperblockShortBuffer(t *testing.T) {
 	if _, err := parseSuperblock(make([]byte, superblockSize-1)); err != errBadChecksum {
 		t.Fatalf("short buffer: got %v, want errBadChecksum", err)

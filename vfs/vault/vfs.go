@@ -15,7 +15,6 @@ package vault
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -32,7 +31,6 @@ import (
 	"time"
 
 	sqlite "gosqlite.org"
-	"gosqlite.org/crypto/keyring"
 	"gosqlite.org/internal/cabi"
 	"gosqlite.org/vfs"
 	"gosqlite.org/vfs/crypto"
@@ -58,8 +56,9 @@ type VFS struct {
 	//
 	// preserveNewFiles, when set (only by [CompactLogical]), makes a NEW main-DB file
 	// created through this VFS — a VACUUM INTO target — seal to the FIRST-opened
-	// database's key and membership rather than failing (identity-only opts cannot
-	// create) or re-sealing under a fresh key. preserve is that captured key material,
+	// database's key and membership, and authenticated if it is, rather than failing
+	// (identity-only opts cannot create), re-sealing under a fresh key, or dropping
+	// the authentication. preserve is that captured key material,
 	// taken from the source open and applied to the target create; both are guarded by
 	// cipherMu.
 	cipherMu     sync.Mutex
@@ -135,7 +134,7 @@ func (v *VFS) Open(name string, flags vfs.OpenFlags) (vfs.File, vfs.OpenFlags, e
 		// Cache the resolved data-key cipher so the journal/WAL pass-through files
 		// (opened after the main DB) encrypt with it. SQLite always opens the main
 		// DB first, so this is set in time. When preserving (CompactLogical), capture
-		// the first encrypted recipients open's key material for the VACUUM INTO target.
+		// the first encrypted open's key material for the VACUUM INTO target.
 		v.cipherMu.Lock()
 		v.cipher = f.c.cipher
 		// Record the resolved read-only state (SQLite has already folded mode=ro,
@@ -143,7 +142,7 @@ func (v *VFS) Open(name string, flags vfs.OpenFlags) (vfs.File, vfs.OpenFlags, e
 		// can skip the header-writing setup pragmas on a read-only open.
 		// A recipient without a writer identity can't commit whatever the flags say.
 		v.mainReadOnly = flags.Has(vfs.OpenReadOnly) || f.c.readOnlyRecipient
-		if v.preserveNewFiles && v.preserve == nil && f.c.cipher != nil && f.c.keyslotOffset != 0 {
+		if v.preserveNewFiles && v.preserve == nil && f.c.cipher != nil {
 			v.preserve = &preservedKey{
 				dek: f.c.dek, keyslot: f.c.keyslotBlob, enc: f.c.enc,
 				auth: f.c.authenticated, writers: f.c.writers, writeAs: f.c.writeAs,
@@ -455,6 +454,9 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 	sb, slot, err := pickSuperblockSlot(sbA, sbB)
 	if err != nil {
 		_ = back.Close()
+		if err == errBadVersion { // it is a container, only not one this code reads
+			return nil, err
+		}
 		return nil, fmt.Errorf("not a compressed container: %w", err)
 	}
 	// Bound the superblock fields before using them: the container may be
@@ -462,6 +464,11 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 	// values (a crafted file would otherwise panic or exhaust memory here).
 	if err := sb.validate(size); err != nil {
 		_ = back.Close()
+		if sb.enc != encNone {
+			// No commit writes fields that do not fit the file, so it was changed or
+			// cut short. The key is not needed to tell, nor yet available.
+			return nil, fmt.Errorf("%w: %w", ErrTampered, err)
+		}
 		return nil, err
 	}
 	c.blockSize = uint64(sb.blockSize)
@@ -483,36 +490,19 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 		_ = back.Close()
 		return nil, err
 	}
-	// A keyslot that authorizes writers REQUIRES authenticated mode. The on-disk
-	// authenticated flag is otherwise unauthenticated, so a data-key holder (e.g. a
-	// read-only recipient) could clear it — stripping the per-slot hashes and the
-	// commit signature — while keeping the genuine master-signed keyslot, and a
-	// reader pinning the right masters would accept the forged plaintext-integrity
-	// state. c.writers comes from that master-verified keyslot, so binding it to the
-	// flag closes the downgrade (a non-master cannot change the keyslot's writers).
-	if len(c.writers) > 0 && !c.authenticated {
+	if c.cipher != nil {
+		if err := c.verifyRoot(sb); err != nil {
+			_ = back.Close()
+			return nil, err
+		}
+	}
+	// Without a writer identity a writer-signed container is read-only.
+	c.readOnlyRecipient = c.writerSigned && c.writeAs == nil
+	// The flag can be believed now, so a clear one means the container was created
+	// without authentication: the opener asked to be told.
+	if kc.authenticate && !c.authenticated {
 		_ = back.Close()
 		return nil, ErrUnauthorized
-	}
-	if c.authenticated {
-		if c.macKey != nil {
-			// Symmetric mode: recompute the HMAC root and compare in constant time.
-			if !hmac.Equal(macTag(c.macKey, sb.signedState()), sb.writerSig[:macTagLen]) {
-				_ = back.Close()
-				return nil, ErrTampered
-			}
-		} else {
-			// Writer mode: the committed state must be signed by an authorized writer
-			// (those the master-signed keyslot pins). Without a writer identity this
-			// handle is read-only.
-			if !keyring.VerifyState(c.writers, sb.signedState(), sb.writerSig[:]) {
-				_ = back.Close()
-				return nil, ErrUnauthorized
-			}
-			if c.writeAs == nil {
-				c.readOnlyRecipient = true
-			}
-		}
 	}
 
 	// Anti-replay: the committed generation is now authenticated (verified above),
@@ -526,8 +516,9 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 		nSegs := segmentCount(sb.pageCount, uint64(sb.segEntries))
 		idxLen := int(nSegs) * segDescSize
 
-		// Read, verify, and decrypt the segment index (the canary catches a wrong
-		// key; in authenticated mode the superblock-signed dirHash covers it).
+		// Read, verify, and decrypt the segment index (in authenticated mode the
+		// superblock's dirHash covers it). The root has verified by now, so the key
+		// is right and a canary that does not match is damage.
 		if err := interrupted(); err != nil {
 			return nil, err
 		}
@@ -540,7 +531,7 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 		if c.cipher != nil {
 			if c.authenticated && sha256.Sum256(idxBuf) != sb.dirHash {
 				_ = back.Close()
-				if c.macKey != nil { // symmetric mode reports integrity failures as ErrTampered
+				if !c.writerSigned { // symmetric mode reports integrity failures as ErrTampered
 					return nil, ErrTampered
 				}
 				return nil, ErrUnauthorized
@@ -551,7 +542,7 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 			}
 			if !bytes.Equal(idxBuf[:dirCanaryLen], dirCanary[:]) {
 				_ = back.Close()
-				return nil, ErrWrongKey
+				return nil, errors.New("segment index canary mismatch (corruption)")
 			}
 			if dirCanaryLen+idxLen > len(idxBuf) {
 				_ = back.Close()
@@ -610,7 +601,7 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 					copy(h[:], full[:slotHashLen])
 					if h != d.hash {
 						_ = back.Close()
-						if c.macKey != nil {
+						if !c.writerSigned {
 							return nil, ErrTampered
 						}
 						return nil, ErrUnauthorized

@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/hmac"
@@ -59,9 +60,12 @@ var dirCanary = func() (c [dirCanaryLen]byte) {
 	return
 }()
 
-// ErrWrongKey reports that the supplied key (of the right cipher) failed to
-// decrypt the container — the directory canary did not match. Test for it with
-// [errors.Is].
+// ErrWrongKey reports that the supplied key (of the right cipher) is not the
+// container's: neither the root's HMAC nor the directory canary matches it. Test
+// for it with [errors.Is].
+//
+// It is not proof that the file is intact. The canary is what tells a wrong key
+// from a changed file, and someone without the key can replace it.
 var ErrWrongKey = errors.New("vault: wrong encryption key")
 
 // superblock.enc markers. 0 means unencrypted; the cipher kinds are offset by
@@ -92,7 +96,8 @@ var ErrUnauthorized = errors.New("vault: keyslot is not signed by a trusted mast
 var ErrNotMaster = errors.New("vault: only a master can change the recipient set")
 
 // ErrReadOnlyRecipient reports a write attempt on an authenticated database
-// opened without a writer identity ([Options.WriteAs]) — a read-only recipient.
+// opened without a writer identity ([Options.WriteAs]) — a read-only recipient —
+// or an open with one that the database does not list as a writer.
 // Test with [errors.Is].
 var ErrReadOnlyRecipient = errors.New("vault: read-only recipient; writes require a writer identity (Options.WriteAs)")
 
@@ -100,11 +105,12 @@ var ErrReadOnlyRecipient = errors.New("vault: read-only recipient; writes requir
 // already-open shared container's (a path is opened under one role per process).
 var errRoleMismatch = errors.New("vault: database already open under a different write role")
 
-// ErrTampered reports that an authenticated container failed its integrity check
-// — a page, the directory, or the symmetric MAC'd root did not verify
-// (corruption or tampering). Damage to the directory or the root fails the open.
-// A damaged page fails whatever reads it: the open, for the first page, or a
-// later query. Test with [errors.Is], which matches in each case: a query's
+// ErrTampered reports that a container failed its integrity check (corruption or
+// tampering): in any encrypted container the root, which holds the authenticated
+// flag; in an authenticated one the directory and the pages too. Damage to the
+// directory or the root fails the open. A damaged page fails whatever reads it:
+// the open, for the first page, or a later query. Test with [errors.Is], which
+// matches in each case: a query's
 // error is a [sqlite.Error] carrying SQLITE_IOERR_AUTH, the code vault reports
 // for both, so a connection the pool opens later matches too.
 var ErrTampered error = tamperedError{}
@@ -115,14 +121,14 @@ var ErrTampered error = tamperedError{}
 type tamperedError struct{}
 
 func (tamperedError) Error() string {
-	return "vault: authenticated container failed integrity verification (tampered or corrupt)"
+	return "vault: container failed integrity verification (tampered or corrupt)"
 }
 
 // ExtendedCode is the SQLite result code of a page that failed authentication.
 func (tamperedError) ExtendedCode() int { return sqlite.SQLITE_IOERR_AUTH }
 
 // macKeyInfo domain-separates the data key when deriving the per-database MAC key
-// for symmetric authenticated mode. Bump the suffix on any breaking change.
+// of the root. Bump the suffix on any breaking change.
 var macKeyInfo = []byte("vault-mac-v1")
 
 // deriveMacKey derives the symmetric root-MAC key from the data key. The cipher
@@ -130,17 +136,13 @@ var macKeyInfo = []byte("vault-mac-v1")
 // derivative (HMAC as a KDF), so the two never share key material.
 func deriveMacKey(dek []byte) []byte { return macTag(dek, macKeyInfo) }
 
-// macTagLen is the length of a macTag — the symmetric root proof stored in (and
-// compared against) the leading bytes of the superblock's signature field. The
-// sign and verify sides both slice by this so they cannot drift if the MAC
-// primitive ever changes.
-const macTagLen = sha256.Size
-
-// macTag is HMAC-SHA256(key, msg) — both the KDF above and the symmetric root
-// proof over a superblock's signed state.
-func macTag(key, msg []byte) []byte {
+// macTag is HMAC-SHA256 of key over the concatenated msg — both the KDF above and
+// the MAC of a superblock.
+func macTag(key []byte, msg ...[]byte) []byte {
 	h := hmac.New(sha256.New, key)
-	h.Write(msg)
+	for _, m := range msg {
+		h.Write(m)
+	}
 	return h.Sum(nil)
 }
 
@@ -160,6 +162,73 @@ func mapKeyslotErr(err error) error {
 	default:
 		return err
 	}
+}
+
+// useKey installs the data key: the page cipher built from it, the key of the
+// root's HMAC, and whether ed25519 writers sign the root too. Every path that sets
+// or replaces the data key goes through here, so none can commit a root under the
+// MAC key of another. dek is copied, as a raw key is the caller's slice.
+func (c *container) useKey(cph crypto.PageCipher, enc uint8, dek []byte, writerSigned bool) {
+	c.cipher, c.enc, c.dek = cph, enc, append([]byte(nil), dek...)
+	c.macKey, c.writerSigned = deriveMacKey(c.dek), writerSigned
+}
+
+// verifyRoot checks the proofs an encrypted container's root carries, once its key
+// is resolved. The HMAC comes first: a root that fails it was changed by someone
+// without the key, and nothing in it means anything. The writer signature then
+// keeps out those who have the key but may not write.
+func (c *container) verifyRoot(sb *superblock) error {
+	if !hmac.Equal(sb.computeMAC(c.macKey, c.keyslotBlob), sb.rootMAC[:]) {
+		return c.rootMismatch(sb)
+	}
+	if !c.writerSigned {
+		return nil
+	}
+	// A keyslot that authorizes writers requires authenticated mode. Clearing the
+	// flag would strip the per-slot hashes, and with them all the signature vouches
+	// for below the root.
+	if !c.authenticated {
+		return ErrUnauthorized
+	}
+	// c.writers is what the keyslot pins, which is only as good as the signature on
+	// that: see [Options.Masters].
+	if !keyring.VerifyState(c.writers, sb.signedState(), sb.writerSig[:]) {
+		return ErrUnauthorized
+	}
+	return checkWriter(c.writers, c.writeAs)
+}
+
+// checkWriter refuses an identity to write as that is not one of the keyslot's
+// writers, removed since perhaps: its first commit would leave a root nobody
+// accepts.
+func checkWriter(writers []ed25519.PublicKey, id keyring.WriterIdentity) error {
+	probe := []byte("vault: writer check") // shorter than any signed state
+	if id != nil && !keyring.VerifyState(writers, probe, keyring.SignState(id, probe)) {
+		return fmt.Errorf("%w; Options.WriteAs is not one of this database's writers", ErrReadOnlyRecipient)
+	}
+	return nil
+}
+
+// rootMismatch explains a root whose HMAC does not verify: with the right key the
+// file was changed, otherwise the key is wrong.
+//
+// An unwrapped keyslot has already proved its data key. A raw key is proved by the
+// canary at the front of the segment index — provided the index is the one the
+// superblock describes. An index that is missing or fails its checksum is damage
+// whatever the key: every commit of an encrypted container writes one, even for an
+// empty database.
+func (c *container) rootMismatch(sb *superblock) error {
+	if sb.keyslotOffset != 0 || sb.dirBlocks == 0 {
+		return ErrTampered
+	}
+	buf := make([]byte, uint64(sb.dirBlocks)*c.blockSize)
+	if _, err := c.back.ReadAt(buf, int64(sb.dirOffset)); err != nil {
+		return fmt.Errorf("read segment index: %w", err)
+	}
+	if c.readVerifyDecrypt(buf, sb.dirChecksum, 0, domainSegIndex) && !bytes.Equal(buf[:dirCanaryLen], dirCanary[:]) {
+		return ErrWrongKey
+	}
+	return ErrTampered
 }
 
 func encByte(c crypto.Cipher) (uint8, error) {
@@ -227,7 +296,7 @@ func (kc keyConfig) interrupted() error {
 // [keyConfig.preserve]).
 type preservedKey struct {
 	dek     []byte
-	keyslot []byte
+	keyslot []byte // empty for a raw-key source
 	enc     uint8
 	auth    bool                   // source authenticated mode
 	writers []ed25519.PublicKey    // writer mode: the authorized writer set (empty ⇒ symmetric/none)
@@ -239,10 +308,10 @@ func (kc keyConfig) encrypting() bool {
 }
 
 // keyConfigFromOptions validates and extracts the encryption inputs. Key and
-// Recipients/Masters are mutually exclusive.
+// Recipients/Masters/Writers are mutually exclusive.
 func keyConfigFromOptions(opts Options) (keyConfig, error) {
-	if len(opts.Key) > 0 && (len(opts.Recipients) > 0 || len(opts.Masters) > 0) {
-		return keyConfig{}, errors.New("vault: set either Options.Key or Options.Recipients/Masters, not both")
+	if len(opts.Key) > 0 && (len(opts.Recipients) > 0 || len(opts.Masters) > 0 || len(opts.Writers) > 0) {
+		return keyConfig{}, errors.New("vault: set either Options.Key or Options.Recipients/Masters/Writers, not both")
 	}
 	kc := keyConfig{
 		cipher:       opts.Cipher,
@@ -293,10 +362,8 @@ func (c *container) initCipherForCreate(kc keyConfig) error {
 		if err != nil {
 			return err
 		}
-		c.cipher, c.enc, c.dek = cph, enc, append([]byte(nil), kc.rawKey...)
-		if kc.authenticate {
-			c.authenticated, c.macKey = true, deriveMacKey(c.dek)
-		}
+		c.useKey(cph, enc, kc.rawKey, false)
+		c.authenticated = kc.authenticate
 	case len(kc.recipients) > 0 || len(kc.masters) > 0:
 		dek := make([]byte, crypto.KeyLen(kc.cipher))
 		if _, err := rand.Read(dek); err != nil {
@@ -326,21 +393,21 @@ func (c *container) initCipherForCreate(kc keyConfig) error {
 		if err != nil {
 			return err
 		}
-		c.cipher, c.enc, c.keyslotOffset, c.dek, c.keyslotBlob = cph, enc, off, dek, blob
-		switch {
-		case len(kc.writers) > 0:
-			c.authenticated, c.writeAs = true, kc.writeAs
-		case kc.authenticate:
-			c.authenticated, c.macKey = true, deriveMacKey(dek)
+		writerSigned := len(kc.writers) > 0
+		c.useKey(cph, enc, dek, writerSigned)
+		c.keyslotOffset, c.keyslotBlob = off, blob
+		c.authenticated = writerSigned || kc.authenticate
+		if writerSigned {
+			c.writeAs = kc.writeAs
 		}
 	}
 	return nil
 }
 
 // initCipherFromPreserved builds the cipher for a fresh container from a source's
-// resolved key material: the same data key and a verbatim copy of its sealed
-// keyslot, so the rewrite keeps the source's membership. The symmetric MAC key is
-// re-derived from the data key; in writer mode the source's writers carry over and
+// resolved key material: the same data key and, unless it is a raw key, a verbatim
+// copy of its sealed keyslot, so the rewrite keeps the source's membership and
+// whether it is authenticated. In writer mode the source's writers carry over and
 // the commits re-sign with p.writeAs (which the caller has verified is present).
 func (c *container) initCipherFromPreserved(p *preservedKey) error {
 	kind, ok := cipherForEnc(p.enc)
@@ -351,19 +418,16 @@ func (c *container) initCipherFromPreserved(p *preservedKey) error {
 	if err != nil {
 		return err
 	}
-	off, err := c.writeKeyslot(p.keyslot)
-	if err != nil {
-		return err
+	if len(p.keyslot) > 0 {
+		if c.keyslotOffset, err = c.writeKeyslot(p.keyslot); err != nil {
+			return err
+		}
+		c.keyslotBlob = p.keyslot
 	}
-	c.cipher, c.enc, c.keyslotOffset = cph, p.enc, off
-	c.dek = append([]byte(nil), p.dek...)
-	c.keyslotBlob = p.keyslot
+	c.useKey(cph, p.enc, p.dek, len(p.writers) > 0)
 	c.authenticated = p.auth
 	c.writers = p.writers
 	c.writeAs = p.writeAs
-	if p.auth && len(p.writers) == 0 {
-		c.macKey = deriveMacKey(c.dek) // symmetric authenticated mode
-	}
 	return nil
 }
 
@@ -407,28 +471,19 @@ func (c *container) resolveCipherForOpen(kc keyConfig, sb *superblock, fileSize 
 	}
 	cph, err := crypto.NewCipher(kind, dek)
 	if err != nil {
+		if sb.keyslotOffset != 0 {
+			// The keyslot's key was generated for the container's cipher, so a
+			// superblock naming one it does not fit was changed.
+			err = fmt.Errorf("%w: %w", ErrTampered, err)
+		}
 		return 0, err
 	}
-	// Defensive copy: in raw-key mode dek aliases Options.Key, and c.dek backs the
-	// constant-time compare in matchesKeyConfig and the re-wrap in Rewrap/Rekey, so a
-	// caller mutating Options.Key after open must not corrupt it (matching the create
-	// path, which already copies). The cipher itself already holds its own copy.
-	c.cipher, c.enc, c.keyslotOffset, c.dek = cph, sb.enc, sb.keyslotOffset, append([]byte(nil), dek...)
+	c.useKey(cph, sb.enc, dek, len(c.writers) > 0)
+	c.keyslotOffset = sb.keyslotOffset
 	// In authenticated mode the opener may sign commits (writeAs) or, without one,
 	// is a read-only recipient. The writer set verified against is c.writers above.
 	c.authenticated = sb.authenticated
 	c.writeAs = kc.writeAs
-	// An opener that requires authentication must not accept an on-disk container
-	// whose authenticated flag is clear — that would be a downgrade (a data-key
-	// holder stripping the per-slot hashes and the MAC'd root).
-	if kc.authenticate && !c.authenticated {
-		return 0, ErrUnauthorized
-	}
-	// Symmetric authenticated mode (authenticated, no ed25519 writers): derive the
-	// MAC key the root proof is verified with.
-	if c.authenticated && len(c.writers) == 0 {
-		c.macKey = deriveMacKey(dek)
-	}
 	return keyslotBlocks, nil
 }
 
@@ -455,15 +510,16 @@ func (c *container) matchesKeyConfig(kc keyConfig) error {
 		return nil // both plaintext: nothing to match
 	}
 	var dek []byte
+	var writers []ed25519.PublicKey
 	if c.keyslotOffset != 0 { // recipients mode
 		if len(kc.identities) == 0 {
 			return ErrEncrypted
 		}
-		d, _, err := keyring.OpenKeyslot(c.keyslotBlob, kc.masters, kc.identities...)
+		d, ws, err := keyring.OpenKeyslot(c.keyslotBlob, kc.masters, kc.identities...)
 		if err != nil {
 			return mapKeyslotErr(err)
 		}
-		dek = d
+		dek, writers = d, ws
 	} else { // raw-key mode
 		if len(kc.rawKey) == 0 {
 			return ErrEncrypted
@@ -478,9 +534,15 @@ func (c *container) matchesKeyConfig(kc keyConfig) error {
 	// inherit a writer's in-memory signing identity through the registry (nor a
 	// writer be wedged behind a read-only container). Within one process a path is
 	// opened under a single write role. This is a writer-mode (ed25519) concept:
-	// symmetric authenticated mode (c.macKey != nil) has no per-connection writer
-	// role, so any key holder shares the container freely.
-	if c.authenticated && c.macKey == nil && (kc.writeAs == nil) != c.readOnlyRecipient {
+	// without writers there is no per-connection role, so any key holder shares the
+	// container freely.
+	if !c.writerSigned {
+		return nil
+	}
+	if err := checkWriter(writers, kc.writeAs); err != nil {
+		return err
+	}
+	if (kc.writeAs == nil) != c.readOnlyRecipient {
 		return errRoleMismatch
 	}
 	return nil
@@ -520,18 +582,20 @@ func (c *container) writeKeyslot(blob []byte) (uint64, error) {
 
 // readKeyslot reads the keyslot blob at off — the banner, then the blob length,
 // then the keyring blob — returning the blob and the blocks it occupies. The
-// banner and length are bounded against the file and maxKeyslotLen (untrusted).
+// banner and length are bounded against the file and maxKeyslotLen (untrusted);
+// a block that fails them is no keyslot, so the superblock naming it, or the
+// block, was changed.
 func (c *container) readKeyslot(off uint64, fileSize int64) (blob []byte, blocks uint32, err error) {
 	head := make([]byte, keyslotHeaderLen)
 	if _, err := c.back.ReadAt(head, int64(off)); err != nil {
 		return nil, 0, fmt.Errorf("vault: read keyslot header: %w", err)
 	}
 	if string(head[:len(keyslotBanner)]) != keyslotBanner {
-		return nil, 0, errors.New("vault: keyslot banner mismatch (not a vault keyslot, or corruption)")
+		return nil, 0, fmt.Errorf("%w: keyslot banner mismatch", ErrTampered)
 	}
 	n := binary.LittleEndian.Uint32(head[len(keyslotBanner):])
 	if n == 0 || n > maxKeyslotLen || off+uint64(keyslotHeaderLen)+uint64(n) > uint64(fileSize) {
-		return nil, 0, errors.New("vault: keyslot length out of range (corruption)")
+		return nil, 0, fmt.Errorf("%w: keyslot length out of range", ErrTampered)
 	}
 	blob = make([]byte, n)
 	if _, err := c.back.ReadAt(blob, int64(off)+int64(keyslotHeaderLen)); err != nil {

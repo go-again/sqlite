@@ -127,7 +127,8 @@ type Options struct {
 
 	// WriteAs is the writer identity that signs commits on this connection; it
 	// must be one of Writers. Omit it to open an authenticated database read-only:
-	// the VFS refuses writes (ErrReadOnlyRecipient).
+	// the VFS refuses writes (ErrReadOnlyRecipient). An identity that is not a listed
+	// writer fails the open with the same error.
 	WriteAs keyring.WriterIdentity
 
 	// Authenticate turns on tamper-evident storage with a symmetric root — without
@@ -142,11 +143,10 @@ type Options struct {
 	// forge a write), use Writers instead, which authenticates with a writer
 	// signature.
 	//
-	// Set it at create to enable, AND set it again on every reopen to REQUIRE
-	// verification: a reopen with only the Key cannot detect a stripped-flag
-	// downgrade in raw-key symmetric mode (the flag is in the unkeyed superblock), so
-	// pass Authenticate to reject a cleared flag with [ErrUnauthorized]. Recipients
-	// with Masters, and Writers mode, are self-protecting and need no re-assertion.
+	// Set it at create to enable. An authenticated container stays one: it is
+	// verified on every open, with or without this option, and the mode cannot be
+	// switched off without the key. On reopen the option is a policy instead: refuse
+	// the file, with [ErrUnauthorized], if it was created without authentication.
 	Authenticate bool
 
 	// Anchor upgrades authenticated mode from tamper-evident to rollback-RESISTANT
