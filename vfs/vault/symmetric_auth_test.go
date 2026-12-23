@@ -3,9 +3,9 @@ package vault
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	sqlite "gosqlite.org"
@@ -58,27 +58,53 @@ func TestSymmetricAuthRequiresKey(t *testing.T) {
 	}
 }
 
-// TestSymmetricAuthDowngradeRejected: a container created WITHOUT authentication
-// must not be openable as authenticated — that would let a data-key holder strip
-// the integrity (clear the flag, drop the hashes) and have it accepted.
-func TestSymmetricAuthDowngradeRejected(t *testing.T) {
+// TestAuthenticateRefusesUnauthenticated: Options.Authenticate on an open refuses
+// an intact container created without authentication, with an error that is not
+// about tampering, and leaves it usable without the option.
+func TestAuthenticateRefusesUnauthenticated(t *testing.T) {
 	key := randKey(t)
-	path := filepath.Join(t.TempDir(), "down.db")
+	forRecipient, asRecipient := recipientOptions(t)
+	for name, mode := range map[string]struct{ create, read Options }{
+		"raw key":    {Options{Key: key}, Options{Key: key}},
+		"recipients": {forRecipient, asRecipient},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := seedVault(t, mode.create)
+			strict := mode.read
+			strict.Authenticate = true
+			check := func(when string, err error) {
+				t.Helper()
+				if !errors.Is(err, ErrNotAuthenticated) || errors.Is(err, ErrTampered) || errors.Is(err, ErrUnauthorized) {
+					t.Errorf("%s: %v, want ErrNotAuthenticated alone", when, err)
+				}
+			}
+			check("closed", openErr(path, strict))
 
-	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Key: key}) // encrypted, NOT authenticated
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`CREATE TABLE t(v)`); err != nil {
-		t.Fatal(err)
-	}
-	_ = db.Close()
+			// A container already open in the process is shared, and is no more
+			// authenticated for that.
+			db, err := Open(context.Background(), sqlite.Config{Path: path}, mode.read)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if err := db.Ping(); err != nil {
+				t.Fatal(err)
+			}
+			check("already open", openErr(path, strict))
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
 
-	// The VFS rejects it (ErrUnauthorized, flattened to a generic open failure
-	// through SQLite's open path).
-	if db2, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Key: key, Authenticate: true}); err == nil {
-		_ = db2.Close()
-		t.Fatal("opening a non-authenticated container with Authenticate succeeded; want rejection")
+			// Snapshot is the way to an authenticated copy.
+			sealed := mode.create
+			sealed.Authenticate = true
+			if err := Snapshot(path+".copy", path, mode.read, sealed); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := readVault(path+".copy", strict); err != nil {
+				t.Errorf("authenticated copy: %v", err)
+			}
+		})
 	}
 }
 
@@ -124,53 +150,11 @@ func TestSymmetricAuthFlagStripDetected(t *testing.T) {
 // symmetric-authenticated container makes reopen fail with ErrTampered (the
 // directory no longer matches the MAC'd dirHash).
 func TestSymmetricAuthDirectoryTamper(t *testing.T) {
-	key := randKey(t)
-	path := filepath.Join(t.TempDir(), "tamper.db")
-
-	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Key: key, Authenticate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`CREATE TABLE t(v TEXT)`); err != nil {
-		t.Fatal(err)
-	}
-	for i := range 30 {
-		if _, err := db.Exec(`INSERT INTO t VALUES(?)`, "row"+strconv.Itoa(i)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	_ = db.Close()
-
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := parseOrNil(raw, 0)
-	if a == nil {
-		t.Fatal("no superblock A")
-	}
-	bs := int64(a.blockSize)
-	sb, _, perr := pickSuperblockSlot(raw[:superblockSize], raw[bs:bs+superblockSize])
-	if perr != nil {
-		t.Fatalf("pick superblock: %v", perr)
-	}
-	if !sb.authenticated || sb.dirOffset == 0 {
-		t.Fatalf("expected an authenticated container with a directory (auth=%v dir=%d)", sb.authenticated, sb.dirOffset)
-	}
-	raw[sb.dirOffset] ^= 0xff
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	// The directory no longer matches the MAC'd dirHash, so the open is rejected
-	// (ErrTampered, flattened through SQLite's open path). Belt and suspenders: if
-	// the open somehow succeeds, a read must still fail.
-	rdb, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Key: key, Authenticate: true})
-	if err == nil {
-		var n int
-		if qerr := rdb.QueryRow(`SELECT count(*) FROM t`).Scan(&n); qerr == nil {
-			t.Errorf("tampered directory opened and read %d rows; want rejection", n)
-		}
-		_ = rdb.Close()
+	opts := Options{Key: randKey(t), Authenticate: true}
+	path := seedVault(t, opts)
+	flipByte(t, path, loadAtRest(t, path, opts).committedDirOffset)
+	// By the hash: the checksum would do for an accident, but not for an attacker.
+	if err := openErr(path, opts); !errors.Is(err, ErrTampered) || !strings.Contains(err.Error(), "hash mismatch") {
+		t.Errorf("open = %v, want ErrTampered from the hash", err)
 	}
 }

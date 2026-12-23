@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -191,6 +192,164 @@ func TestDamagedPageOffline(t *testing.T) {
 	}
 	if string(before) != string(after) {
 		t.Error("the container changed")
+	}
+}
+
+// TestTruncatedContainer: an authenticated container cut short, by however much,
+// is ErrTampered, whichever extent falls outside the file. A root that is itself
+// cut off is not a container any more.
+func TestTruncatedContainer(t *testing.T) {
+	key := randKey(t)
+	writerCreate, writerRead := writerOptions(t)
+	writerCreate.Identities = []keyring.Identity{writerCreate.SignWith}
+	for name, mode := range map[string]struct{ create, read Options }{
+		"authenticated": {Options{Key: key, Authenticate: true}, Options{Key: key}},
+		"writer-signed": {writerCreate, writerRead},
+	} {
+		for _, layout := range []string{"index last", "pages last"} {
+			t.Run(name+"/"+layout, func(t *testing.T) {
+				path := seedVault(t, mode.create)
+				if layout == "pages last" {
+					movePagesLast(t, path, mode.create)
+				}
+				c := loadAtRest(t, path, mode.read)
+				// The end of the last block in use: there may be free ones after it.
+				end := c.committedDirOffset + uint64(c.committedDirBlocks)*c.blockSize
+				for _, d := range c.segIndex {
+					end = max(end, d.physOffset+uint64(d.blocks)*c.blockSize)
+				}
+				for _, e := range c.dir {
+					end = max(end, e.physOffset+uint64(e.blocks)*c.blockSize)
+				}
+				for size := int64(end - c.blockSize); size >= int64(superblockBlocks*c.blockSize); size -= int64(c.blockSize) {
+					if err := os.Truncate(path, size); err != nil {
+						t.Fatal(err)
+					}
+					if err := openErr(path, mode.read); !errors.Is(err, ErrTampered) {
+						t.Fatalf("cut from %d to %d bytes: %v, want ErrTampered", end, size, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+// movePagesLast rewrites pages of [seedVault]'s container until a page, not the
+// segment index, is the last thing in the file.
+func movePagesLast(t *testing.T, path string, opts Options) {
+	t.Helper()
+	for range 10 {
+		for _, stmt := range []string{`UPDATE t SET v = randomblob(1000)`, `UPDATE t SET v = randomblob(1000) WHERE id = 1`} {
+			db, err := Open(context.Background(), sqlite.Config{Path: path}, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(stmt); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		c := loadAtRest(t, path, opts)
+		for _, e := range c.dir {
+			if e.physOffset > c.committedDirOffset {
+				return
+			}
+		}
+	}
+	t.Fatal("the segment index is still last")
+}
+
+// TestTruncatedWhileOpen: a container cut short under an open connection fails the
+// query that reaches past the end, as damage and not as a failed read.
+func TestTruncatedWhileOpen(t *testing.T) {
+	key := randKey(t)
+	for _, tc := range []struct {
+		opts Options
+		code int
+	}{
+		{Options{Key: key, Authenticate: true}, sqlite.SQLITE_IOERR_AUTH},
+		{Options{Key: key}, sqlite.SQLITE_IOERR_DATA},
+		{Options{}, sqlite.SQLITE_IOERR_DATA},
+	} {
+		path := seedVault(t, tc.opts)
+		db, err := Open(context.Background(), sqlite.Config{Path: path}, tc.opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if err := os.Truncate(path, superblockBlocks*defaultBlockSize); err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		err = db.QueryRow(`SELECT count(*) FROM t WHERE length(v) = 1000`).Scan(&n)
+		var se *sqlite.Error
+		if !errors.As(err, &se) || se.ExtendedCode() != tc.code || errors.Is(err, ErrTampered) != tc.opts.Authenticate {
+			t.Errorf("key %v, authenticated %v: %v, want extended code %d", tc.opts.Key != nil, tc.opts.Authenticate, err, tc.code)
+		}
+
+		// CompactOnline reads slots without SQLite, to relocate them.
+		c := loadAtRest(t, seedVault(t, tc.opts), tc.opts)
+		if err := os.Truncate(c.back.(fileBacking).Name(), superblockBlocks*defaultBlockSize); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.moveSlot(5, c.dir[4].physOffset); err == nil || errors.Is(err, ErrTampered) != tc.opts.Authenticate {
+			t.Errorf("key %v, authenticated %v: relocate = %v", tc.opts.Key != nil, tc.opts.Authenticate, err)
+		}
+	}
+}
+
+// TestDamagedDirectoryUnauthenticated: damage below an intact root is corruption,
+// and no more than that, in a container that does not authenticate it.
+func TestDamagedDirectoryUnauthenticated(t *testing.T) {
+	for _, opts := range []Options{{Key: randKey(t)}, {}} {
+		for _, index := range []bool{true, false} {
+			path := seedVault(t, opts)
+			c := loadAtRest(t, path, opts)
+			off := c.segIndex[0].physOffset
+			if index {
+				off = c.committedDirOffset
+			}
+			flipByte(t, path, off)
+			if err := openErr(path, opts); err == nil || errors.Is(err, ErrTampered) {
+				t.Errorf("encrypted %v, index %v: %v, want an error that is not ErrTampered", opts.Key != nil, index, err)
+			}
+		}
+	}
+}
+
+// TestDamagedKeyslot: a keyslot that no longer parses, or whose wrapped key does not
+// unwrap, was changed. With masters pinned the signature is checked before the key
+// is unwrapped, so that is what fails.
+func TestDamagedKeyslot(t *testing.T) {
+	create, read := writerOptions(t)
+	create.Writers, create.WriteAs = nil, nil
+	unpinned := read
+	unpinned.Masters = nil
+	path := seedVault(t, create)
+	c := loadAtRest(t, path, read)
+	intact, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob := c.keyslotOffset + uint64(keyslotHeaderLen)
+	wrapped := blob + uint64(bytes.Index(c.keyslotBlob, []byte("age-encryption.org")))
+	for name, off := range map[string]uint64{"format": blob, "masters": blob + 1, "wrapped key": wrapped} {
+		if err := os.WriteFile(path, intact, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		flipByte(t, path, off)
+		if err := openErr(path, unpinned); !errors.Is(err, ErrTampered) {
+			t.Errorf("%s: %v, want ErrTampered", name, err)
+		}
+	}
+	if err := os.WriteFile(path, intact, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	flipByte(t, path, wrapped)
+	if err := openErr(path, read); !errors.Is(err, ErrUnauthorized) {
+		t.Errorf("with masters pinned: %v, want ErrUnauthorized", err)
 	}
 }
 

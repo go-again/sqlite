@@ -145,8 +145,11 @@ type Options struct {
 	//
 	// Set it at create to enable. An authenticated container stays one: it is
 	// verified on every open, with or without this option, and the mode cannot be
-	// switched off without the key. On reopen the option is a policy instead: refuse
-	// the file, with [ErrUnauthorized], if it was created without authentication.
+	// switched off without the key. On reopen the option refuses, with
+	// [ErrNotAuthenticated], a file that is not authenticated: one created without
+	// it, or an earlier unauthenticated image of this file that someone without the
+	// key put back in its place (the keyed root proves who wrote a container, not
+	// which file it is). Pass it on every open that expects an authenticated file.
 	Authenticate bool
 
 	// Anchor upgrades authenticated mode from tamper-evident to rollback-RESISTANT

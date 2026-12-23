@@ -2,8 +2,7 @@ package vault
 
 import (
 	"context"
-	"encoding/binary"
-	"hash/crc32"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -76,132 +75,67 @@ func TestAuthenticatedReadOnly(t *testing.T) {
 	_ = wdb.Close()
 
 	// A reader pinning the WRONG master is rejected (the keyslot is not signed by it).
-	if bdb, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{readerID}, Masters: []keyring.MasterRecipient{wrong}}); err == nil {
-		var m int
-		if qerr := bdb.QueryRow(`SELECT count(*) FROM t`).Scan(&m); qerr == nil {
-			t.Error("pinning the wrong master: want rejection")
-		}
-		_ = bdb.Close()
+	err = openErr(path, Options{Identities: []keyring.Identity{readerID}, Masters: []keyring.MasterRecipient{wrong}})
+	if !errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrTampered) {
+		t.Errorf("pinning the wrong master: %v, want ErrUnauthorized", err)
 	}
 }
 
-// TestAuthenticatedTamperRejected corrupts the on-disk directory of an
-// authenticated database and confirms reopen is rejected (the writer-signed
-// directory hash no longer matches).
-func TestAuthenticatedTamperRejected(t *testing.T) {
-	master, masterID, _ := keyring.GeneratePostQuantumMaster()
-	reader, readerID, _ := keyring.GeneratePostQuantum()
-	path := filepath.Join(t.TempDir(), "tamper.dbz")
-
-	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{
-		Masters:    []keyring.MasterRecipient{master},
-		SignWith:   masterID,
-		Writers:    []keyring.WriterRecipient{master},
-		WriteAs:    masterID,
-		Recipients: []keyring.Recipient{reader},
-	})
+// TestWriterSignedTampering: a writer-signed container changed without the data key
+// is ErrTampered, wherever the change is. A read-only recipient has that key, and so
+// can seal a changed root, but not sign it: that is ErrUnauthorized.
+func TestWriterSignedTampering(t *testing.T) {
+	create, read := writerOptions(t)
+	seed := seedVault(t, create)
+	intact, err := os.ReadFile(seed)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`CREATE TABLE t(v TEXT)`); err != nil {
-		t.Fatal(err)
+	c := loadAtRest(t, seed, read)
+	flip := func(off uint64) func(*testing.T, string) {
+		return func(t *testing.T, path string) { flipByte(t, path, off) }
 	}
-	for i := range 30 {
-		if _, err := db.Exec(`INSERT INTO t VALUES(?)`, "row"+strconv.Itoa(i)); err != nil {
-			t.Fatal(err)
+	root := func(edit func(*superblock)) func(*testing.T, string) {
+		return func(t *testing.T, path string) { editRoot(t, path, edit) }
+	}
+	seal := func(edit func(*superblock)) func(*superblock) {
+		return func(s *superblock) {
+			edit(s)
+			copy(s.rootMAC[:], s.computeMAC(c.macKey, c.keyslotBlob))
 		}
 	}
-	_ = db.Close()
-
-	// Find the authoritative directory and flip a byte in it.
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := parseOrNil(raw, 0)
-	if a == nil {
-		t.Fatal("no superblock A")
-	}
-	bs := int64(a.blockSize)
-	sb, _, perr := pickSuperblockSlot(raw[:superblockSize], raw[bs:bs+superblockSize])
-	if perr != nil {
-		t.Fatalf("pick superblock: %v", perr)
-	}
-	if !sb.authenticated || sb.dirOffset == 0 {
-		t.Fatalf("expected an authenticated container with a directory (auth=%v dir=%d)", sb.authenticated, sb.dirOffset)
-	}
-	raw[sb.dirOffset] ^= 0xff
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	// Reopening must fail: the directory no longer matches the signed hash.
-	rdb, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{readerID}, Masters: []keyring.MasterRecipient{master}})
-	if err == nil {
-		var n int
-		if qerr := rdb.QueryRow(`SELECT count(*) FROM t`).Scan(&n); qerr == nil {
-			t.Error("tampered directory opened and read: want rejection")
-		}
-		_ = rdb.Close()
-	}
-}
-
-// TestAuthDowngradeRejected forges an authentication downgrade: it clears the
-// superblock's authenticated flag (re-sealing the CRC) while keeping the genuine
-// master-signed keyslot, and confirms a reader pinning the master rejects it —
-// a keyslot that authorizes writers must be in authenticated mode.
-func TestAuthDowngradeRejected(t *testing.T) {
-	master, masterID, _ := keyring.GeneratePostQuantumMaster()
-	reader, readerID, _ := keyring.GeneratePostQuantum()
-	path := filepath.Join(t.TempDir(), "downgrade.dbz")
-
-	db, err := Open(context.Background(), sqlite.Config{Path: path}, Options{
-		Masters:    []keyring.MasterRecipient{master},
-		SignWith:   masterID,
-		Writers:    []keyring.WriterRecipient{master},
-		WriteAs:    masterID,
-		Recipients: []keyring.Recipient{reader},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`CREATE TABLE t(v TEXT)`); err != nil {
-		t.Fatal(err)
-	}
-	for i := range 20 {
-		if _, err := db.Exec(`INSERT INTO t VALUES(?)`, "row"+strconv.Itoa(i)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	_ = db.Close()
-
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := parseOrNil(raw, 0)
-	if a == nil {
-		t.Fatal("no superblock A")
-	}
-	bs := int64(a.blockSize)
-	_, slot, perr := pickSuperblockSlot(raw[:superblockSize], raw[bs:bs+superblockSize])
-	if perr != nil {
-		t.Fatalf("pick: %v", perr)
-	}
-	off := int64(slot) * bs                                                                                        // the authoritative superblock
-	raw[off+sbAuthOff] = 0                                                                                         // strip the authenticated flag ...
-	binary.LittleEndian.PutUint32(raw[off+sbCRCOff:off+sbCRCOff+4], crc32.Checksum(raw[off:off+sbCRCOff], crc32C)) // ... and re-seal its CRC
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	rdb, err := Open(context.Background(), sqlite.Config{Path: path}, Options{Identities: []keyring.Identity{readerID}, Masters: []keyring.MasterRecipient{master}})
-	if err == nil {
-		var n int
-		if qerr := rdb.QueryRow(`SELECT count(*) FROM t`).Scan(&n); qerr == nil {
-			t.Error("auth-stripped container opened and read: want rejection")
-		}
-		_ = rdb.Close()
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, path string)
+		want   error
+	}{
+		{"segment index", flip(c.committedDirOffset), ErrTampered},
+		{"directory segment", flip(c.segIndex[0].physOffset), ErrTampered},
+		{"page", flip(c.dir[0].physOffset + 20), ErrTampered},
+		{"keyslot banner", flip(c.keyslotOffset), ErrTampered},
+		{"authenticated flag", root(func(s *superblock) { s.authenticated = false }), ErrTampered},
+		{"generation", root(func(s *superblock) { s.generation += 10 }), ErrTampered},
+		{"directory hash", root(func(s *superblock) { s.dirHash[0]++ }), ErrTampered},
+		{"signature", root(func(s *superblock) { s.writerSig[0]++ }), ErrTampered},
+		{"generation, sealed again", root(seal(func(s *superblock) { s.generation += 10 })), ErrUnauthorized},
+		{"no signature, sealed again", root(seal(func(s *superblock) { clear(s.writerSig[:]) })), ErrUnauthorized},
+		// The keyslot lists writers, so a clear flag contradicts it, and the one who
+		// cleared it had the data key but was not a writer.
+		{"authenticated flag, sealed again", root(seal(func(s *superblock) { s.authenticated = false })), ErrUnauthorized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "changed.vault")
+			if err := os.WriteFile(path, intact, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			tc.change(t, path)
+			err := openErr(path, read)
+			for _, sentinel := range []error{ErrTampered, ErrUnauthorized} {
+				if got := errors.Is(err, sentinel); got != (sentinel == tc.want) {
+					t.Errorf("errors.Is(%v, %q) = %v", err, sentinel, got)
+				}
+			}
+		})
 	}
 }
 
@@ -237,15 +171,4 @@ func TestRoleMismatchConcurrent(t *testing.T) {
 		}
 		_ = rdb.Close()
 	}
-}
-
-func parseOrNil(raw []byte, off int) *superblock {
-	if len(raw) < off+superblockSize {
-		return nil
-	}
-	sb, err := parseSuperblock(raw[off : off+superblockSize])
-	if err != nil {
-		return nil
-	}
-	return sb
 }

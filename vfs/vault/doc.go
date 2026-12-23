@@ -208,7 +208,12 @@
 // Setting [Options.Authenticate] there as well is a policy: refuse the file unless it
 // is authenticated. That matters for a container that was created without
 // authentication, which is intact but whose pages nothing vouches for; it is refused
-// with [ErrUnauthorized].
+// with [ErrNotAuthenticated].
+//
+// Two changes do not fail the open. A superblock whose checksum is wrong counts as
+// an interrupted commit, so the previous commit opens in its place; and a file cut
+// to nothing becomes a new, empty database, if the options are enough to create one.
+// An [Options.Anchor] catches both.
 //
 // What none of this covers is a different file in the container's place. Recipient
 // keys are public, so anyone can create a new container for them; pin
@@ -236,9 +241,10 @@
 // ([Options.WriteAs]) may write; without one it is read-only and the VFS refuses
 // writes with [ErrReadOnlyRecipient]. A reader pins [Options.Masters] (the trust
 // anchor that authorizes the writer list); a state not signed by an authorized
-// writer, or a tampered slot, is rejected with [ErrUnauthorized]. The writer set is
-// changed by a master via [Rewrap]/[Rekey] (which re-sign the state); remove a
-// writer or master with [Rekey].
+// writer is rejected with [ErrUnauthorized], and one changed by someone who does
+// not even have the data key with [ErrTampered], as in the symmetric flavor. The
+// writer set is changed by a master via [Rewrap]/[Rekey] (which re-sign the state);
+// remove a writer or master with [Rekey].
 //
 // Reopening without a key or matching identity fails with [ErrEncrypted], with
 // the wrong raw key with [ErrWrongKey], and with no matching identity with

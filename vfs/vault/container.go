@@ -398,6 +398,20 @@ func corruptPage(pageNo uint64, why error) error {
 	return &vfs.VFSError{Code: sqlite.SQLITE_IOERR_DATA, Err: fmt.Errorf("vault: page %d slot %w", pageNo, why)}
 }
 
+// slotReadError reports a slot that could not be read. The open checked that every
+// slot lies inside the file, so an end of file here means it was cut short since:
+// damage, not a failed read.
+func (c *container) slotReadError(pageNo uint64, err error) error {
+	switch {
+	case !errors.Is(err, io.EOF):
+		return fmt.Errorf("vault: read page %d slot: %w", pageNo, err)
+	case c.authenticated:
+		return &vfs.VFSError{Code: sqlite.SQLITE_IOERR_AUTH, Err: fmt.Errorf("vault: page %d slot is past the end of the file: %w", pageNo, ErrTampered)}
+	default:
+		return corruptPage(pageNo, errors.New("is past the end of the file"))
+	}
+}
+
 var errSlotChecksum = errors.New("checksum mismatch (corruption)")
 
 // loadPageInto fills dst (which must be exactly pageSize) with a logical page,
@@ -425,7 +439,7 @@ func (c *container) loadPageInto(dst []byte, pageNo uint64) error {
 		defer putExtent(bp)
 		extent := *bp
 		if _, err := c.back.ReadAt(extent, int64(e.physOffset)); err != nil {
-			return fmt.Errorf("vault: read page %d slot: %w", pageNo, err)
+			return c.slotReadError(pageNo, err)
 		}
 		if c.authenticated && slotHash(extent) != e.hash {
 			return &vfs.VFSError{Code: sqlite.SQLITE_IOERR_AUTH, Err: fmt.Errorf("vault: page %d slot authentication failed: %w", pageNo, ErrTampered)}
@@ -437,7 +451,7 @@ func (c *container) loadPageInto(dst []byte, pageNo uint64) error {
 	} else {
 		stored = make([]byte, e.storedLen)
 		if _, err := c.back.ReadAt(stored, int64(e.physOffset)); err != nil {
-			return fmt.Errorf("vault: read page %d slot: %w", pageNo, err)
+			return c.slotReadError(pageNo, err)
 		}
 		if crc32.Checksum(stored, crc32C) != e.checksum {
 			return corruptPage(pageNo, errSlotChecksum)

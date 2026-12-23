@@ -204,7 +204,7 @@ func (c *container) moveSlot(pageNo, newOff uint64) error {
 	defer putExtent(bp)
 	buf := *bp
 	if _, err := c.back.ReadAt(buf, int64(e.physOffset)); err != nil {
-		return fmt.Errorf("vault: relocate read page %d: %w", pageNo, err)
+		return fmt.Errorf("vault: relocate page %d: %w", pageNo, c.slotReadError(pageNo, err))
 	}
 	if _, err := c.back.WriteAt(buf, int64(newOff)); err != nil {
 		return fmt.Errorf("vault: relocate write page %d: %w", pageNo, err)

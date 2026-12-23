@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 
 	"gosqlite.org/vfs/crypto"
@@ -37,8 +38,9 @@ func TestSegmentTamperAuthRejected(t *testing.T) {
 
 	img := append([]byte(nil), cb.synced...)
 	img[segOff] ^= 0xff // flip a byte inside segment 1 (the index stays valid)
-	if _, err := newContainerOver(newCrashBacking(img), false, defaultBlockSize, ps, 4, CompressionNone, kc); !errors.Is(err, ErrTampered) {
-		t.Fatalf("reopen of a tampered directory segment = %v, want ErrTampered", err)
+	_, err = newContainerOver(newCrashBacking(img), false, defaultBlockSize, ps, 4, CompressionNone, kc)
+	if !errors.Is(err, ErrTampered) || !strings.Contains(err.Error(), "hash mismatch") {
+		t.Fatalf("reopen of a tampered directory segment = %v, want ErrTampered from the hash", err)
 	}
 }
 

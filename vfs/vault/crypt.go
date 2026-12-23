@@ -85,10 +85,21 @@ var ErrEncrypted = errors.New("vault: database is encrypted; a matching key or i
 // unwrap the data key of a recipients-encrypted database. Test with [errors.Is].
 var ErrNoIdentity = errors.New("vault: no supplied identity matched a keyslot")
 
-// ErrUnauthorized reports that a master-protected keyslot was not signed by any
-// of the [Options.Masters] the opener trusts (forged, tampered, or downgraded).
-// Test with [errors.Is].
-var ErrUnauthorized = errors.New("vault: keyslot is not signed by a trusted master")
+// ErrUnauthorized reports a signature that is missing or not by a key the opener
+// trusts. It has two causes: the keyslot is not signed by any of the
+// [Options.Masters] passed to the open, or the last commit of a writer-signed
+// container was made with the data key but not signed by one of the writers the
+// keyslot lists. Damage to a keyslot breaks its signature too, and so can look the
+// same to an open that pins masters. A directory, page or root changed without the
+// data key is [ErrTampered] instead. Test with [errors.Is].
+var ErrUnauthorized = errors.New("vault: not signed by a trusted key (keyslot by a master, or commit by a writer)")
+
+// ErrNotAuthenticated reports that [Options.Authenticate] was set on the open of an
+// encrypted container that was created without authentication. That is no sign of
+// tampering, but nothing would show it if a page had been tampered with. Open
+// it without the option to accept that; [Snapshot] with the option in its write
+// options makes an authenticated copy. Test with [errors.Is].
+var ErrNotAuthenticated = errors.New("vault: container is not authenticated, and Options.Authenticate requires it")
 
 // ErrNotMaster reports that a non-master tried to change the recipient set of a
 // master-protected database (use a master identity for [Rewrap]/[Rekey]). Test
@@ -107,12 +118,14 @@ var errRoleMismatch = errors.New("vault: database already open under a different
 
 // ErrTampered reports that a container failed its integrity check (corruption or
 // tampering): in any encrypted container the root, which holds the authenticated
-// flag; in an authenticated one the directory and the pages too. Damage to the
-// directory or the root fails the open. A damaged page fails whatever reads it:
-// the open, for the first page, or a later query. Test with [errors.Is], which
-// matches in each case: a query's
-// error is a [sqlite.Error] carrying SQLITE_IOERR_AUTH, the code vault reports
-// for both, so a connection the pool opens later matches too.
+// flag, and the keyslot; in an authenticated one the directory and the pages too,
+// and so a file cut short. (Damage to a key wrapped in the keyslot can look like no
+// match for the identity instead, [ErrNoIdentity].) Damage to a page fails whatever reads it: the open, for
+// the first page, or a later query. Any other fails the open, except a superblock
+// whose checksum is wrong, which counts as an interrupted commit (see
+// [Options.Anchor]). Test with [errors.Is], which matches in each case: a query's
+// error is a [sqlite.Error] carrying SQLITE_IOERR_AUTH, the code vault reports for
+// both, so a connection the pool opens later matches too.
 var ErrTampered error = tamperedError{}
 
 // tamperedError is the type of [ErrTampered]. SQLite passes on only the result
@@ -186,7 +199,8 @@ func (c *container) verifyRoot(sb *superblock) error {
 	}
 	// A keyslot that authorizes writers requires authenticated mode. Clearing the
 	// flag would strip the per-slot hashes, and with them all the signature vouches
-	// for below the root.
+	// for below the root. The HMAC above passed, so whoever cleared it had the data
+	// key but did not sign as a writer.
 	if !c.authenticated {
 		return ErrUnauthorized
 	}
@@ -229,6 +243,17 @@ func (c *container) rootMismatch(sb *superblock) error {
 		return ErrWrongKey
 	}
 	return ErrTampered
+}
+
+// damaged classifies err, a fault in the directory of a container whose root has
+// verified. In an authenticated container the root vouches for the directory, and
+// so for how long the file is: a fault is [ErrTampered], whichever kind of root it
+// is and whichever check found it. In any other it is only corruption.
+func (c *container) damaged(err error) error {
+	if !c.authenticated {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrTampered, err)
 }
 
 func encByte(c crypto.Cipher) (uint8, error) {
@@ -459,8 +484,11 @@ func (c *container) resolveCipherForOpen(kc keyConfig, sb *superblock, fileSize 
 		c.keyslotBlob = blob
 		var ws []ed25519.PublicKey
 		dek, ws, err = keyring.OpenKeyslot(blob, kc.masters, kc.identities...)
-		if err != nil {
+		switch {
+		case errors.Is(err, keyring.ErrNoMatch), errors.Is(err, keyring.ErrUnauthorizedKeyslot):
 			return 0, mapKeyslotErr(err)
+		case err != nil: // not a keyslot any seal writes
+			return 0, fmt.Errorf("%w: %w", ErrTampered, err)
 		}
 		c.writers = ws
 	} else { // raw-key mode
@@ -528,6 +556,9 @@ func (c *container) matchesKeyConfig(kc keyConfig) error {
 	}
 	if subtle.ConstantTimeCompare(dek, c.dek) != 1 {
 		return ErrWrongKey
+	}
+	if kc.authenticate && !c.authenticated {
+		return ErrNotAuthenticated
 	}
 	// The write role is a property of the shared container (set by the first
 	// opener). A second opener must match it, so a read-only recipient cannot

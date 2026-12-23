@@ -502,7 +502,7 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 	// without authentication: the opener asked to be told.
 	if kc.authenticate && !c.authenticated {
 		_ = back.Close()
-		return nil, ErrUnauthorized
+		return nil, ErrNotAuthenticated
 	}
 
 	// Anti-replay: the committed generation is now authenticated (verified above),
@@ -531,22 +531,19 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 		if c.cipher != nil {
 			if c.authenticated && sha256.Sum256(idxBuf) != sb.dirHash {
 				_ = back.Close()
-				if !c.writerSigned { // symmetric mode reports integrity failures as ErrTampered
-					return nil, ErrTampered
-				}
-				return nil, ErrUnauthorized
+				return nil, c.damaged(errors.New("segment index hash mismatch"))
 			}
 			if !c.readVerifyDecrypt(idxBuf, sb.dirChecksum, 0, domainSegIndex) {
 				_ = back.Close()
-				return nil, errors.New("segment index checksum mismatch (corruption)")
+				return nil, c.damaged(errors.New("segment index checksum mismatch (corruption)"))
 			}
 			if !bytes.Equal(idxBuf[:dirCanaryLen], dirCanary[:]) {
 				_ = back.Close()
-				return nil, errors.New("segment index canary mismatch (corruption)")
+				return nil, c.damaged(errors.New("segment index canary mismatch (corruption)"))
 			}
 			if dirCanaryLen+idxLen > len(idxBuf) {
 				_ = back.Close()
-				return nil, errors.New("vault: segment index too small for its segment count (corruption)")
+				return nil, c.damaged(errors.New("vault: segment index too small for its segment count (corruption)"))
 			}
 			idxContent = idxBuf[dirCanaryLen : dirCanaryLen+idxLen]
 		} else {
@@ -563,7 +560,7 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 		segIndex, err := parseSegmentIndex(idxContent, int(nSegs))
 		if err != nil {
 			_ = back.Close()
-			return nil, fmt.Errorf("parse segment index: %w", err)
+			return nil, c.damaged(fmt.Errorf("parse segment index: %w", err))
 		}
 
 		// Read each (non-sparse) segment, verify it against its index descriptor,
@@ -580,7 +577,7 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 			span := uint64(d.blocks) * c.blockSize
 			if d.physOffset%c.blockSize != 0 || d.blocks == 0 || d.physOffset+span < d.physOffset || d.physOffset+span > uint64(size) {
 				_ = back.Close()
-				return nil, fmt.Errorf("vault: directory segment %d extent out of bounds", s)
+				return nil, c.damaged(fmt.Errorf("vault: directory segment %d extent out of bounds", s))
 			}
 			lo, hi := segmentBounds(s, uint64(sb.segEntries), sb.pageCount)
 			n := int(hi - lo)
@@ -592,7 +589,7 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 			}
 			if need > len(segBuf) {
 				_ = back.Close()
-				return nil, fmt.Errorf("vault: directory segment %d too small (corruption)", s)
+				return nil, c.damaged(fmt.Errorf("vault: directory segment %d too small (corruption)", s))
 			}
 			if c.cipher != nil {
 				if c.authenticated {
@@ -601,15 +598,12 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 					copy(h[:], full[:slotHashLen])
 					if h != d.hash {
 						_ = back.Close()
-						if !c.writerSigned {
-							return nil, ErrTampered
-						}
-						return nil, ErrUnauthorized
+						return nil, c.damaged(fmt.Errorf("vault: directory segment %d hash mismatch", s))
 					}
 				}
 				if !c.readVerifyDecrypt(segBuf, d.checksum, s, domainDirectory) {
 					_ = back.Close()
-					return nil, fmt.Errorf("vault: directory segment %d checksum mismatch (corruption)", s)
+					return nil, c.damaged(fmt.Errorf("vault: directory segment %d checksum mismatch (corruption)", s))
 				}
 			} else if crc32.Checksum(segBuf[:need], crc32C) != d.checksum {
 				_ = back.Close()
@@ -618,13 +612,13 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 			segDir, err := parseDirectory(segBuf[:need], n, sb.authenticated)
 			if err != nil {
 				_ = back.Close()
-				return nil, fmt.Errorf("parse directory segment %d: %w", s, err)
+				return nil, c.damaged(fmt.Errorf("parse directory segment %d: %w", s, err))
 			}
 			copy(dir[lo:hi], segDir)
 		}
 		if err := validateDirectory(dir, segIndex, sb, size, keyslotBlocks); err != nil {
 			_ = back.Close()
-			return nil, err
+			return nil, c.damaged(err)
 		}
 		c.dir = dir
 		c.segIndex = segIndex
