@@ -22,10 +22,12 @@ import (
 	"hash/crc32"
 	"io"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -134,7 +136,8 @@ func (v *VFS) Open(name string, flags vfs.OpenFlags) (vfs.File, vfs.OpenFlags, e
 		// Record the resolved read-only state (SQLite has already folded mode=ro,
 		// immutable=1, and a path-encoded mode into OpenReadOnly) so openThroughVault
 		// can skip the header-writing setup pragmas on a read-only open.
-		v.mainReadOnly = flags.Has(vfs.OpenReadOnly)
+		// A recipient without a writer identity can't commit whatever the flags say.
+		v.mainReadOnly = flags.Has(vfs.OpenReadOnly) || f.c.readOnlyRecipient
 		if v.preserveNewFiles && v.preserve == nil && f.c.cipher != nil && f.c.keyslotOffset != 0 {
 			v.preserve = &preservedKey{
 				dek: f.c.dek, keyslot: f.c.keyslotBlob, enc: f.c.enc,
@@ -865,9 +868,18 @@ func NewVFS(opts Options) (*VFS, error) {
 // pooled connections are supported: they share one in-memory container and
 // coordinate through the VFS's in-process advisory locks (many readers, one
 // writer). Open sets the page size to match the container, disables mmap,
-// defaults a busy timeout, and selects a rollback journal (WAL needs the
-// shared-memory capability and is a later increment, so a WAL request is
-// overridden). cfg.VFS must be empty and the path must be on disk. A
+// defaults a busy timeout, and selects a rollback journal unless
+// cfg.Pragmas.JournalMode asks for another. cfg.VFS must be empty and the path
+// must be on disk.
+//
+// The journal, auto_vacuum and busy timeout come from their cfg.Pragmas fields
+// only; Open refuses them, and page_size and mmap_size, in cfg.Pragmas.Extra
+// and cfg.URIParams. A pragma in Extra that writes the database header
+// (application_id, user_version, …) is applied once, after auto_vacuum, not by
+// every pooled connection; cfg.URIParams can't carry one. An open that can't
+// write — read-only, or a recipient without Options.WriteAs — skips those, the
+// journal and auto_vacuum. encoding is refused, as it isn't stored until the
+// first table is created: run it on the connection that creates that table. A
 // cfg.VFSCloser the caller sets is kept: Open closes it on every error return,
 // and the returned handle's Close closes it after unregistering the VFS.
 //
@@ -882,8 +894,9 @@ func NewVFS(opts Options) (*VFS, error) {
 //     and, for an existing container, before the replay anchor is loaded,
 //     before the superblocks are read, before the key is resolved, before the
 //     segment index is read, and before each directory segment is read;
-//   - by the statements that set the auto_vacuum and journal mode after the
-//     open, which ctx interrupts as it would any statement.
+//   - by the statements that set auto_vacuum, the header-writing pragmas and
+//     the journal mode after the open, which ctx interrupts as it would any
+//     statement.
 //
 // Not interruptible once begun: a single read of the container, the key
 // resolution (a keyslot unwrap), the anchor's LoadGeneration, a new file's
@@ -908,8 +921,8 @@ func Open(ctx context.Context, cfg sqlite.Config, opts Options) (*sqlite.DB, err
 
 // openThroughVault registers a vault VFS for opts, wires it into cfg with the
 // standard pragmas (page size, no mmap, a default busy timeout and journal), and
-// opens the database under ctx; the auto_vacuum and journal_mode statements that
-// follow the open run under setupCtx ([Open] passes ctx for both). preserveNewFiles
+// opens the database under ctx; the statements that follow the open — auto_vacuum,
+// the header-writing pragmas, journal_mode — run under setupCtx ([Open] passes ctx for both). preserveNewFiles
 // makes a NEW main-DB file created through the VFS — a VACUUM INTO target — seal to
 // the first-opened database's key and membership; only [CompactLogical] sets it. The
 // caller has already run [checkLiveConfig] on cfg. cfg.VFSCloser, if set, is closed on every error
@@ -943,27 +956,30 @@ func openThroughVault(ctx, setupCtx context.Context, cfg sqlite.Config, opts Opt
 	// The container serves whole logical pages of v.pageSize, so SQLite MUST use that
 	// page_size — otherwise every SQLite write is a sub-page read-modify-write of a
 	// container slot, and the page-number addressing the cipher and the freelist reader
-	// rely on no longer lines up. page_size only takes hold before the database's first
-	// write, but the OTHER creation-time pragmas — auto_vacuum and journal_mode = WAL —
-	// write the header, and the driver applies the _pragma flags SORTED, so either would
-	// run before page_size and lock the page size at SQLite's default. So keep only
-	// page_size (and the harmless per-connection pragmas) in the DSN, and apply
-	// auto_vacuum then journal_mode AFTER open — page_size pending, then auto_vacuum
-	// (writes the header at that size), then the journal — so the container's page size
-	// is the one that sticks.
+	// rely on no longer lines up. page_size and auto_vacuum only take hold before the
+	// header is first written, and journal_mode = WAL and the pragmas in
+	// vaultHeaderPragmas write it. The driver runs the _pragma flags on every connection,
+	// so keep only page_size and the per-connection pragmas in the DSN, and run the rest
+	// as statements after the open, once, in the order that lets each one stick —
+	// auto_vacuum (which writes the header at the pending page size), the header pragmas,
+	// then the journal.
 	journal := cfg.Pragmas.JournalMode
 	if journal == "" {
 		journal = sqlite.JournalDelete // no uncompressed working set on disk by default
 	}
-	autoVacuum := cfg.Pragmas.AutoVacuum
+	setup := make([]string, 0, 2)
+	if av := cfg.Pragmas.AutoVacuum; av != "" {
+		setup = append(setup, "PRAGMA auto_vacuum = "+string(av))
+	}
+	extra, header := splitHeaderPragmas(cfg.Pragmas.Extra)
+	setup = append(setup, header...)
+	setup = append(setup, "PRAGMA journal_mode = "+string(journal))
 	cfg.Pragmas.JournalMode = ""
 	cfg.Pragmas.AutoVacuum = ""
 
 	if cfg.Pragmas.BusyTimeout == 0 {
 		cfg.Pragmas.BusyTimeout = 5 * time.Second
 	}
-	extra := map[string]string{}
-	maps.Copy(extra, cfg.Pragmas.Extra)
 	extra["page_size"] = strconv.FormatUint(v.pageSize, 10)
 	extra["mmap_size"] = "0"
 	cfg.Pragmas.Extra = extra
@@ -983,31 +999,46 @@ func openThroughVault(ctx, setupCtx context.Context, cfg sqlite.Config, opts Opt
 		_ = closer.Close()
 		return nil, err
 	}
-	// Skip the header-writing setup pragmas on a read-only open: both auto_vacuum and
-	// journal_mode write the database header, which a read-only connection cannot do
-	// (it fails with SQLITE_READONLY — the symptom a previously-mounted encrypted image,
-	// left at-rest in WAL, would hit on the next `ls`/`cat`/`stat`). A read-only reader
-	// neither can nor needs to change them: SQLite reads whatever mode the file is in.
-	// PingContext in sqlite.Open already opened the main DB, so mainReadOnly is set.
+	// Skip the setup statements on an open that can't write: they all write the database
+	// header, which a read-only connection cannot do (it fails with SQLITE_READONLY —
+	// the symptom a previously-mounted encrypted image, left at-rest in WAL, would hit on
+	// the next `ls`/`cat`/`stat`). A read-only reader neither can nor needs to change
+	// them: SQLite reads whatever the file holds. PingContext in sqlite.Open already
+	// opened the main DB, so mainReadOnly is set.
 	v.cipherMu.Lock()
 	readOnly := v.mainReadOnly
 	v.cipherMu.Unlock()
 	if !readOnly {
-		// page_size is pending; set the header-writing pragmas in order — auto_vacuum
-		// before the journal, both before the database gets any content.
-		setup := make([]string, 0, 2)
-		if autoVacuum != "" {
-			setup = append(setup, "PRAGMA auto_vacuum = "+string(autoVacuum))
-		}
-		setup = append(setup, "PRAGMA journal_mode = "+string(journal))
-		for _, p := range setup {
-			if _, err := db.ExecContext(setupCtx, p); err != nil {
-				_ = db.Close()
-				return nil, fmt.Errorf("vault: %s: %w", p, err)
-			}
+		if err := runSetup(setupCtx, db, setup); err != nil {
+			_ = db.Close()
+			return nil, err
 		}
 	}
 	return db, nil
+}
+
+// runSetup runs stmts on one connection of db. A query_only the caller asked for
+// is already in force there, from the DSN, and would refuse them; it is meant for
+// the caller's statements, so it is lifted for these and then restored.
+func runSetup(ctx context.Context, db *sqlite.DB, stmts []string) error {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("vault: set up database: %w", err)
+	}
+	defer conn.Close()
+	var queryOnly bool
+	if err := conn.QueryRowContext(ctx, "PRAGMA query_only").Scan(&queryOnly); err != nil {
+		return fmt.Errorf("vault: PRAGMA query_only: %w", err)
+	}
+	if queryOnly {
+		stmts = slices.Concat([]string{"PRAGMA query_only = 0"}, stmts, []string{"PRAGMA query_only = 1"})
+	}
+	for _, p := range stmts {
+		if _, err := conn.ExecContext(ctx, p); err != nil {
+			return fmt.Errorf("vault: %s: %w", p, err)
+		}
+	}
+	return nil
 }
 
 // checkLiveConfig reports everything [Open] and [CompactLogical] refuse in cfg,
@@ -1022,47 +1053,128 @@ func checkLiveConfig(cfg sqlite.Config) error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	// The pragmas vault applies itself can't come from cfg.URIParams either:
-	// page_size has to be the container's, and a journal_mode or auto_vacuum in
-	// the DSN would write the header before page_size takes hold. Check cfg as if
-	// vault's own settings were already in Pragmas.
-	if err := withVaultPragmas(cfg).Validate(); err != nil {
-		return errors.New("vault: Config.URIParams must not set page_size, mmap_size, journal_mode, auto_vacuum or busy_timeout, which vault applies itself, nor a pragma that writes the database header (application_id, user_version, encoding, legacy_file_format, default_cache_size); set journal_mode, auto_vacuum and busy_timeout through Config.Pragmas")
+	if err := checkExtra(cfg.Pragmas); err != nil {
+		return err
+	}
+	return checkURIPragmas(cfg.URIParams)
+}
+
+// pragmaRefusals says, for each pragma vault can take neither from
+// Config.Pragmas.Extra nor from Config.URIParams, why or what to use instead.
+// All but encoding are ones vault applies itself, and would overwrite or run
+// ahead of. encoding is not stored until the first table is created, by the
+// connection that creates it, so vault can't apply it once after the open as it
+// does the pragmas in vaultHeaderPragmas.
+var pragmaRefusals = map[string]string{
+	"page_size":    "the container's page size comes from Options.PageSize",
+	"mmap_size":    "vault does not support memory-mapped I/O",
+	"journal_mode": "use Config.Pragmas.JournalMode",
+	"auto_vacuum":  "use Config.Pragmas.AutoVacuum",
+	"busy_timeout": "use Config.Pragmas.BusyTimeout",
+	"encoding":     "run PRAGMA encoding on the connection that creates the first table",
+}
+
+// vaultHeaderPragmas are the pragmas, besides auto_vacuum and journal_mode, that
+// write the database header, and so end the time in which page_size and
+// auto_vacuum take hold. From Config.Pragmas.Extra, [openThroughVault] runs them
+// once after auto_vacuum; Config.URIParams must not set them. What they set is
+// stored in the file, so once per open is enough for every connection
+// (incremental_vacuum is an action, and legacy_file_format does nothing in the
+// SQLite this driver ships, but is accepted like the rest).
+var vaultHeaderPragmas = []string{"application_id", "default_cache_size", "incremental_vacuum", "legacy_file_format", "schema_version", "user_version"}
+
+// uriShorthands maps the DSN shorthands for a pragma in pragmaRefusals to it;
+// no pragma in vaultHeaderPragmas has one.
+var uriShorthands = map[string]string{
+	sqlite.FlagJournalMode: "journal_mode",
+	sqlite.FlagJournal:     "journal_mode",
+	sqlite.FlagAutoVacuum:  "auto_vacuum",
+	sqlite.FlagVacuum:      "auto_vacuum",
+	sqlite.FlagBusyTimeout: "busy_timeout",
+	sqlite.FlagTimeout:     "busy_timeout",
+}
+
+// checkExtra refuses the p.Extra entries vault can't honour: those in
+// pragmaRefusals, one header pragma under two spellings, and default_cache_size
+// next to a cache_size. The former runs once and the latter on every
+// connection, and both set the cache size, so the connection that ran the setup
+// would differ from the rest of the pool.
+func checkExtra(p sqlite.Pragmas) error {
+	seen := map[string]bool{"cache_size": p.CacheSize != 0}
+	for _, k := range slices.Sorted(maps.Keys(p.Extra)) {
+		name := pragmaSetting(k)
+		if why, ok := pragmaRefusals[name]; ok {
+			return fmt.Errorf("vault: Config.Pragmas.Extra must not set %s: %s", name, why)
+		}
+		if seen[name] && slices.Contains(vaultHeaderPragmas, name) {
+			return fmt.Errorf("vault: Config.Pragmas.Extra sets %s more than once", name)
+		}
+		seen[name] = true
+	}
+	if seen["cache_size"] && seen["default_cache_size"] {
+		return errors.New("vault: Config.Pragmas sets both cache_size and default_cache_size; set one")
 	}
 	return nil
 }
 
-// withVaultPragmas returns cfg with every pragma [openThroughVault] applies on
-// its own filled in, so [sqlite.Config.Validate] reports a cfg.URIParams entry
-// that would set one of them.
-func withVaultPragmas(cfg sqlite.Config) sqlite.Config {
-	p := cfg.Pragmas
-	if p.JournalMode == "" {
-		p.JournalMode = sqlite.JournalDelete
-	}
-	if p.AutoVacuum == "" {
-		p.AutoVacuum = sqlite.AutoVacuumNone
-	}
-	if p.BusyTimeout == 0 {
-		p.BusyTimeout = 5 * time.Second
-	}
-	extra := map[string]string{}
-	maps.Copy(extra, p.Extra)
-	extra["page_size"] = "4096"
-	extra["mmap_size"] = "0"
-	// Pragmas that write the database header: run from the DSN, they would
-	// fix the header before the auto_vacuum and journal_mode statements that
-	// follow the open.
-	for _, name := range vaultHeaderPragmas {
-		if _, ok := extra[name]; !ok {
-			extra[name] = "0"
+// checkURIPragmas refuses the pragmas in params that vault has to apply itself:
+// params only reach the DSN, where they would run before auto_vacuum, or
+// override vault's own.
+func checkURIPragmas(params url.Values) error {
+	for _, k := range slices.Sorted(maps.Keys(params)) {
+		if name, ok := uriShorthands[k]; ok {
+			return fmt.Errorf("vault: Config.URIParams must not set %s: %s", name, pragmaRefusals[name])
+		}
+		if k != sqlite.FlagPragma {
+			continue
+		}
+		for _, v := range params[k] {
+			i := strings.IndexAny(v, "(=;")
+			if i < 0 {
+				i = len(v)
+			}
+			name := pragmaSetting(v[:i])
+			// A bare name only reads the pragma, but incremental_vacuum acts.
+			if bare := i == len(v) || v[i] == ';'; bare && name != "incremental_vacuum" {
+				continue
+			}
+			if why, ok := pragmaRefusals[name]; ok {
+				return fmt.Errorf("vault: Config.URIParams must not set %s: %s", name, why)
+			}
+			if slices.Contains(vaultHeaderPragmas, name) {
+				return fmt.Errorf("vault: Config.URIParams must not set %s, which writes the database header: use Config.Pragmas.Extra", name)
+			}
 		}
 	}
-	p.Extra = extra
-	cfg.Pragmas = p
-	return cfg
+	return nil
 }
 
-// vaultHeaderPragmas are the header-writing pragmas, besides those vault sets,
-// that Config.URIParams must not set for a vault open.
-var vaultHeaderPragmas = []string{"application_id", "user_version", "encoding", "legacy_file_format", "default_cache_size"}
+// splitHeaderPragmas divides extra into the pragmas every connection runs and
+// the statements, in key order, for those in vaultHeaderPragmas. The map it
+// returns is the caller's to modify.
+func splitHeaderPragmas(extra map[string]string) (perConn map[string]string, setup []string) {
+	perConn = map[string]string{}
+	for _, k := range slices.Sorted(maps.Keys(extra)) {
+		if slices.Contains(vaultHeaderPragmas, pragmaSetting(k)) {
+			setup = append(setup, "PRAGMA "+strings.TrimSpace(k)+" = "+extra[k])
+		} else {
+			perConn[k] = extra[k]
+		}
+	}
+	return perConn, setup
+}
+
+// pragmaSetting is the setting a pragma name addresses, as pragmaRefusals and
+// vaultHeaderPragmas spell it: lower-cased, without the default main schema.
+// Another schema's prefix stays, as that is a different setting, except on the
+// pragmas that apply to the whole connection whatever schema they name.
+func pragmaSetting(name string) string {
+	name = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(name)), "main.")
+	if _, base, ok := strings.Cut(name, "."); ok {
+		switch base {
+		case "page_size", "mmap_size", "busy_timeout", "encoding":
+			return base
+		}
+	}
+	return name
+}

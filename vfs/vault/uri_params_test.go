@@ -18,7 +18,7 @@ import (
 // journal_mode or auto_vacuum would write the header before page_size takes
 // hold and lock the page size at SQLite's default.
 func TestOpenRefusesVaultPragmasInURIParams(t *testing.T) {
-	for name, params := range map[string]url.Values{
+	cases := map[string]url.Values{
 		"auto_vacuum pragma":  {sqlite.FlagPragma: {"auto_vacuum(full)"}},
 		"auto_vacuum flag":    {sqlite.FlagVacuum: {"incremental"}},
 		"journal_mode pragma": {sqlite.FlagPragma: {"journal_mode(wal)"}},
@@ -28,7 +28,16 @@ func TestOpenRefusesVaultPragmasInURIParams(t *testing.T) {
 		"busy_timeout":        {sqlite.FlagTimeout: {"1"}},
 		"application_id":      {sqlite.FlagPragma: {"application_id(7)"}},
 		"user_version":        {sqlite.FlagPragma: {"user_version(3)"}},
-	} {
+		"schema_version":      {sqlite.FlagPragma: {"schema_version(3)"}},
+		"incremental_vacuum":  {sqlite.FlagPragma: {"incremental_vacuum(1)"}},
+		"encoding":            {sqlite.FlagPragma: {"encoding('UTF-16le')"}},
+		// Bare, it still acts; most bare names only read.
+		"incremental_vacuum bare": {sqlite.FlagPragma: {"main.incremental_vacuum;"}},
+		// SQLite ignores the schema on these.
+		"busy_timeout temp": {sqlite.FlagPragma: {"temp.busy_timeout = 1"}},
+		"encoding temp":     {sqlite.FlagPragma: {"temp.encoding('UTF-16le')"}},
+	}
+	for name, params := range cases {
 		t.Run(name, func(t *testing.T) {
 			for opener, open := range map[string]func(context.Context, sqlite.Config, Options) (*sqlite.DB, error){
 				"Open": Open,
@@ -49,8 +58,9 @@ func TestOpenRefusesVaultPragmasInURIParams(t *testing.T) {
 					}
 					t.Fatalf("%s accepted URIParams %v", opener, params)
 				}
-				if !strings.Contains(err.Error(), "vault applies itself") {
-					t.Fatalf("%s: err = %v, want the vault-managed pragma error", opener, err)
+				setting, _, _ := strings.Cut(name, " ")
+				if want := "vault: Config.URIParams must not set " + setting; !strings.HasPrefix(err.Error(), want) {
+					t.Fatalf("%s: err = %v, want it to start with %q", opener, err, want)
 				}
 				if opener == "Open" {
 					if c.n != 1 {
@@ -72,7 +82,7 @@ func TestOpenAcceptsOtherURIParams(t *testing.T) {
 	db, err := Open(ctx, sqlite.Config{
 		Path:      filepath.Join(t.TempDir(), "x.dbz"),
 		Pragmas:   sqlite.Pragmas{AutoVacuum: sqlite.AutoVacuumFull},
-		URIParams: url.Values{sqlite.FlagPragma: {"temp_store(memory)"}, sqlite.FlagTimezone: {"UTC"}},
+		URIParams: url.Values{sqlite.FlagPragma: {"temp_store(memory)", "user_version"}, sqlite.FlagCacheSize: {"-4321"}, sqlite.FlagTimezone: {"UTC"}},
 	}, Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -81,14 +91,17 @@ func TestOpenAcceptsOtherURIParams(t *testing.T) {
 	if _, err := db.ExecContext(ctx, "CREATE TABLE t (x)"); err != nil {
 		t.Fatal(err)
 	}
-	var tempStore, pageSize, autoVacuum int
-	for q, dst := range map[string]*int{"PRAGMA temp_store": &tempStore, "PRAGMA page_size": &pageSize, "PRAGMA auto_vacuum": &autoVacuum} {
+	var tempStore, pageSize, autoVacuum, cacheSize int
+	for q, dst := range map[string]*int{"PRAGMA temp_store": &tempStore, "PRAGMA page_size": &pageSize, "PRAGMA auto_vacuum": &autoVacuum, "PRAGMA cache_size": &cacheSize} {
 		if err := db.QueryRowContext(ctx, q).Scan(dst); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if tempStore != 2 {
 		t.Fatalf("temp_store = %d, want the URIParams memory (2)", tempStore)
+	}
+	if cacheSize != -4321 {
+		t.Fatalf("cache_size = %d, want the URIParams -4321", cacheSize)
 	}
 	if autoVacuum != 1 {
 		t.Fatalf("auto_vacuum = %d, want Config.Pragmas' full (1)", autoVacuum)

@@ -35,6 +35,16 @@ How the database is held on disk is a separate axis from compression and encrypt
 - **`vault.OpenSnapshot` (inflate for the session)** — inflates the file into a private working copy, opens that, and repacks it at `Close`. Durable **per session**, and the working copy is **plaintext on disk** for the lifetime of the handle, so it is not a substitute for at-rest encryption. Reach for it for archival, distribution, and open-modify-close tooling. Cap untrusted compressed input with `Options.MaxInflatedSize` to bound a decompression bomb.
 - **`vault.Pack` / `vault.Unpack`** — the same compression transform without a session, for shipping or cold storage.
 
+## Pragmas in a vault
+
+`vault.Open` sets the page size (from `Options.PageSize`), turns memory-mapped I/O off, defaults a busy timeout, and orders the pragmas that are fixed when a database is created, so it takes `Config.Pragmas` with a few rules:
+
+- Set the journal, auto-vacuum and busy timeout through their fields (`JournalMode`, `AutoVacuum`, `BusyTimeout`). In `Pragmas.Extra` or `Config.URIParams` they are an error, as are `page_size` and `mmap_size`.
+- A pragma that writes the database header (`application_id`, `user_version`, `schema_version`, `default_cache_size`, `incremental_vacuum`) goes in `Pragmas.Extra`, not `URIParams`. It runs once per open, after `AutoVacuum`, rather than on every pooled connection; an open that cannot write (read-only, or a recipient without `Options.WriteAs`) skips it. `default_cache_size` can't be combined with a `cache_size`.
+- `encoding` is an error in both: SQLite does not store it until the first table is created, by the connection that creates it. For a UTF-16 database, run `PRAGMA encoding` and the first `CREATE TABLE` on one `db.Conn`.
+
+`vault.CompactLogical` follows the same rules. `vault.OpenSnapshot` runs an ordinary database, so none of them apply to it.
+
 ## Encryption at rest
 
 Set `Options.Key` to encrypt with a single raw key — 32 bytes for the default Adiantum cipher, 64 for AES-XTS-256 (`Options.Cipher`). Derive one from a passphrase with [`crypto.DeriveKey`](encryption.md):
