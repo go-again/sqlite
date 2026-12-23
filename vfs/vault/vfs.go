@@ -878,8 +878,9 @@ func NewVFS(opts Options) (*VFS, error) {
 // (application_id, user_version, …) is applied once, after auto_vacuum, not by
 // every pooled connection; cfg.URIParams can't carry one. An open that can't
 // write — read-only, or a recipient without Options.WriteAs — skips those, the
-// journal and auto_vacuum. encoding is refused, as it isn't stored until the
-// first table is created: run it on the connection that creates that table. A
+// journal and auto_vacuum. encoding, which SQLite stores only once the
+// database is first written, by the connection that writes it, stays a setting
+// of every connection. A
 // cfg.VFSCloser the caller sets is kept: Open closes it on every error return,
 // and the returned handle's Close closes it after unregistering the VFS.
 //
@@ -1060,18 +1061,14 @@ func checkLiveConfig(cfg sqlite.Config) error {
 }
 
 // pragmaRefusals says, for each pragma vault can take neither from
-// Config.Pragmas.Extra nor from Config.URIParams, why or what to use instead.
-// All but encoding are ones vault applies itself, and would overwrite or run
-// ahead of. encoding is not stored until the first table is created, by the
-// connection that creates it, so vault can't apply it once after the open as it
-// does the pragmas in vaultHeaderPragmas.
+// Config.Pragmas.Extra nor from Config.URIParams, why or what to use instead:
+// the ones vault applies itself, and would overwrite or run ahead of.
 var pragmaRefusals = map[string]string{
 	"page_size":    "the container's page size comes from Options.PageSize",
 	"mmap_size":    "vault does not support memory-mapped I/O",
 	"journal_mode": "use Config.Pragmas.JournalMode",
 	"auto_vacuum":  "use Config.Pragmas.AutoVacuum",
 	"busy_timeout": "use Config.Pragmas.BusyTimeout",
-	"encoding":     "run PRAGMA encoding on the connection that creates the first table",
 }
 
 // vaultHeaderPragmas are the pragmas, besides auto_vacuum and journal_mode, that
@@ -1168,12 +1165,12 @@ func splitHeaderPragmas(extra map[string]string) (perConn map[string]string, set
 // vaultHeaderPragmas spell it: lower-cased, without the default main schema.
 // Another schema's prefix stays, as that is a different setting, except on the
 // pragmas that reach the main database whatever schema they name: busy_timeout
-// and encoding at once, page_size and auto_vacuum at its next VACUUM.
+// at once, page_size and auto_vacuum at its next VACUUM.
 func pragmaSetting(name string) string {
 	name = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(name)), "main.")
 	if _, base, ok := strings.Cut(name, "."); ok {
 		switch base {
-		case "auto_vacuum", "busy_timeout", "encoding", "page_size":
+		case "auto_vacuum", "busy_timeout", "page_size":
 			return base
 		}
 	}

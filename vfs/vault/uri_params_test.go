@@ -30,13 +30,11 @@ func TestOpenRefusesVaultPragmasInURIParams(t *testing.T) {
 		"user_version":        {sqlite.FlagPragma: {"user_version(3)"}},
 		"schema_version":      {sqlite.FlagPragma: {"schema_version(3)"}},
 		"incremental_vacuum":  {sqlite.FlagPragma: {"incremental_vacuum(1)"}},
-		"encoding":            {sqlite.FlagPragma: {"encoding('UTF-16le')"}},
 		// Bare, it still acts; most bare names only read.
 		"incremental_vacuum bare": {sqlite.FlagPragma: {"main.incremental_vacuum;"}},
 		// SQLite ignores the schema on these.
 		"busy_timeout temp": {sqlite.FlagPragma: {"temp.busy_timeout = 1"}},
 		"auto_vacuum temp":  {sqlite.FlagPragma: {"temp.auto_vacuum(full)"}},
-		"encoding temp":     {sqlite.FlagPragma: {"temp.encoding('UTF-16le')"}},
 	}
 	for name, params := range cases {
 		t.Run(name, func(t *testing.T) {

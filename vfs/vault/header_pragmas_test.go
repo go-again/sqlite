@@ -195,8 +195,6 @@ func TestOpenRefusesPragmasInExtra(t *testing.T) {
 		"journal_mode":      {sqlite.Pragmas{Extra: map[string]string{"journal_mode": "wal"}}, "Config.Pragmas.JournalMode"},
 		"auto_vacuum":       {sqlite.Pragmas{Extra: map[string]string{"auto_vacuum": "full"}}, "Config.Pragmas.AutoVacuum"},
 		"busy_timeout":      {sqlite.Pragmas{Extra: map[string]string{"busy_timeout": "10000"}}, "Config.Pragmas.BusyTimeout"},
-		"encoding":          {sqlite.Pragmas{Extra: map[string]string{"encoding": "'UTF-16le'"}}, "encoding"},
-		"temp.encoding":     {sqlite.Pragmas{Extra: map[string]string{"temp.encoding": "'UTF-16le'"}}, "encoding"},
 		"temp.busy_timeout": {sqlite.Pragmas{Extra: map[string]string{"temp.busy_timeout": "1"}}, "Config.Pragmas.BusyTimeout"},
 		"temp.page_size":    {sqlite.Pragmas{Extra: map[string]string{"temp.page_size": "4096"}}, "Options.PageSize"},
 		"temp.auto_vacuum":  {sqlite.Pragmas{Extra: map[string]string{"temp.auto_vacuum": "full"}}, "Config.Pragmas.AutoVacuum"},
@@ -254,39 +252,54 @@ func TestOpenLeavesTempPragmasPerConnection(t *testing.T) {
 	}
 }
 
-// TestEncodingOnCreatingConnection: the route the encoding refusal names —
-// PRAGMA encoding on the connection that creates the first table — works on an
-// open vault, AutoVacuum included.
-func TestEncodingOnCreatingConnection(t *testing.T) {
+// TestOpenEncodingOnEveryConnection: encoding is stored by whichever
+// connection first writes the database, so it stays a setting of every pooled
+// connection. From Pragmas.Extra or URIParams, a table created on a connection
+// other than the one that ran vault's setup still gets it, alongside
+// AutoVacuum, a header pragma and the container's page size.
+func TestOpenEncodingOnEveryConnection(t *testing.T) {
 	ctx := context.Background()
-	db, err := Open(ctx, sqlite.Config{
-		Path:    filepath.Join(t.TempDir(), "x.dbz"),
-		Pragmas: sqlite.Pragmas{AutoVacuum: sqlite.AutoVacuumFull},
-	}, Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	first, err := db.Conn(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer first.Close()
-	for _, q := range []string{`PRAGMA encoding = 'UTF-16le'`, `CREATE TABLE t(x)`} {
-		if _, err := first.ExecContext(ctx, q); err != nil {
-			t.Fatalf("%s: %v", q, err)
+	for name, cfg := range map[string]sqlite.Config{
+		"Extra":         {Pragmas: sqlite.Pragmas{Extra: map[string]string{"encoding": "'UTF-16le'", "application_id": "7"}}},
+		"temp in Extra": {Pragmas: sqlite.Pragmas{Extra: map[string]string{"temp.encoding": "'UTF-16le'", "application_id": "7"}}},
+		"URIParams": {
+			Pragmas:   sqlite.Pragmas{Extra: map[string]string{"application_id": "7"}},
+			URIParams: url.Values{sqlite.FlagPragma: {"encoding('UTF-16le')"}},
+		},
+	} {
+		for _, journal := range []sqlite.JournalMode{sqlite.JournalDelete, sqlite.JournalWAL} {
+			t.Run(name+"/"+string(journal), func(t *testing.T) {
+				cfg.Path = filepath.Join(t.TempDir(), "x.dbz")
+				cfg.Pragmas.AutoVacuum = sqlite.AutoVacuumFull
+				cfg.Pragmas.JournalMode = journal
+				db, err := Open(ctx, cfg, Options{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer db.Close()
+				// Hold the setup connection so the table is created on another.
+				held, err := db.Conn(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer held.Close()
+				other, err := db.Conn(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer other.Close()
+				if _, err := other.ExecContext(ctx, `CREATE TABLE t(x)`); err != nil {
+					t.Fatal(err)
+				}
+				for _, conn := range []*sql.Conn{held, other} {
+					for pragma, want := range map[string]string{"encoding": "UTF-16le", "auto_vacuum": "1", "application_id": "7", "page_size": "65536"} {
+						if got := pragmaOn(t, conn, pragma); got != want {
+							t.Errorf("%s = %s, want %s", pragma, got, want)
+						}
+					}
+				}
+			})
 		}
-	}
-	second, err := db.Conn(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer second.Close()
-	if got := pragmaOn(t, second, "encoding"); got != "UTF-16le" {
-		t.Errorf("encoding = %s, want UTF-16le", got)
-	}
-	if got := pragmaOn(t, second, "auto_vacuum"); got != "1" {
-		t.Errorf("auto_vacuum = %s, want 1 (FULL)", got)
 	}
 }
 

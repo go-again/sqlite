@@ -41,7 +41,7 @@ How the database is held on disk is a separate axis from compression and encrypt
 
 - Set the journal, auto-vacuum and busy timeout through their fields (`JournalMode`, `AutoVacuum`, `BusyTimeout`). In `Pragmas.Extra` or `Config.URIParams` they are an error, as are `page_size` and `mmap_size`.
 - A pragma that writes the database header (`application_id`, `user_version`, `schema_version`, `default_cache_size`, `incremental_vacuum`) goes in `Pragmas.Extra`, not `URIParams`. It runs once per open, after `AutoVacuum`, rather than on every pooled connection; an open that cannot write (read-only, or a recipient without `Options.WriteAs`) skips it. `default_cache_size` can't be combined with a `cache_size`.
-- `encoding` is an error in both: SQLite does not store it until the first table is created, by the connection that creates it. For a UTF-16 database, run `PRAGMA encoding` and the first `CREATE TABLE` on one `db.Conn`.
+- `encoding` stays a setting of every connection, in either place: SQLite stores it only when the database is first written, by whichever connection writes it.
 
 `vault.CompactLogical` follows the same rules. `vault.OpenSnapshot` runs an ordinary database, so none of them apply to it.
 
