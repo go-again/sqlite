@@ -23,7 +23,7 @@ matches, _ := idx.SearchSlice(ctx, fts.Term("fox"),
 
 - **Index type params:** `fts.New[K, V]` — `K` is the row key type, `V` the stored value type.
 - **Tokenizers:** `fts.Porter`, `fts.Unicode61{RemoveDiacritics: 2}`, `fts.Trigram`. For CJK / stemming / synonyms, register a **custom Go tokenizer** via `(*Conn).RegisterFTS5Tokenizer`.
-- **Query builder:** `fts.Term`, `fts.And/Or/Not`, phrase, NEAR, prefix, column filters — compose in Go, no raw MATCH strings. `fts.Term`, `fts.Phrase` and `fts.Prefix` quote what they are given, so user input can go straight in (several words then have to be adjacent, so for words anywhere in the row use `fts.And(fts.Term("quick"), fts.Prefix("fo"))`); `fts.Raw` does not, and neither do the column names given to `fts.Column`.
+- **Query builder:** `fts.Term`, `fts.And/Or/Not`, phrase, NEAR, prefix, column filters — compose in Go, no raw MATCH strings. `fts.Term`, `fts.Phrase`, `fts.Prefix`, and the column names given to `fts.Column` and `fts.ColumnSet`, are quoted, so user input can go straight in (several words then have to be adjacent, so for words anywhere in the row use `fts.And(fts.Term("quick"), fts.Prefix("fo"))`); `fts.Raw` is not.
 - **Options:** `fts.WithRanking()`, `fts.WithSnippet(...)`, `fts.WithHighlight(...)`, `fts.WithLimit(n)` / `WithOffset(n)`, `fts.WithFilter(sql, args...)`.
 - **Content modes:** external-content (default), in-table, or contentless via `fts.Options`.
 - **Vocab / autocomplete:** `fts.NewVocab(...)` exposes term frequencies + prefix lookups.

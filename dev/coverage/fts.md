@@ -65,11 +65,11 @@ The MATCH right-hand side. Our query builder lives in `fts/query.go`; direct str
 | `OR` | ✓ typed | `TestBuild_Or`, `TestQuery_Or` |
 | `NOT` (binary) | ✓ typed | `TestBuild_Not_Single`, `TestBuild_Not_MultipleNegatives`, `TestQuery_Not` |
 | `NEAR(t1 t2, N)` | ✓ typed | `TestBuild_Near` |
-| Column-scoped (`col: query`) | ✓ typed | `TestBuild_Column`, `TestIndex_MultiColumn` |
-| Column-set (`{col1 col2} : query`) | ✓ typed | `TestQuery_ColumnSetBuild` (`ColumnSet`) |
+| Column-scoped (`"col": query`) | ✓ typed | `TestBuild_Column`, `TestIndex_MultiColumn`, `TestColumnNameIsQuoted` |
+| Column-set (`{"col1" "col2"} : query`) | ✓ typed | `TestQuery_ColumnSetBuild`, `TestColumnNameIsQuoted` (`ColumnSet`) |
 | Initial-token (`^token`) | ✓ typed | `TestQuery_InitialToken` (`InitialToken`) |
 | Raw passthrough | ✓ typed | `TestBuild_Raw` |
-| Adversarial-input quoting (embedded quotes, operator keywords, column filters) | ✓ typed | `TestBuild_Term`, `TestBuild_Phrase`, `TestBuild_Prefix`, `TestQuery_PrefixIsLiteral` |
+| Adversarial-input quoting (embedded quotes, operator keywords, column filters) | ✓ typed | `TestBuild_Term`, `TestBuild_Phrase`, `TestBuild_Prefix`, `TestQuery_PrefixIsLiteral`, `TestColumnNameIsQuoted` |
 | Input with no token characters (`""`, `"-"`) matches nothing, without an error; a NUL counts as a space | ✓ typed | `TestDegenerate_EmptyTermAndPhrase`, `TestQuery_PrefixIsLiteral` |
 
 ## Search options

@@ -58,7 +58,7 @@ func TestQuery_InitialToken(t *testing.T) {
 
 func TestQuery_ColumnSetBuild(t *testing.T) {
 	got := fts.ColumnSet([]string{"title", "body"}, fts.Term("brown")).Build()
-	if want := `{title body} : ("brown")`; got != want {
+	if want := `{"title" "body"} : ("brown")`; got != want {
 		t.Errorf("ColumnSet.Build() = %q, want %q", got, want)
 	}
 	// It also runs against the single-column index without error.

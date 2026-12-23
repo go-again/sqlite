@@ -521,6 +521,34 @@ func TestIndex_MultiColumn(t *testing.T) {
 	}
 }
 
+// TestColumnNameIsQuoted passes column names that FTS5 would read as syntax if
+// they were not quoted. Each must fail as an unknown column rather than run as
+// a different query: unquoted, the first one is a valid query over both
+// columns.
+func TestColumnNameIsQuoted(t *testing.T) {
+	db := openDB(t)
+	ctx := context.Background()
+	idx := newIdx(t, db, fts.Options{Columns: []string{"title", "body"}})
+	if err := idx.Insert(ctx, fts.Attr[int64, string]{Key: 1, Value: "fox", Extras: map[string]any{"body": "dog"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{`title: fox OR body`, `NOT`, `ti"tle`, "ti\x00tle"} {
+		for _, q := range []fts.Query{fts.Column(name, fts.Term("fox")), fts.ColumnSet([]string{"body", name}, fts.Term("fox"))} {
+			got, err := idx.SearchSlice(ctx, q)
+			if err == nil || !strings.Contains(err.Error(), "no such column") {
+				t.Errorf("%s: %d matches, err %v; want a no-such-column error", q.Build(), len(got), err)
+			}
+		}
+	}
+	// A real column still works through both builders.
+	for _, q := range []fts.Query{fts.Column("title", fts.Term("fox")), fts.ColumnSet([]string{"body", "title"}, fts.Term("fox"))} {
+		got, err := idx.SearchSlice(ctx, q)
+		if err != nil || len(got) != 1 {
+			t.Errorf("%s: %d matches, err %v; want 1", q.Build(), len(got), err)
+		}
+	}
+}
+
 // keysOf is a small helper that extracts the Key field from every Hit.
 func keysOf(matches []fts.Hit[int64, string]) []int64 {
 	out := make([]int64, len(matches))

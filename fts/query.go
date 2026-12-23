@@ -143,15 +143,11 @@ func (n nearQ) Build() string {
 	return "NEAR(" + strings.Join(quoted, " ") + ", " + strconv.Itoa(n.dist) + ")"
 }
 
-// Column scopes a sub-query to a specific column of the FTS5 table.
-// Equivalent to FTS5's `{column}: query` syntax.
-//
-// Note: the column name is interpolated unquoted into the FTS5 match
-// expression — FTS5's column-filter syntax doesn't accept quoted
-// identifiers. Callers passing names with FTS5 metacharacters (spaces,
-// colons, operators) will produce a malformed query that FTS5 rejects
-// at exec time. Use [ValidIdent] at the API boundary if you accept
-// column names from untrusted input.
+// Column scopes a sub-query to a specific column of the FTS5 table —
+// FTS5's `column : query` syntax. The name is double-quoted, so FTS5
+// operators and special characters in it are plain text: a name that is not
+// a column of the table is an error from FTS5 ("no such column"), never a
+// different query.
 func Column(name string, q Query) Query {
 	return columnQ{col: name, q: q}
 }
@@ -162,13 +158,12 @@ type columnQ struct {
 }
 
 func (c columnQ) Build() string {
-	return c.col + ": (" + c.q.Build() + ")"
+	return ftsQuoteTerm(c.col) + ": (" + c.q.Build() + ")"
 }
 
 // ColumnSet scopes a sub-query to a SET of columns — FTS5's `{col1 col2} : query`
-// syntax, the multi-column form of [Column]. Like Column, the names are
-// interpolated unquoted (FTS5's column-filter syntax rejects quoted
-// identifiers); validate names from untrusted input with [ValidIdent].
+// syntax, the multi-column form of [Column]. Like Column, each name is
+// double-quoted.
 func ColumnSet(cols []string, q Query) Query {
 	return columnSetQ{cols: cols, q: q}
 }
@@ -179,7 +174,11 @@ type columnSetQ struct {
 }
 
 func (c columnSetQ) Build() string {
-	return "{" + strings.Join(c.cols, " ") + "} : (" + c.q.Build() + ")"
+	quoted := make([]string, len(c.cols))
+	for i, col := range c.cols {
+		quoted[i] = ftsQuoteTerm(col)
+	}
+	return "{" + strings.Join(quoted, " ") + "} : (" + c.q.Build() + ")"
 }
 
 // InitialToken matches s only when it is the FIRST token of a column — FTS5's

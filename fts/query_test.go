@@ -130,13 +130,13 @@ func TestBuild_Near(t *testing.T) {
 
 func TestBuild_Column(t *testing.T) {
 	q := Column("title", Term("fox"))
-	want := `title: ("fox")`
+	want := `"title": ("fox")`
 	if got := q.Build(); got != want {
 		t.Errorf("Column.Build() = %q, want %q", got, want)
 	}
 	// Composing — Column wrapping And.
 	q2 := Column("body", And(Term("fox"), Term("dog")))
-	want2 := `body: (("fox") AND ("dog"))`
+	want2 := `"body": (("fox") AND ("dog"))`
 	if got := q2.Build(); got != want2 {
 		t.Errorf("Column+And.Build() = %q, want %q", got, want2)
 	}
