@@ -92,9 +92,11 @@ type Config struct {
 	// Config.Pragmas renders), and the driver validates them when it opens a
 	// connection. [Config.Validate], which [Open] runs, rejects mode, cache,
 	// vfs and _txlock, which have fields of their own ([Config.Mode],
-	// [Config.Cache], [Config.VFS], [Config.TxLock]), and a pragma (through
-	// _pragma or a shorthand such as _fk) that [Config.Pragmas] also sets or
-	// that URIParams sets more than once.
+	// [Config.Cache], [Config.VFS], [Config.TxLock]), and any setting made
+	// twice: a pragma (through _pragma or a shorthand such as _fk) that
+	// [Config.Pragmas] also sets or that URIParams sets more than once, any
+	// key but _pragma with more than one value, and _loc together with
+	// _timezone, its other name.
 	URIParams url.Values
 }
 

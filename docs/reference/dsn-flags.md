@@ -28,7 +28,7 @@ Every PRAGMA a connection setting supplies — a `_pragma` value, a `_*` shortha
 | `_case_sensitive_like` / `_cslike` | `PRAGMA case_sensitive_like=` |
 | `_query_only` | `PRAGMA query_only=` |
 | `_writable_schema` | `PRAGMA writable_schema=` |
-| `_loc` | aliased to `_timezone` (auto → Local) |
+| `_loc` | aliased to `_timezone` (auto → Local); ignored in a DSN that also has `_timezone` |
 | `_time_format`, `_time_integer_format`, `_inttotime`, `_texttotime`, `_timezone` | inherited from modernc |
 | `_txlock` | sets transaction begin mode |
 | `_mutex` | accepted and ignored — connections always open with `SQLITE_OPEN_NOMUTEX`; one connection is never used by two goroutines at once anyway. A value other than `full`/`no` or a boolean is an error |

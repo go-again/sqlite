@@ -436,10 +436,12 @@ func (c Config) Validate() error {
 }
 
 // checkURIParams rejects a [Config.URIParams] key that a Config field renders,
-// a key SQLite would read as a different one, and a pragma set twice — by
-// pragmas and params, or twice within params — so each setting has one
-// source. The driver orders the pragmas it runs, so a pragma set twice would
-// take either value.
+// a key SQLite would read as a different one, and a setting made twice, so
+// each has one source: a pragma set by pragmas and params, or twice within
+// params; any other key with more than one value; and _loc next to the
+// _timezone it is an alias of. The driver orders the pragmas it runs, so a
+// pragma set twice would take either value; of a repeated parameter it reads
+// only the first, and it drops _loc when _timezone is there.
 func checkURIParams(params url.Values, pragmas Pragmas) error {
 	keys := make([]string, 0, len(params))
 	for k := range params {
@@ -462,6 +464,9 @@ func checkURIParams(params url.Values, pragmas Pragmas) error {
 		if field, ok := fieldURIParams[k]; ok {
 			return fmt.Errorf("sqlite: Config.URIParams sets %s; use Config.%s", k, field)
 		}
+		if k != FlagPragma && len(params[k]) > 1 {
+			return fmt.Errorf("sqlite: Config.URIParams sets %s more than once", k)
+		}
 		var names []string
 		if spec, ok := shorthandPragmas[k]; ok {
 			names = append(names, spec.name)
@@ -483,6 +488,9 @@ func checkURIParams(params url.Values, pragmas Pragmas) error {
 			}
 			fromParams[key] = true
 		}
+	}
+	if len(params[FlagLoc]) > 0 && len(params[FlagTimezone]) > 0 {
+		return fmt.Errorf("sqlite: Config.URIParams sets both %s and %s, which are the same setting", FlagLoc, FlagTimezone)
 	}
 	return nil
 }

@@ -79,7 +79,7 @@ db, _ := sqlite.Open(ctx, sqlite.Config{Path: "myapp.db", Pragmas: sqlite.Recomm
 
 ### Other driver parameters
 
-`Config.URIParams` carries the [DSN flags](../reference/dsn-flags.md) `Config` has no field for (`_timezone`, `_time_format`, `_strict`, `immutable`, extra `_pragma` values, …). They are rendered into the DSN as written and validated by the driver when it opens a connection. `Open` rejects `mode`, `cache`, `vfs` and `_txlock` there (set the field instead), and a pragma that `Config.Pragmas` also sets or that `URIParams` sets twice, since the driver would apply either value. `Config.Validate` runs the same checks without opening; `gorm.OpenConfig` runs it too. `vault.Open` also rejects the pragmas the vault applies itself (`page_size`, `mmap_size`, `journal_mode`, `auto_vacuum`, `busy_timeout`): set those through `Config.Pragmas`.
+`Config.URIParams` carries the [DSN flags](../reference/dsn-flags.md) `Config` has no field for (`_timezone`, `_time_format`, `_strict`, `immutable`, extra `_pragma` values, …). They are rendered into the DSN as written and validated by the driver when it opens a connection. `Open` rejects `mode`, `cache`, `vfs` and `_txlock` there (set the field instead), and any setting made twice: a pragma that `Config.Pragmas` also sets or that `URIParams` sets twice, any other key with more than one value, and `_loc` together with `_timezone` (two names for one setting). `Config.Validate` runs the same checks without opening; `gorm.OpenConfig` runs it too. `vault.Open` also rejects the pragmas the vault applies itself (`page_size`, `mmap_size`, `journal_mode`, `auto_vacuum`, `busy_timeout`): set those through `Config.Pragmas`.
 
 ```go
 db, _ := sqlite.Open(ctx, sqlite.Config{

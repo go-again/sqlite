@@ -97,6 +97,14 @@ A call's context ends not just a running statement (via `sqlite3_interrupt`) but
 | Cancel landing before the statement's VM starts (e.g. while binding) — SQLite discards that interrupt | progress handler checks a canceled flag every 1000 VM steps during a cancelable call, sharing the slot with `SetProgressHandler`; the flag counts only during a cancelable call and is cleared when it ends, so it cannot interrupt a later call | `TestCanceledStopsStatementViaProgress`, `TestUserProgressHandlerSharesSlot`, `TestCancelDoesNotLeakIntoNextCall` |
 | Shared-cache table lock (`SQLITE_LOCKED_SHAREDCACHE`), where `busy_timeout` does not apply | `retry`'s unlock-notify wait is also woken by `context.AfterFunc`; BEGIN/COMMIT/ROLLBACK go through the statement path, so BEGIN waits instead of failing with 262 | `TestSharedCacheWaitEndsWithContext` |
 
+## `Config` validation — [`open_config.go`](../../open_config.go)
+
+| Rule | Test |
+|---|---|
+| `Config.URIParams` refuses a key with a field of its own, before anything is created | `TestOpenURIParamsRejectsFieldKeys` |
+| `Config.URIParams` refuses a pragma `Config.Pragmas` also sets, or one set twice in any spelling | `TestOpenURIParamsRejectsPragmaOverlap`, `TestConfigValidateURIParams` |
+| `Config.URIParams` refuses any other key with more than one value, and `_loc` together with `_timezone` | `TestConfigValidateURIParams` |
+
 ## Statement lifecycle & row scanning — [`conn.go`](../../conn.go), [`stmt.go`](../../stmt.go), [`rows.go`](../../rows.go), [`rows_go127.go`](../../rows_go127.go)
 
 | Behavior | Mechanism | Test |
