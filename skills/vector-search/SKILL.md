@@ -35,4 +35,4 @@ hits, _ := tbl.KNNSlice(ctx, query, 5) // non-streaming
 - **Metadata/partition columns reject NULL** (only auxiliary columns allow NULL). Plain `tbl.Insert` only works on tables with no extra columns or aux-only.
 - **KNN inside a `gorm.Transaction` is not supported** — run KNN outside the transaction.
 
-For gorm models, use the tag-driven sidecar (`vec:"dim=N;metric=cosine"`) — see the `gorm` skill. To combine with keyword search, see `hybrid-search`. Full reference: [`docs/guides/vector-search.md`](../../docs/guides/vector-search.md).
+With gorm, build the table over the `*sql.DB` from `gormDB.DB()` — see [`gorm/examples/vec`](../../gorm/examples/vec/main.go). To combine with keyword search, see `hybrid-search`. Full reference: [`docs/guides/vector-search.md`](../../docs/guides/vector-search.md).

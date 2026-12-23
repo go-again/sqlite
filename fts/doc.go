@@ -35,7 +35,9 @@
 // [Index.IntegrityCheck], [Index.DeleteAll] (contentless / external-content),
 // and [Index.SetRank] (default rank function). The query builder adds
 // [ColumnSet] (`{a b} : query`) and [InitialToken] (`^token`) alongside Term /
-// Phrase / Prefix / And / Or / Not / Near / Column.
+// Phrase / Prefix / And / Or / Not / Near / Column. Every builder but [Raw]
+// double-quotes the text and column names it is given, so user input cannot
+// change the shape of the query.
 //
 // # Quick start
 //
