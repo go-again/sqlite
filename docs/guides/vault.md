@@ -140,7 +140,7 @@ Anything built on a `*sqlite.DB` inherits the container transparently — includ
 
 ## Format version
 
-`vault.Open` reads one version of the container format, the one it writes, and refuses a file in any other with `unsupported container version`. Before moving to a release that changes the format, export the database with the release that wrote it and copy its contents into a new container afterwards. `sqlite.Serialize` returns it as an ordinary SQLite file, held in memory and **unencrypted**.
+`vault.Open` reads one version of the container format, the one it writes, and refuses a file in any other with `unsupported container version`. Before moving to a release that changes the format, export the database with the release that wrote it and copy its contents into a new container afterwards. `sqlite.Serialize` returns it as an ordinary SQLite file, held in memory and **unencrypted**. To import it, write it to a file, open that with `sqlite.Open` and the new container with `vault.Open` and the same `Options.PageSize`, and copy one into the other with `(*sqlite.Conn).Backup`.
 
 ## Module and reference
 
