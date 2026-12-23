@@ -36,9 +36,9 @@ Underlying FTS5 docs: https://www.sqlite.org/fts5.html
 
 | Option | Status | Test | Notes |
 |---|---|---|---|
-| `tokenize='unicode61 ...'` | ✓ typed | `TestTokenizer_Unicode61_RemoveDiacritics` | `Unicode61{RemoveDiacritics, Categories, Tokenchars, Separators}`. |
-| `tokenize='ascii ...'` | ✓ typed | `TestTokenizer_Ascii` | `Ascii{Tokenchars, Separators}`. |
-| `tokenize='porter ...'` | ✓ typed | `TestTokenizer_Porter` | `Porter{Base Tokenizer}` — wraps any base tokenizer. |
+| `tokenize='unicode61 ...'` | ✓ typed | `TestTokenizer_Unicode61_RemoveDiacritics`, `TestTokenizer_OptionsTakeEffect` | `Unicode61{RemoveDiacritics, Categories, Tokenchars, Separators}`. |
+| `tokenize='ascii ...'` | ✓ typed | `TestTokenizer_Ascii`, `TestTokenizer_OptionsTakeEffect` | `Ascii{Tokenchars, Separators}`. |
+| `tokenize='porter ...'` | ✓ typed | `TestTokenizer_Porter`, `TestTokenizer_OptionsTakeEffect` | `Porter{Base Tokenizer}` — wraps any base tokenizer. |
 | `tokenize='trigram ...'` | ✓ typed | `TestTokenizer_Trigram` | `Trigram{CaseSensitive}`. |
 | Custom Go tokenizer | ✓ raw | `TestRegisterFTS5Tokenizer` (root pkg) | `(*sqlite.Conn).RegisterFTS5Tokenizer(name, factory)` registers a Go `FTS5Tokenizer` via the `fts5_api` `xCreateTokenizer` handshake; reference it as `tokenize='name'`. Per-connection (pin the pool). No other pure-Go driver offers this. |
 | `prefix='2 3 4'` | ✓ typed | covered transitively via `Options.Prefix` | Pre-computes prefix-match indexes for the listed lengths. |

@@ -120,21 +120,22 @@ func (tg Trigram) encode() string {
 	return "'trigram'"
 }
 
-// quoteFTSArg escapes a string for inclusion as a quoted argument inside an
-// FTS5 tokenize= option. FTS5 wraps tokenizer args in single quotes; nested
-// double-quotes are used to delimit per-arg values that contain spaces or
-// punctuation. We always use double-quotes for nested values and escape any
-// embedded double-quote by doubling it (SQL convention).
+// quoteFTSArg quotes a tokenizer argument for the spec inside an FTS5
+// tokenize= option. FTS5 splits that spec into arguments itself and accepts
+// only single quotes there (a double-quoted argument is a parse error in the
+// tokenize directive), so the value is single-quoted with any embedded single
+// quote doubled. [wrapTokenize] then doubles every single quote again for the
+// SQL literal around the whole spec.
 func quoteFTSArg(s string) string {
-	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
 // wrapTokenize renders an assembled FTS5 tokenizer spec as the SQL single-
 // quoted string literal the tokenize= option requires. It doubles any
 // embedded single quote so a quote inside a caller-supplied tokenchars /
 // separators / categories value cannot terminate the literal early — the
-// string-literal breakout this closes. quoteFTSArg only handles the inner
-// double-quote delimiter; this handles the outer one.
+// string-literal breakout this closes. quoteFTSArg handles the quoting FTS5
+// reads inside the spec; this handles the SQL literal around it.
 func wrapTokenize(spec string) string {
 	return "'" + strings.ReplaceAll(spec, "'", "''") + "'"
 }
