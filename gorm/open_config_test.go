@@ -3,6 +3,7 @@ package sqlite_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -225,9 +226,27 @@ func TestOpenConfig_URIParamsChecked(t *testing.T) {
 				db.Close()
 				t.Fatal("OpenConfig accepted a URIParams entry sqlite.Open refuses")
 			}
-			if !strings.Contains(err.Error(), "URIParams") {
-				t.Fatalf("err = %v, want the URIParams check", err)
+			// Returned as sqlite.Config.Validate reports it, with no second
+			// package prefix in front.
+			if want := cfg.Validate(); want == nil || err.Error() != want.Error() {
+				t.Fatalf("err = %v, want Config.Validate's %v", err, want)
 			}
 		})
+	}
+}
+
+// TestOpenConfig_InvalidPragmaMatchable: an invalid pragma fails with an error
+// that matches sqlite.ErrInvalidPragma.
+func TestOpenConfig_InvalidPragmaMatchable(t *testing.T) {
+	db, err := sqlitegorm.OpenConfig(sqlite.Config{
+		Path:    filepath.Join(t.TempDir(), "x.db"),
+		Pragmas: sqlite.Pragmas{Synchronous: "bogus"},
+	})
+	if err == nil {
+		db.Close()
+		t.Fatal("OpenConfig accepted an invalid pragma")
+	}
+	if !errors.Is(err, sqlite.ErrInvalidPragma) {
+		t.Fatalf("err = %v, want one matching ErrInvalidPragma", err)
 	}
 }

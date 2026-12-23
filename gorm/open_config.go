@@ -53,7 +53,7 @@ func OpenConfig(cfg rootsqlite.Config, gormCfg ...*gorm.Config) (*DB, error) {
 	// Open refuses (a URIParams entry clashing with a field, say) is refused
 	// here too rather than rendered into an ambiguous DSN.
 	if err := cfg.Validate(); err != nil {
-		return nil, fmt.Errorf("sqlitegorm: %w", err)
+		return nil, err
 	}
 
 	// Build the DSN through the root package so PRAGMAs ride via `_pragma=`

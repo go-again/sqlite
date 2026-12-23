@@ -131,6 +131,7 @@ Optional interface. Activated when gorm needs nested transactions.
 |---|---|
 | A query after `(*DB).Close` returns `database/sql`'s closed error; `Close` is idempotent | `TestUseAfterClose` |
 | `Close` is safe for concurrent use, also through copies of the struct | `TestCloseConcurrent` |
+| A `Config` that `sqlite.Open` refuses is refused with `Config.Validate`'s error as is, matching `sqlite.ErrInvalidPragma` for a bad pragma | `TestOpenConfig_URIParamsChecked`, `TestOpenConfig_InvalidPragmaMatchable` |
 
 ## Verification recipe
 
