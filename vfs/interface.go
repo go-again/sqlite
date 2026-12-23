@@ -57,17 +57,22 @@ type VFS interface {
 // sees memory that outlives the call: ReadAt is handed a fresh slice to
 // fill, WriteAt a fresh copy of the page to store.
 //
-// ReadAt follows the [io.ReaderAt] contract with one SQLite nuance: a
-// read past end-of-file must return the bytes available plus a short
-// count and io.EOF (or a [VFSError]); the dispatcher zero-fills the
-// remainder of SQLite's buffer and reports SQLITE_IOERR_SHORT_READ,
-// exactly as the native os VFS does. WriteAt follows [io.WriterAt].
+// ReadAt follows the [io.ReaderAt] contract. A read past end-of-file
+// returns the bytes available and io.EOF — the value itself, not an error
+// wrapping it. The dispatcher then zero-fills the remainder of SQLite's buffer
+// and reports SQLITE_IOERR_SHORT_READ, which SQLite takes to mean that the file
+// ends there. (A [VFSError] with that code, or a short count with a nil error,
+// means the same.) Any other error fails the read, however many bytes came with
+// it: it reaches SQLite as SQLITE_IOERR_READ, or as the code of a [VFSError],
+// and never as zeros. So a ReadAt that cannot deliver bytes the file does have
+// must not return io.EOF: SQLite would take the missing bytes for a fresh
+// database or an empty journal. WriteAt follows [io.WriterAt].
 //
 // Embed [NoLock] to satisfy Lock/Unlock/CheckReservedLock with
 // accept-everything semantics — correct for any single-process or
 // exclusive-access backend (what memdb effectively does).
 type File interface {
-	io.ReaderAt // ReadAt(p, off): short read past EOF → zero-fill + SHORT_READ
+	io.ReaderAt // ReadAt(p, off): io.EOF past the end → zero-fill + SHORT_READ; any other error fails the read
 	io.WriterAt // WriteAt(p, off)
 
 	// Truncate resizes the file to exactly size bytes.

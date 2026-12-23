@@ -14,6 +14,8 @@ Typed `(*Conn)` / `(*Stmt)` methods that bind SQLite C-API surface beyond the `d
 | `(*Stmt).Explain` / `IsExplain` | `sqlite3_stmt_explain` / `_isexplain` | flip a prepared stmt to EXPLAIN / EXPLAIN QUERY PLAN at runtime (no re-prepare, params carry over) and read the current mode | `TestStmtExplain` |
 | `(*Conn).Filename` | `sqlite3_db_filename` | on-disk path of a schema ("" for in-memory/temp) | `TestConn_FilenameAndAutoCommit` |
 | `(*Conn).AutoCommit` | `sqlite3_get_autocommit` | true at rest, false inside a transaction | `TestConn_FilenameAndAutoCommit` |
+| `errors.Is` on `*Error` with a sentinel exposing `ExtendedCode() int` | — | matches by extended code; how `vault.ErrTampered` matches a query's error | `TestErrorIsExtendedCodeSentinel` |
+| Extended code of a failed `sqlite3_open_v2` | `sqlite3_extended_errcode` | a read error while opening keeps its extended code | `TestUserVFS_ReadFailure` (`vfs`), `TestDamagedPage` (`vfs/vault`) |
 | `(*Conn).ErrorOffset` | `sqlite3_error_offset` | byte offset of the last parse error's token (-1 if none) | `TestConn_ErrorOffset` |
 | `(*Conn).CacheFlush` | `sqlite3_db_cacheflush` | flush dirty pages mid-transaction (no PRAGMA equivalent) | `TestConn_CacheFlushAndFileControl` |
 | `(*Conn).SetFileControlInt` / `ResetCache` | `sqlite3_file_control` (int ops / `RESET_CACHE`) | generic int file-control escape hatch; drop page cache | `TestConn_CacheFlushAndFileControl` |

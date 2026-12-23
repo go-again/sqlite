@@ -1091,7 +1091,9 @@ func (c *conn) openV2(name, vfsName string, flags int32) (uintptr, error) {
 		// be closed to avoid leaking resources.
 		var err error
 		if dbh != 0 {
-			err = errstrForDB(c.tls, rc, dbh)
+			// Opening already reads the file header, but extended result codes
+			// are not on yet, so rc is only the primary code of a failed read.
+			err = errstrForDB(c.tls, sqlite3.Xsqlite3_extended_errcode(c.tls, dbh), dbh)
 			sqlite3.Xsqlite3_close_v2(c.tls, dbh)
 		} else {
 			err = c.errstr(rc)
@@ -1135,7 +1137,7 @@ func errstrForDB(tls *libc.TLS, rc int32, db uintptr) error {
 	pStr := sqlite3.Xsqlite3_errstr(tls, rc)
 	str := libc.GoString(pStr)
 	var s string
-	if rc == sqlite3.SQLITE_BUSY {
+	if rc&0xff == sqlite3.SQLITE_BUSY { // rc may be an extended code (openV2)
 		s = " (SQLITE_BUSY)"
 	}
 	if db == 0 {

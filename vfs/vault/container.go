@@ -28,6 +28,7 @@ import (
 	"io"
 	"sync"
 
+	sqlite "gosqlite.org"
 	"gosqlite.org/crypto/keyring"
 	"gosqlite.org/vfs"
 	"gosqlite.org/vfs/crypto"
@@ -386,10 +387,19 @@ func (c *container) readVerifyDecrypt(buf []byte, checksum uint32, tweak uint64,
 	return true
 }
 
+// corruptPage reports a slot whose bytes are not the ones its directory entry
+// describes, as SQLITE_IOERR_DATA — the code SQLite's checksum VFS uses.
+func corruptPage(pageNo uint64, why error) error {
+	return &vfs.VFSError{Code: sqlite.SQLITE_IOERR_DATA, Err: fmt.Errorf("vault: page %d slot %w", pageNo, why)}
+}
+
+var errSlotChecksum = errors.New("checksum mismatch (corruption)")
+
 // loadPageInto fills dst (which must be exactly pageSize) with a logical page,
-// zero-filling if the page is sparse (never written). It verifies the slot
-// checksum and bounds decompression to the page size. The caller holds c.mu
-// (R or W).
+// zero-filling if the page is sparse (never written). It verifies the slot —
+// its hash in authenticated mode, failing with [ErrTampered] as
+// SQLITE_IOERR_AUTH, and its checksum — and bounds decompression to the page
+// size. The caller holds c.mu (R or W).
 func (c *container) loadPageInto(dst []byte, pageNo uint64) error {
 	if pageNo >= uint64(len(c.dir)) {
 		clear(dst)
@@ -413,10 +423,10 @@ func (c *container) loadPageInto(dst []byte, pageNo uint64) error {
 			return fmt.Errorf("vault: read page %d slot: %w", pageNo, err)
 		}
 		if c.authenticated && slotHash(extent) != e.hash {
-			return fmt.Errorf("vault: page %d slot authentication failed (tampered)", pageNo)
+			return &vfs.VFSError{Code: sqlite.SQLITE_IOERR_AUTH, Err: fmt.Errorf("vault: page %d slot authentication failed: %w", pageNo, ErrTampered)}
 		}
 		if !c.readVerifyDecrypt(extent, e.checksum, pageNo, domainPageData) {
-			return fmt.Errorf("vault: page %d slot checksum mismatch (corruption)", pageNo)
+			return corruptPage(pageNo, errSlotChecksum)
 		}
 		stored = extent[:e.storedLen]
 	} else {
@@ -425,7 +435,7 @@ func (c *container) loadPageInto(dst []byte, pageNo uint64) error {
 			return fmt.Errorf("vault: read page %d slot: %w", pageNo, err)
 		}
 		if crc32.Checksum(stored, crc32C) != e.checksum {
-			return fmt.Errorf("vault: page %d slot checksum mismatch (corruption)", pageNo)
+			return corruptPage(pageNo, errSlotChecksum)
 		}
 	}
 	if e.flags&dirFlagVerbatim != 0 {
@@ -433,7 +443,7 @@ func (c *container) loadPageInto(dst []byte, pageNo uint64) error {
 		return nil
 	}
 	if err := decodePage(dst, stored); err != nil {
-		return fmt.Errorf("vault: decode page %d: %w", pageNo, err)
+		return corruptPage(pageNo, fmt.Errorf("does not decode: %w", err))
 	}
 	return nil
 }

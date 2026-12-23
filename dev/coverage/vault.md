@@ -13,6 +13,8 @@
 |---|---|---|---|
 | All four combinations round-trip (plain / compress-only / encrypt-only / both) | ✓ typed | `TestMatrix` | Table-driven over the 2×2; each writes, closes, reopens, reads back, and `integrity_check == ok`. |
 | On-disk codec/enc bytes match the options | ✓ typed | `TestMatrix` | Superblock `codec` byte is raw (0) unless `Level` is set; `enc` byte is 0 unless a key/recipients are set. |
+| Corrupt page without authentication → `SQLITE_IOERR_DATA` | ✓ typed | `TestDamagedPage` | Plain, compressed and encrypted containers, at open and at query; it does not match `ErrTampered`. |
+| Superblock that cannot be read → the open fails | ✓ typed | `TestUnreadableSuperblock` | It may be the newest; passing over it would open the commit before. |
 | Encrypted bytes carry no plaintext | ✓ typed | `TestMatrix` | A scan of the at-rest file finds no seeded plaintext when encryption is on. |
 | `CompressionNone` (zero value) stores pages raw | ✓ typed | `TestMatrix`, `TestLiveRoundTrip` | Default is no compression; a level must be set to compress. Decoding auto-detects, so raw and compressed pages coexist across reopen. |
 
@@ -100,6 +102,9 @@
 | Symmetric: requires encryption | ✓ typed | `TestSymmetricAuthRequiresKey` | `Authenticate` without a key/recipients has no secret to key the MAC → rejected at open. |
 | Symmetric: downgrade rejected | ✓ typed | `TestSymmetricAuthDowngradeRejected` | A non-authenticated container cannot be opened as authenticated (a key holder cannot strip integrity). |
 | Symmetric: tampered directory → `ErrTampered` | ✓ typed | `TestSymmetricAuthDirectoryTamper` | Flipping a byte in the on-disk directory makes reopen fail (the directory no longer matches the MAC'd `dirHash`). |
+| Tampered page → `ErrTampered`, at open or at query | ✓ typed | `TestDamagedPage` | The first page fails the open, a later one the query that reads it, as `SQLITE_IOERR_AUTH`; `errors.Is` matches `ErrTampered` on both, for the symmetric and writer-signed flavours. |
+| Tampered directory found by a later pooled connection → `ErrTampered` | ✓ typed | `TestTamperedReloadByPool` | The container is reloaded once every connection has closed; that open's error has only the result code to match by. |
+| Tampered page → `ErrTampered` from `Compact`, `CompactLogical`, `Snapshot` | ✓ typed | `TestDamagedPageOffline` | The source file is left unchanged. |
 | Writer-signed: read-only recipients | ✓ typed | `TestAuthenticatedReadOnly`, `TestAuthenticatedTamperRejected` | `Options.Writers`+`WriteAs` sign each commit (per-slot crypto hash + signed superblock extension); a recipient without a writer identity reads but is refused writes (`ErrReadOnlyRecipient`); the wrong master or a tampered directory/slot is rejected. |
 | Writer-signed: downgrade rejected | ✓ typed | `TestAuthDowngradeRejected` | An authenticated container opened by a reader who does not require auth is still verified; stripping the authenticated flag is rejected. |
 | Writer-signed: authenticated commit crash-safety | ✓ typed | `TestAuthCommitCrash` | A crash at every commit step of a writer-signed container reopens — signature verifying — to the previous or new committed generation, never torn. |

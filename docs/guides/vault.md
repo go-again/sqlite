@@ -54,7 +54,7 @@ key, _ := crypto.DeriveKey(passphrase, salt, crypto.Adiantum)
 db, _ := vault.Open(ctx, sqlite.Config{Path: "app.db"}, vault.Options{Key: key})
 ```
 
-Each compressed block, the page directory, and the transient journal/WAL are encrypted. Outside authenticated mode (below) the guarantee is **confidentiality at rest only**, like `vfs/crypto`: no integrity tag, so the container checksums catch accidental corruption but not deliberate tampering, and a passive attacker still learns the container geometry and per-page compressed sizes. `vault.OpenSnapshot` does **not** encrypt — use live `vault.Open` with a `Key` for an encrypted database.
+Each compressed block, the page directory, and the transient journal/WAL are encrypted. Outside authenticated mode (below) the guarantee is **confidentiality at rest only**, like `vfs/crypto`: no integrity tag, so the container checksums catch accidental corruption (reading a corrupt page fails with `SQLITE_IOERR_DATA`) but not deliberate tampering, and a passive attacker still learns the container geometry and per-page compressed sizes. `vault.OpenSnapshot` does **not** encrypt — use live `vault.Open` with a `Key` for an encrypted database.
 
 ### Several recipients, no shared secret
 
@@ -89,7 +89,7 @@ Change the membership on a **closed** database two ways: `vault.Rewrap` re-wraps
 
 ## Tamper-evidence and rollback resistance
 
-By default encryption gives confidentiality only — a tampered or rolled-back container still opens. Authenticated mode adds integrity: every commit carries a keyed proof over the committed state and each slot a hash, so a modified, truncated, or partially-rolled-back container fails to open with `vault.ErrTampered`. There are two flavors, by who the attacker is:
+By default encryption gives confidentiality only — a tampered or rolled-back container still opens. Authenticated mode adds integrity: every commit carries a keyed proof over the committed state and each slot a hash, so a modified, truncated, or partially-rolled-back container fails with `vault.ErrTampered`. Opening checks the root, the directory and the first page; every other page is checked when it is read, so damage there fails the query that reaches it. `errors.Is(err, vault.ErrTampered)` matches in both places. There are two flavors, by who the attacker is:
 
 - **`Options.Authenticate`** (symmetric) — the root proof is an HMAC keyed from the data key, so any key holder both writes and verifies. It protects against an attacker **without** the key and needs no extra keys (just `Key` or `Recipients`).
 - **`Options.Writers`** (ed25519, requires `Masters`) — every commit is signed by a writer, so a holder of the read key who is not a writer cannot forge a write others accept. This is the asymmetric flavor, for read-only recipients.

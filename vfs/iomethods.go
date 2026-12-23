@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"io"
 	"unsafe"
 
 	"modernc.org/libc"
@@ -68,10 +69,8 @@ func xCloseTrampoline(_ *libc.TLS, pFile uintptr) int32 {
 }
 
 // xRead fills SQLite's C buffer via a fresh Go slice handed to
-// File.ReadAt (never aliasing C memory into Go past the call). A read
-// that comes up short past EOF zero-fills the tail and reports
-// SHORT_READ — the contract SQLite relies on to detect a freshly
-// created or extended database file.
+// File.ReadAt (never aliasing C memory into Go past the call). The part of the
+// buffer a read did not reach is zeroed; [readCode] decides what the read reports.
 func xReadTrampoline(_ *libc.TLS, pFile, buf uintptr, amt int32, off sqlite3.Tsqlite3_int64) int32 {
 	of := fileFor(pFile)
 	if of == nil {
@@ -87,16 +86,26 @@ func xReadTrampoline(_ *libc.TLS, pFile, buf uintptr, amt int32, off sqlite3.Tsq
 	}
 	dst := unsafe.Slice((*byte)(unsafe.Pointer(buf)), int(amt))
 	copy(dst, p[:n])
-	if n < int(amt) {
-		for i := n; i < int(amt); i++ {
-			dst[i] = 0
-		}
+	clear(dst[n:])
+	return readCode(n, int(amt), err)
+}
+
+// readCode is the result code for a ReadAt that returned n of amt bytes and err.
+// SQLITE_IOERR_SHORT_READ tells SQLite "the file ends here, the rest is zeros" —
+// how it recognizes a fresh database, or an empty journal with nothing to roll
+// back — so only the end of the file may report it, never a read that failed.
+//
+// The end of the file is io.EOF itself, as [io.ReaderAt] has it. A wrapped io.EOF
+// is a failure: some layer below the File ran out of data it expected.
+func readCode(n, amt int, err error) int32 {
+	if err == io.EOF {
+		err = nil
+	}
+	rc := codeOf(err, sqlite3.SQLITE_IOERR_READ)
+	if rc == sqlite3.SQLITE_OK && n < amt {
 		return sqlite3.SQLITE_IOERR_SHORT_READ
 	}
-	if err != nil {
-		return codeOf(err, sqlite3.SQLITE_IOERR_READ)
-	}
-	return sqlite3.SQLITE_OK
+	return rc
 }
 
 // xWrite copies SQLite's C buffer into a fresh Go slice before handing

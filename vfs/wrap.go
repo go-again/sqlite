@@ -2,7 +2,6 @@ package vfs
 
 import (
 	"context"
-	"errors"
 	"io"
 	"log/slog"
 	"time"
@@ -152,8 +151,9 @@ func (r *slogRecorder) OnSync(name string, dur time.Duration, err error) {
 func (r *slogRecorder) emit(msg, name string, off int64, n int, dur time.Duration, err error, extra ...slog.Attr) {
 	level := slog.LevelDebug
 	// io.EOF is SQLite's expected short-read signal (fires on every
-	// fresh DB open); Warn-level there would flood normal startup logs.
-	if err != nil && !errors.Is(err, io.EOF) {
+	// fresh DB open); Warn-level there would flood normal startup logs. A
+	// wrapped io.EOF is a failed read (see [File]), so it warns.
+	if err != nil && err != io.EOF {
 		level = slog.LevelWarn
 	}
 	ctx := context.Background()

@@ -125,6 +125,11 @@ func (v *VFS) Open(name string, flags vfs.OpenFlags) (vfs.File, vfs.OpenFlags, e
 			v.cipherMu.Lock()
 			v.mainOpenErr = err
 			v.cipherMu.Unlock()
+			if errors.Is(err, ErrTampered) {
+				// A connection the pool opens later reports only the result code, so
+				// give it the one [ErrTampered] matches.
+				err = &vfs.VFSError{Code: sqlite.SQLITE_IOERR_AUTH, Err: err}
+			}
 			return nil, 0, err
 		}
 		// Cache the resolved data-key cipher so the journal/WAL pass-through files
@@ -432,12 +437,20 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 	// fixed-location once the block size is known, so ping-pong recovery does
 	// not depend on A being intact (for the common default-block-size case, B is
 	// found even when A is corrupt).
-	sbA := readSuperblockAt(back, 0)
+	sbA, err := readSuperblockAt(back, 0)
+	if err != nil {
+		_ = back.Close()
+		return nil, err
+	}
 	bs := cfgBlockSize
 	if a, e := parseSuperblock(sbA); e == nil {
 		bs = uint64(a.blockSize)
 	}
-	sbB := readSuperblockAt(back, int64(bs))
+	sbB, err := readSuperblockAt(back, int64(bs))
+	if err != nil {
+		_ = back.Close()
+		return nil, err
+	}
 
 	sb, slot, err := pickSuperblockSlot(sbA, sbB)
 	if err != nil {
@@ -629,13 +642,17 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 	return c, nil
 }
 
-// readSuperblockAt reads the superblock at byte offset off, tolerating a
-// short/absent read (the alternate copy may not have been written yet) by
-// leaving the unread bytes zero — which parses as an invalid superblock.
-func readSuperblockAt(back backing, off int64) []byte {
+// readSuperblockAt reads the superblock at byte offset off, tolerating the end of
+// the file (the alternate copy may not have been written yet) by leaving the unread
+// bytes zero — which parses as an invalid superblock. Any other error is returned:
+// a copy that cannot be read may be the newest, and passing over it would quietly
+// open the commit before.
+func readSuperblockAt(back backing, off int64) ([]byte, error) {
 	buf := make([]byte, superblockSize)
-	_, _ = back.ReadAt(buf, off)
-	return buf
+	if _, err := back.ReadAt(buf, off); err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("vault: read superblock: %w", err)
+	}
+	return buf, nil
 }
 
 // fileBacking adapts *os.File to the backing interface.

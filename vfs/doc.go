@@ -57,7 +57,9 @@
 // CheckReservedLock to it.
 // Return a [VFSError] from any method to surface a specific SQLITE_*
 // result code (e.g. SQLITE_READONLY, SQLITE_BUSY); a plain error becomes
-// SQLITE_IOERR. The generic dispatcher copies every buffer at the C
+// the operation's SQLITE_IOERR_* code. Only io.EOF from ReadAt means "the file
+// ends here"; every other ReadAt error fails the read ([File] has the contract).
+// The generic dispatcher copies every buffer at the C
 // boundary, delegates wall-clock/sleep/randomness to the platform VFS,
 // and recovers the implementation through the same token-registry
 // machinery (internal/cabi) that backs the built-in vfs/memdb and

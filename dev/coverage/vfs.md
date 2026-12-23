@@ -64,6 +64,19 @@ The reference `refMemVFS` in `vfs/interface_test.go` is a complete writable in-m
 
 This is the from-scratch path; the wrap-and-forward sub-packages below (crypto/cksm) layer over an existing VFS instead and keep their bespoke trampolines.
 
+## Read errors
+
+Only the end of a file lets SQLite see zeros past the last byte (`SQLITE_IOERR_SHORT_READ`): `io.EOF`, a `VFSError` with that code, or a short count with no error. Every other `ReadAt` error reaches SQLite as an error.
+
+| Case | Behavior | Test |
+|---|---|---|
+| Read fails mid-file: a plain error, one with some bytes delivered, a wrapped `io.EOF`, `io.ErrUnexpectedEOF`, a `VFSError` with or without a code | the statement (or the open, for the first page) fails with `SQLITE_IOERR_READ` or the `VFSError`'s code | `TestUserVFS_ReadFailure` |
+| End of file reported as `io.EOF`, as `io.EOF` with a full read, as `VFSError{SQLITE_IOERR_SHORT_READ}`, or as a short count alone | zero-filled; create, rollback and reopen work | `TestUserVFS_EndOfFile` |
+| Hot rollback journal that can't be read | recovery fails with `SQLITE_IOERR_READ` and the journal is kept, then rolled back once readable | `TestUserVFS_JournalReadFailure` |
+| WAL that can't be read during recovery | the query fails with `SQLITE_IOERR_READ`; the committed data is there once it can | `TestUserVFS_WALReadFailure` |
+| `vfs.New` over an empty file, whose `fs.FS` answers a read past the end with `fs.ErrInvalid` | opens as an empty database | `TestVFS_NewEmptyFile` |
+| `vfs.New` over files with only `Read` and `Seek` | a file that ends early is not a failed read; one that breaks off early is | `TestVFS_NewSeekOnlyFiles` |
+
 ## Close safety
 
 Every VFS here — `vfs.Register`/`Unregister`, `vfs.New`/`NewReader`, cksm, crypto, memdb, mvcc, vault — refuses to close with an error wrapping `vfs.ErrInUse` while it is visibly in use, and a closed VFS's C struct, name and method table are never freed, so a user the check cannot see gets an error instead of reading freed memory. Mechanism: [`internal/cabi/vfsuse.go`](../../internal/cabi/vfsuse.go) (per-name user count, `UnregisterIfUnused`, `AcquireRegisteredVFS`, `OpenGuard`); the driver counts each connection under the VFS it actually opened on.

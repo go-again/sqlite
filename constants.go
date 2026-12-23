@@ -76,6 +76,13 @@ const (
 	SQLITE_CONSTRAINT_ROWID      = sqlite3.SQLITE_CONSTRAINT_ROWID
 )
 
+// Extended codes of a read the VFS refused or failed.
+const (
+	SQLITE_IOERR_READ = sqlite3.SQLITE_IOERR_READ // the read itself failed
+	SQLITE_IOERR_AUTH = sqlite3.SQLITE_IOERR_AUTH // the page failed authentication (vfs/vault)
+	SQLITE_IOERR_DATA = sqlite3.SQLITE_IOERR_DATA // the page failed its checksum (vfs/cksm, vfs/vault)
+)
+
 // Mattn-compatible error code aliases (mattn exposes these as ErrNo values).
 // Code that does `if err.Code() == sqlite.ErrConstraintUnique` continues to
 // work after switching imports.

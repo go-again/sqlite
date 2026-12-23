@@ -190,7 +190,20 @@ type roFile struct {
 	mu sync.Mutex
 }
 
+// ReadAt reads from the fs.FS file. Its error for a read that got everything up
+// to the end becomes io.EOF, whatever it was: embed and testing/fstest, for two,
+// answer a read that starts past the end with fs.ErrInvalid.
 func (f *roFile) ReadAt(p []byte, off int64) (int, error) {
+	n, err := f.readAt(p, off)
+	if err != nil && err != io.EOF {
+		if size, serr := f.Size(); serr == nil && off+int64(n) >= size {
+			return n, io.EOF
+		}
+	}
+	return n, err
+}
+
+func (f *roFile) readAt(p []byte, off int64) (int, error) {
 	if ra, ok := f.f.(io.ReaderAt); ok {
 		return ra.ReadAt(p, off)
 	}
@@ -203,7 +216,18 @@ func (f *roFile) ReadAt(p []byte, off int64) (int, error) {
 	if _, err := sk.Seek(off, io.SeekStart); err != nil {
 		return 0, err
 	}
-	return io.ReadFull(f.f, p)
+	// Not io.ReadFull: it reports the end of the file inside p as
+	// io.ErrUnexpectedEOF, the same as a source that broke off early. Here the
+	// first is the io.EOF a File returns and the second a failed read.
+	n := 0
+	for n < len(p) {
+		m, err := f.f.Read(p[n:])
+		n += m
+		if err != nil && n < len(p) {
+			return n, err
+		}
+	}
+	return n, nil
 }
 
 func (f *roFile) WriteAt([]byte, int64) (int, error) { return 0, Errno(sqlite3.SQLITE_READONLY) }

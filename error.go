@@ -37,7 +37,12 @@ func (e *Error) Code() int { return e.code & 0xff }
 func (e *Error) ExtendedCode() int { return e.code }
 
 // Is implements errors.Is. An Error matches another Error if their primary
-// codes match. It also matches a bare ErrNo or ErrNoExtended.
+// codes match. It also matches a bare ErrNo or ErrNoExtended, and any other
+// error with an ExtendedCode() int method that returns this error's extended
+// code. That last form lets a package give a result code its own sentinel: a VFS
+// can only hand SQLite a number, so the error a query returns never wraps the
+// VFS's own, but it still matches a sentinel that names the number
+// (gosqlite.org/vfs/vault's ErrTampered is one).
 func (e *Error) Is(target error) bool {
 	switch t := target.(type) {
 	case *Error:
@@ -46,6 +51,8 @@ func (e *Error) Is(target error) bool {
 		return e.Code() == int(t)
 	case ErrNoExtended:
 		return e.ExtendedCode() == int(t)
+	case interface{ ExtendedCode() int }:
+		return e.ExtendedCode() == t.ExtendedCode()
 	}
 	return false
 }
@@ -76,7 +83,9 @@ var (
 		sqlite3.SQLITE_IOERR | (16 << 8): "(SQLITE_IOERR_CLOSE)",
 		sqlite3.SQLITE_IOERR | (17 << 8): "(SQLITE_IOERR_DIR_CLOSE)",
 		sqlite3.SQLITE_IOERR | (2 << 8):  "(SQLITE_IOERR_SHORT_READ)",
+		sqlite3.SQLITE_IOERR | (28 << 8): "(SQLITE_IOERR_AUTH)",
 		sqlite3.SQLITE_IOERR | (3 << 8):  "(SQLITE_IOERR_WRITE)",
+		sqlite3.SQLITE_IOERR | (32 << 8): "(SQLITE_IOERR_DATA)",
 		sqlite3.SQLITE_IOERR | (4 << 8):  "(SQLITE_IOERR_FSYNC)",
 		sqlite3.SQLITE_IOERR | (5 << 8):  "(SQLITE_IOERR_DIR_FSYNC)",
 		sqlite3.SQLITE_IOERR | (6 << 8):  "(SQLITE_IOERR_TRUNCATE)",

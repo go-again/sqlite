@@ -133,7 +133,7 @@ type Options struct {
 	// Authenticate turns on tamper-evident storage with a symmetric root — without
 	// ed25519 Writers. Every commit carries an HMAC over the committed state (keyed
 	// by a key derived from the data key) and each slot a hash, so a modified or
-	// partially-rolled-back container fails to open with [ErrTampered]. Requires
+	// partially-rolled-back container fails with [ErrTampered]. Requires
 	// encryption (Key or Recipients), and protects against an attacker WITHOUT the
 	// key. It is tamper-evident, not anti-replay: a complete, self-consistent earlier
 	// committed image is still validly signed and opens — preventing a full rollback

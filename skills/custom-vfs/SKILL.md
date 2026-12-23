@@ -39,7 +39,7 @@ type File interface {
 ```
 
 - **Embed `vfs.NoLock`** in your File to get the lock trio for free — correct only for **single-connection** access (see the WAL caveat below; multi-connection WAL needs real locking).
-- **Errors:** return `&vfs.VFSError{Code: sqlite3.SQLITE_READONLY}` (or any `SQLITE_*`) for a specific code; a plain error becomes `SQLITE_IOERR`. A short read past EOF returns `io.EOF` (dispatcher zero-fills + reports SHORT_READ).
+- **Errors:** return `&vfs.VFSError{Code: sqlite3.SQLITE_READONLY}` (or any `SQLITE_*`) for a specific code; a plain error becomes the operation's `SQLITE_IOERR_*` code. A read past the end of the file returns the bytes available and `io.EOF` itself, unwrapped (dispatcher zero-fills + reports SHORT_READ). Any other `ReadAt` error fails the read, so never return `io.EOF` for bytes the file has but you could not fetch: SQLite would take them for a fresh database or an empty journal. `io.ReadFull` returns `io.ErrUnexpectedEOF` at the end of a file; translate it.
 - **Buffers are copied at the boundary** — a `File.ReadAt` is handed a fresh slice; don't alias it past the call.
 
 ## WAL

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 
+	sqlite "gosqlite.org"
 	"gosqlite.org/crypto/keyring"
 	"gosqlite.org/vfs/crypto"
 )
@@ -100,9 +101,25 @@ var ErrReadOnlyRecipient = errors.New("vault: read-only recipient; writes requir
 var errRoleMismatch = errors.New("vault: database already open under a different write role")
 
 // ErrTampered reports that an authenticated container failed its integrity check
-// on open — a slot, the directory, or the symmetric MAC'd root did not verify
-// (corruption or tampering). Test with [errors.Is].
-var ErrTampered = errors.New("vault: authenticated container failed integrity verification (tampered or corrupt)")
+// — a page, the directory, or the symmetric MAC'd root did not verify
+// (corruption or tampering). Damage to the directory or the root fails the open.
+// A damaged page fails whatever reads it: the open, for the first page, or a
+// later query. Test with [errors.Is], which matches in each case: a query's
+// error is a [sqlite.Error] carrying SQLITE_IOERR_AUTH, the code vault reports
+// for both, so a connection the pool opens later matches too.
+var ErrTampered error = tamperedError{}
+
+// tamperedError is the type of [ErrTampered]. SQLite passes on only the result
+// code of a failed page read, so the sentinel exposes that code for
+// [sqlite.Error.Is] to match.
+type tamperedError struct{}
+
+func (tamperedError) Error() string {
+	return "vault: authenticated container failed integrity verification (tampered or corrupt)"
+}
+
+// ExtendedCode is the SQLite result code of a page that failed authentication.
+func (tamperedError) ExtendedCode() int { return sqlite.SQLITE_IOERR_AUTH }
 
 // macKeyInfo domain-separates the data key when deriving the per-database MAC key
 // for symmetric authenticated mode. Bump the suffix on any breaking change.

@@ -181,8 +181,13 @@
 // container still opens (the checksums catch accidental corruption, not deliberate
 // edits). Authenticated mode adds integrity — every commit carries a keyed proof
 // over the committed state and each slot a hash, so a modified, truncated, or
-// partially-rolled-back container (one block old, the rest new) fails to open with
+// partially-rolled-back container (one block old, the rest new) fails with
 // [ErrTampered]. There are two flavors, by who the attacker is.
+//
+// Opening checks the root, the directory and the first page; every other page is
+// checked when it is read. So damage to one of those fails the query that reaches
+// it, not the open, and [errors.Is] matches [ErrTampered] on the query's error just
+// the same. (The SQLite result code there is SQLITE_IOERR_AUTH.)
 //
 // Set [Options.Authenticate] for the symmetric flavor: the root proof is an HMAC
 // keyed by a key derived from the data key, so any holder of the data key can both
@@ -229,7 +234,8 @@
 // the wrong raw key with [ErrWrongKey], and with no matching identity with
 // [ErrNoIdentity]. Outside authenticated mode the guarantee is confidentiality at
 // rest only: like vfs/crypto it adds no integrity tag, so the container checksums
-// catch accidental corruption but not deliberate tampering, and a passive attacker
+// catch accidental corruption (a read of a corrupt page fails with
+// SQLITE_IOERR_DATA) but not deliberate tampering, and a passive attacker
 // still learns the container geometry and per-page compressed sizes. The
 // snapshot [OpenSnapshot] does NOT encrypt — its working copy is plaintext on
 // disk — so use live [Open] with a Key for an encrypted database; for a shipped
