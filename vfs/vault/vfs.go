@@ -1201,10 +1201,12 @@ func checkLiveConfig(cfg sqlite.Config) error {
 	if err := requireOnDiskPath(cfg); err != nil {
 		return err
 	}
-	if err := cfg.Validate(); err != nil {
+	// vault's own rules first, so a pragma vault refuses, or one set twice that it
+	// applies itself, gets vault's reason rather than a generic one.
+	if err := checkExtra(cfg.Pragmas); err != nil {
 		return err
 	}
-	if err := checkExtra(cfg.Pragmas); err != nil {
+	if err := cfg.Validate(); err != nil {
 		return err
 	}
 	return checkURIPragmas(cfg.URIParams)
