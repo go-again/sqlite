@@ -36,7 +36,8 @@ Underlying FTS5 docs: https://www.sqlite.org/fts5.html
 
 | Option | Status | Test | Notes |
 |---|---|---|---|
-| `tokenize='unicode61 ...'` | ✓ typed | `TestTokenizer_Unicode61_RemoveDiacritics`, `TestTokenizer_OptionsTakeEffect` | `Unicode61{RemoveDiacritics, Categories, Tokenchars, Separators}`. |
+| `tokenize='unicode61 ...'` | ✓ typed | `TestTokenizer_Unicode61_RemoveDiacritics`, `TestTokenizer_OptionsTakeEffect` | `Unicode61{RemoveDiacritics, KeepDiacritics, Categories, Tokenchars, Separators}`. |
+| `remove_diacritics 0` (keep diacritics) | ✓ typed | `TestTokenizer_KeepDiacritics` | `Unicode61{KeepDiacritics: true}`; `RemoveDiacritics: 0` means FTS5's default (1), so it can't express this. `New` rejects a `RemoveDiacritics` outside 0-2 and one combined with `KeepDiacritics`. |
 | `tokenize='ascii ...'` | ✓ typed | `TestTokenizer_Ascii`, `TestTokenizer_OptionsTakeEffect` | `Ascii{Tokenchars, Separators}`. |
 | `tokenize='porter ...'` | ✓ typed | `TestTokenizer_Porter`, `TestTokenizer_OptionsTakeEffect` | `Porter{Base Tokenizer}` — wraps any base tokenizer. |
 | `tokenize='trigram ...'` | ✓ typed | `TestTokenizer_Trigram` | `Trigram{CaseSensitive}`. |
@@ -44,7 +45,7 @@ Underlying FTS5 docs: https://www.sqlite.org/fts5.html
 | `prefix='2 3 4'` | ✓ typed | covered transitively via `Options.Prefix` | Pre-computes prefix-match indexes for the listed lengths. |
 | `content='source_table'` (external content) | ✓ typed | `TestExternal_ContentTable` | `Options.External{ContentTable, ContentRowid}`. |
 | `content_rowid='col'` | ✓ typed | same | Maps the external rowid. |
-| External-content sync triggers (`SyncInsert\|SyncUpdate\|SyncDelete`) | ✓ typed | `TestExternal_SyncTriggers_Insert`, `_Update`, `_Delete`, `_PartialMode`, `_Idempotent` | `Options.External.SyncTriggers` auto-installs `CREATE TRIGGER IF NOT EXISTS` on the source table for the requested ops. Deterministic naming: `<source>_<fts>_{ai\|au\|ad}`. |
+| External-content sync triggers (`SyncInsert\|SyncUpdate\|SyncDelete`) | ✓ typed | `TestExternal_SyncTriggers_Insert`, `_Update`, `_Delete`, `_PartialMode`, `_Idempotent` | `Options.External.SyncTriggers` auto-installs `CREATE TRIGGER IF NOT EXISTS` on the source table for the requested ops. Deterministic naming: `<fts>_{ai\|au\|ad}`. |
 | `content=''` (contentless) | ✓ typed | `TestContentless_RowidsOnly` | `Options.Contentless = true`. |
 | `contentless_delete=1` | ✓ typed | `TestContentless_DeleteSupported` | `Options.ContentlessDelete = true`. |
 | `detail=full` (default) | ✓ typed | — | `Options.Detail = fts.DetailFull` or zero. |
@@ -72,15 +73,16 @@ The MATCH right-hand side. Our query builder lives in `fts/query.go`; direct str
 | Raw passthrough | ✓ typed | `TestBuild_Raw` |
 | Adversarial-input quoting (embedded quotes, operator keywords, column filters) | ✓ typed | `TestBuild_Term`, `TestBuild_Phrase`, `TestBuild_Prefix`, `TestQuery_PrefixIsLiteral`, `TestColumnNameIsQuoted` |
 | Input with no token characters (`""`, `"-"`) matches nothing, without an error; a NUL counts as a space | ✓ typed | `TestDegenerate_EmptyTermAndPhrase`, `TestQuery_PrefixIsLiteral` |
+| `And()`, `Or()`, `Near(n)` with no terms and `ColumnSet(nil, q)` match nothing, without an error | ✓ typed | `TestBuild_EmptyCombinations`, `TestSearch_EmptyCombinations` |
 
 ## Search options
 
 Applied via `Search(ctx, query, opts...)` and `SearchSlice(...)`.
 
-| Option | Status | Test |
-|---|---|---|
+| Option | Status | Test | Notes |
+|---|---|---|---|
 | `WithLimit(n)` | ✓ typed | `TestSearch_LimitOffset` |
-| `WithOffset(n)` | ✓ typed | `TestSearch_LimitOffset` |
+| `WithOffset(n)` | ✓ typed | `TestSearch_LimitOffset`, `TestSearch_OffsetWithoutLimit` |
 | `WithRanking()` (default BM25) | ✓ typed | `TestSearch_WithRanking` |
 | `WithRanking(w1, w2, ...)` (per-column weights) | ✓ typed | `TestSearch_RankingWithColumnWeights` |
 | `WithSnippet(col, before, after, ellipsis, tokens)` | ✓ typed | `TestSearch_SnippetAndHighlight` |
@@ -89,6 +91,7 @@ Applied via `Search(ctx, query, opts...)` and `SearchSlice(...)`.
 | `WithFilter(sql, args...)` AND'd onto MATCH | ✓ typed | `TestSearch_WithFilter`, `TestSearch_WithFilter_AndRanking`, `TestSearch_WithFilter_WrongColumn`, `TestSearch_WithFilter_BindArgs` |
 | Custom projection / JOIN via `WithSelect` / `WithJoin` / `WithOrderBy` | ✓ typed | `TestSearchSQL_WithSelectJoinFilter`, `TestSearchSQL_WithOrderBy`, `TestSearch_RejectsWithSelect`, `TestSearch_RejectsWithJoin` | `Search` / `SearchSlice` reject these (row-shape mismatch); use `SearchSQL`. |
 | `SearchSQL` returns `(sql, args, err)` for the caller to execute | ✓ typed | `TestSearchSQL_BasicShape` |
+| Default `ORDER BY rank` qualified under a join | ✓ typed | `TestSearchSQL_JoinedRankColumnNotAmbiguous` | A joined table's own `rank` column no longer makes it ambiguous. |
 
 ## Auxiliary SQL functions
 
@@ -126,6 +129,7 @@ Typed `fts.Vocab` over `CREATE VIRTUAL TABLE … USING fts5vocab(index, kind)` �
 | `row` | term, document count, total occurrences | `NewVocab(…, VocabRow)` → `Terms` / `TopTerms` → `[]VocabTerm` | `TestVocab_RowAndTop` |
 | `col` | per-term per-column counts | `VocabCol` → `Terms` (fills `Column`) | `TestVocab_ColAndInstance` |
 | `instance` | one row per token occurrence (term, doc, col, offset) | `VocabInstance` → `Instances` → `[]Occurrence` | `TestVocab_ColAndInstance` |
+| Over a `detail=column` / `detail=none` index | what the index doesn't record is NULL | `Occurrences` / `Offset` -1, `Column` empty under `none`; `Terms` orders by count, then documents | `TestVocab_LowDetailIndexes` |
 | Idempotent create + Drop | — | `WithVocabIfNotExists`, `ErrVocabAlreadyExists`, `Drop` | `TestVocab_IdempotentAndDrop` |
 
 ## Insert / delete

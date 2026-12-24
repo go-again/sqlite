@@ -637,3 +637,35 @@ func TestOpen_ExistingTable(t *testing.T) {
 		t.Fatal("Open accepted an invalid table name")
 	}
 }
+
+// TestSearch_EmptyCombinations runs the empty combinations against FTS5: each
+// matches nothing without an error, alone or nested.
+func TestSearch_EmptyCombinations(t *testing.T) {
+	db := openDB(t)
+	ctx := context.Background()
+	idx := newIdx(t, db, fts.Options{})
+	if err := idx.Insert(ctx, fixtureCorpus...); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		q    fts.Query
+		want int
+	}{
+		"And()":          {fts.And(), 0},
+		"Or()":           {fts.Or(), 0},
+		"ColumnSet(nil)": {fts.ColumnSet(nil, fts.Term("fox")), 0},
+		"Near(0)":        {fts.Near(0), 0},
+		"And(fox, Or())": {fts.And(fts.Term("fox"), fts.Or()), 0},
+		"Or(fox, And())": {fts.Or(fts.Term("fox"), fts.And()), 1},
+		"Not(fox, Or())": {fts.Not(fts.Term("fox"), fts.Or()), 1},
+	} {
+		hits, err := idx.SearchSlice(ctx, tc.q)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if len(hits) != tc.want {
+			t.Errorf("%s: %d hits, want %d", name, len(hits), tc.want)
+		}
+	}
+}

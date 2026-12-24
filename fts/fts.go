@@ -479,7 +479,8 @@ func WithLimit(n int) SearchOption {
 	return func(c *searchConfig) { c.limit = n }
 }
 
-// WithOffset skips n rows before returning.
+// WithOffset skips n rows before returning. It works with or without
+// [WithLimit].
 func WithOffset(n int) SearchOption {
 	return func(c *searchConfig) { c.offset = n }
 }
@@ -587,7 +588,10 @@ func WithJoin(joinClause string) SearchOption {
 
 // WithOrderBy replaces the default ORDER BY clause with the given
 // expression. Without WithOrderBy the query orders by the bm25 rank
-// (with [WithRanking]) or FTS5's internal rank otherwise.
+// (with [WithRanking]) or FTS5's internal rank otherwise; under
+// [WithJoin] or [WithSelect] that default is qualified with the index's
+// table name, so a joined table's own rank column doesn't make it
+// ambiguous.
 //
 // # Trust model
 //
@@ -849,10 +853,20 @@ func (i *Index[K, V]) buildSearchSQL(q Query, cfg *searchConfig) (string, []any,
 	default:
 		// Without explicit ranking, fall back to FTS5's internal rank order
 		// (which is rowid order for default indexes — still deterministic).
-		b.WriteString(" ORDER BY rank")
+		// Qualified under a join: a joined table may have a rank column too.
+		b.WriteString(" ORDER BY ")
+		if joining {
+			b.WriteString(tableQuoted)
+			b.WriteString(".")
+		}
+		b.WriteString("rank")
 	}
-	if cfg.limit > 0 {
+	switch {
+	case cfg.limit > 0:
 		fmt.Fprintf(&b, " LIMIT %d", cfg.limit)
+	case cfg.offset > 0:
+		// SQLite has no OFFSET without LIMIT; a negative LIMIT means none.
+		b.WriteString(" LIMIT -1")
 	}
 	if cfg.offset > 0 {
 		fmt.Fprintf(&b, " OFFSET %d", cfg.offset)

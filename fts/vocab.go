@@ -95,24 +95,42 @@ func (v *Vocab) Name() string { return v.name }
 func (v *Vocab) Kind() VocabKind { return v.kind }
 
 // VocabTerm is one dictionary row of a [VocabRow] or [VocabCol] vocab table.
+//
+// An index with [DetailColumn] or [DetailNone] doesn't count occurrences, so
+// Occurrences is -1 there, and one with DetailNone doesn't record columns either,
+// so a VocabCol table over it has one row per term with Column empty.
 type VocabTerm struct {
 	Term        string
-	Column      string // populated only for VocabCol
+	Column      string // populated only for VocabCol; empty under DetailNone
 	Documents   int64  // documents containing the term (fts5vocab 'doc')
-	Occurrences int64  // total occurrences (fts5vocab 'cnt')
+	Occurrences int64  // total occurrences (fts5vocab 'cnt'); -1 when not recorded
 }
 
-// Occurrence is one row of a [VocabInstance] vocab table: a single token occurrence.
+// Occurrence is one row of a [VocabInstance] vocab table: a single token
+// occurrence.
+//
+// An index with [DetailColumn] or [DetailNone] doesn't record token positions,
+// so Offset is -1 there; one with DetailNone doesn't record columns either, so
+// Column is empty.
 type Occurrence struct {
 	Term     string
 	Document int64  // the source document rowid
-	Column   string // the column the token appeared in
-	Offset   int64  // token offset within the column
+	Column   string // the column the token appeared in; empty under DetailNone
+	Offset   int64  // token offset within the column; -1 when not recorded
 }
 
-// Terms returns the dictionary rows of a [VocabRow] or [VocabCol] table, ordered
-// by descending occurrence count (most frequent first). It errors on a
-// [VocabInstance] table — use [Vocab.Instances] there.
+// nullInt returns n's value, or -1 when it is NULL.
+func nullInt(n sql.NullInt64) int64 {
+	if !n.Valid {
+		return -1
+	}
+	return n.Int64
+}
+
+// Terms returns the dictionary rows of a [VocabRow] or [VocabCol] table, most
+// frequent first: by descending occurrence count, then by descending document
+// count, which is the only count an index with [DetailColumn] or [DetailNone]
+// keeps. It errors on a [VocabInstance] table — use [Vocab.Instances] there.
 func (v *Vocab) Terms(ctx context.Context) ([]VocabTerm, error) {
 	return v.queryTerms(ctx, 0)
 }
@@ -135,7 +153,7 @@ func (v *Vocab) queryTerms(ctx context.Context, limit int) ([]VocabTerm, error) 
 	default:
 		return nil, fmt.Errorf("fts.Vocab.Terms: not valid for a %q vocab; use Instances", v.kind)
 	}
-	q := "SELECT " + cols + " FROM " + quote(v.name) + " ORDER BY cnt DESC"
+	q := "SELECT " + cols + " FROM " + quote(v.name) + " ORDER BY cnt DESC, doc DESC, term"
 	if limit > 0 {
 		q += fmt.Sprintf(" LIMIT %d", limit)
 	}
@@ -146,15 +164,21 @@ func (v *Vocab) queryTerms(ctx context.Context, limit int) ([]VocabTerm, error) 
 	defer rows.Close()
 	var out []VocabTerm
 	for rows.Next() {
-		var t VocabTerm
+		var (
+			t   VocabTerm
+			col sql.NullString
+			cnt sql.NullInt64
+		)
 		if withCol {
-			err = rows.Scan(&t.Term, &t.Column, &t.Documents, &t.Occurrences)
+			err = rows.Scan(&t.Term, &col, &t.Documents, &cnt)
 		} else {
-			err = rows.Scan(&t.Term, &t.Documents, &t.Occurrences)
+			err = rows.Scan(&t.Term, &t.Documents, &cnt)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("fts.Vocab.Terms: scan: %w", err)
 		}
+		t.Column = col.String
+		t.Occurrences = nullInt(cnt)
 		out = append(out, t)
 	}
 	return out, rows.Err()
@@ -173,10 +197,16 @@ func (v *Vocab) Instances(ctx context.Context) ([]Occurrence, error) {
 	defer rows.Close()
 	var out []Occurrence
 	for rows.Next() {
-		var in Occurrence
-		if err := rows.Scan(&in.Term, &in.Document, &in.Column, &in.Offset); err != nil {
+		var (
+			in     Occurrence
+			col    sql.NullString
+			offset sql.NullInt64
+		)
+		if err := rows.Scan(&in.Term, &in.Document, &col, &offset); err != nil {
 			return nil, fmt.Errorf("fts.Vocab.Instances: scan: %w", err)
 		}
+		in.Column = col.String
+		in.Offset = nullInt(offset)
 		out = append(out, in)
 	}
 	return out, rows.Err()

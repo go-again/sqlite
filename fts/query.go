@@ -72,11 +72,15 @@ func (p prefixQ) Build() string {
 }
 
 // And combines sub-queries with FTS5's AND operator (default conjunction).
+// With no sub-queries it matches nothing; that is not an error.
 func And(qs ...Query) Query { return andQ(qs) }
 
 type andQ []Query
 
 func (a andQ) Build() string {
+	if len(a) == 0 {
+		return matchNothing
+	}
 	parts := make([]string, len(a))
 	for i, q := range a {
 		parts[i] = "(" + q.Build() + ")"
@@ -84,12 +88,16 @@ func (a andQ) Build() string {
 	return strings.Join(parts, " AND ")
 }
 
-// Or combines sub-queries with FTS5's OR operator.
+// Or combines sub-queries with FTS5's OR operator. With no sub-queries it
+// matches nothing; that is not an error.
 func Or(qs ...Query) Query { return orQ(qs) }
 
 type orQ []Query
 
 func (o orQ) Build() string {
+	if len(o) == 0 {
+		return matchNothing
+	}
 	parts := make([]string, len(o))
 	for i, q := range o {
 		parts[i] = "(" + q.Build() + ")"
@@ -121,8 +129,8 @@ func (n notQ) Build() string {
 }
 
 // Near matches terms appearing within `distance` tokens of each other in any
-// order. FTS5 default distance is 10 if you pass 0. Zero terms produces
-// `NEAR()` which FTS5 rejects at exec time; the builder does not panic.
+// order. FTS5 default distance is 10 if you pass 0. With no terms it matches
+// nothing; that is not an error.
 func Near(distance int, terms ...string) Query {
 	return nearQ{dist: distance, terms: terms}
 }
@@ -133,6 +141,9 @@ type nearQ struct {
 }
 
 func (n nearQ) Build() string {
+	if len(n.terms) == 0 {
+		return matchNothing // NEAR() is an FTS5 syntax error
+	}
 	quoted := make([]string, len(n.terms))
 	for i, t := range n.terms {
 		quoted[i] = ftsQuoteTerm(t)
@@ -163,7 +174,8 @@ func (c columnQ) Build() string {
 
 // ColumnSet scopes a sub-query to a SET of columns — FTS5's `{col1 col2} : query`
 // syntax, the multi-column form of [Column]. Like Column, each name is
-// double-quoted.
+// double-quoted. An empty set of columns matches nothing; that is not an
+// error.
 func ColumnSet(cols []string, q Query) Query {
 	return columnSetQ{cols: cols, q: q}
 }
@@ -174,6 +186,9 @@ type columnSetQ struct {
 }
 
 func (c columnSetQ) Build() string {
+	if len(c.cols) == 0 {
+		return matchNothing
+	}
 	quoted := make([]string, len(c.cols))
 	for i, col := range c.cols {
 		quoted[i] = ftsQuoteTerm(col)
@@ -190,6 +205,11 @@ type initialQ string
 func (t initialQ) Build() string {
 	return "^" + ftsQuoteTerm(string(t))
 }
+
+// matchNothing is the query for an empty combination: an empty quoted string,
+// which has no tokens and so matches no row, where an empty AND, OR, NEAR or
+// column set would be an FTS5 syntax error.
+const matchNothing = `""`
 
 // ftsQuoteTerm wraps a term in double-quotes for FTS5, doubling any embedded
 // double-quote characters. This lets us pass arbitrary user input without

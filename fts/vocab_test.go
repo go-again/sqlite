@@ -133,3 +133,65 @@ func TestVocab_IdempotentAndDrop(t *testing.T) {
 		t.Errorf("NewVocab after Drop: %v", err)
 	}
 }
+
+// TestVocab_LowDetailIndexes: under DetailColumn and DetailNone fts5vocab
+// returns NULL for what the index doesn't record, which Terms and Instances used
+// to fail to scan.
+func TestVocab_LowDetailIndexes(t *testing.T) {
+	for _, d := range []fts.Detail{fts.DetailColumn, fts.DetailNone} {
+		t.Run(string(d), func(t *testing.T) {
+			db := openDB(t)
+			ctx := context.Background()
+			idx, err := fts.New[int64, string](ctx, db, "docs", fts.Options{Columns: []string{"a", "b"}, Detail: d})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := idx.Insert(ctx,
+				fts.Attr[int64, string]{Key: 1, Value: "x y", Extras: map[string]any{"b": "x"}},
+				fts.Attr[int64, string]{Key: 2, Value: "x", Extras: map[string]any{"b": "z"}},
+			); err != nil {
+				t.Fatal(err)
+			}
+			row, err := fts.NewVocab(ctx, db, "docs", fts.VocabRow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			terms, err := row.Terms(ctx)
+			if err != nil {
+				t.Fatalf("Terms: %v", err)
+			}
+			if len(terms) != 3 || terms[0].Term != "x" || terms[0].Documents != 2 || terms[0].Occurrences != -1 {
+				t.Errorf("Terms = %+v, want x first with 2 documents and Occurrences -1", terms)
+			}
+			col, err := fts.NewVocab(ctx, db, "docs", fts.VocabCol)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cterms, err := col.Terms(ctx)
+			if err != nil {
+				t.Fatalf("col Terms: %v", err)
+			}
+			for _, ct := range cterms {
+				if (d == fts.DetailNone) != (ct.Column == "") {
+					t.Errorf("col term %+v: Column empty = %v, want %v", ct, ct.Column == "", d == fts.DetailNone)
+				}
+			}
+			inst, err := fts.NewVocab(ctx, db, "docs", fts.VocabInstance)
+			if err != nil {
+				t.Fatal(err)
+			}
+			occ, err := inst.Instances(ctx)
+			if err != nil {
+				t.Fatalf("Instances: %v", err)
+			}
+			if len(occ) == 0 {
+				t.Fatal("Instances returned no rows")
+			}
+			for _, o := range occ {
+				if o.Offset != -1 || (d == fts.DetailNone) != (o.Column == "") {
+					t.Errorf("occurrence %+v: want Offset -1 and Column empty only under none", o)
+				}
+			}
+		})
+	}
+}

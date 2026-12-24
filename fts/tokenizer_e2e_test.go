@@ -99,3 +99,29 @@ func TestTokenizer_OptionsTakeEffect(t *testing.T) {
 		})
 	}
 }
+
+// TestTokenizer_KeepDiacritics: no RemoveDiacritics value turned removal off,
+// because 0 meant FTS5's default (remove). KeepDiacritics does.
+func TestTokenizer_KeepDiacritics(t *testing.T) {
+	db := openDB(t)
+	ctx := context.Background()
+	idx := newIdx(t, db, fts.Options{Tokenizer: fts.Unicode61{KeepDiacritics: true}})
+	if err := idx.Insert(ctx, fts.Attr[int64, string]{Key: 1, Value: "café"}); err != nil {
+		t.Fatal(err)
+	}
+	if hits, err := idx.SearchSlice(ctx, fts.Term("cafe")); err != nil || len(hits) != 0 {
+		t.Errorf("Search cafe = %v, %v; want no hits with diacritics kept", hits, err)
+	}
+	if hits, err := idx.SearchSlice(ctx, fts.Term("café")); err != nil || len(hits) != 1 {
+		t.Errorf("Search café = %v, %v; want 1 hit", hits, err)
+	}
+	for _, tk := range []fts.Tokenizer{
+		fts.Unicode61{KeepDiacritics: true, RemoveDiacritics: 2},
+		fts.Unicode61{RemoveDiacritics: 3},
+		fts.Porter{Base: fts.Unicode61{RemoveDiacritics: -1}},
+	} {
+		if _, err := fts.New[int64, string](ctx, db, "bad", fts.Options{Tokenizer: tk}); err == nil {
+			t.Errorf("New with %+v: err = nil, want an error", tk)
+		}
+	}
+}

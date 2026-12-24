@@ -175,3 +175,63 @@ func TestSearch_RejectsWithJoin(t *testing.T) {
 		t.Errorf("error %q doesn't mention WithJoin", err.Error())
 	}
 }
+
+// TestSearch_OffsetWithoutLimit: WithOffset alone used to emit a bare OFFSET,
+// which is a syntax error in SQLite.
+func TestSearch_OffsetWithoutLimit(t *testing.T) {
+	db := openDB(t)
+	ctx := context.Background()
+	idx := newIdx(t, db, fts.Options{})
+	if err := idx.Insert(ctx, fixtureCorpus...); err != nil {
+		t.Fatal(err)
+	}
+	all, err := idx.SearchSlice(ctx, fts.Term("the"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rest, err := idx.SearchSlice(ctx, fts.Term("the"), fts.WithOffset(1))
+	if err != nil {
+		t.Fatalf("WithOffset without WithLimit: %v", err)
+	}
+	if len(all) < 2 || len(rest) != len(all)-1 || rest[0].Key != all[1].Key {
+		t.Errorf("WithOffset(1) = %v, want %v without its first hit", keysOf(rest), keysOf(all))
+	}
+}
+
+// TestSearchSQL_JoinedRankColumnNotAmbiguous: the default ORDER BY rank used to
+// be unqualified, so a joined table with its own rank column made it ambiguous.
+func TestSearchSQL_JoinedRankColumnNotAmbiguous(t *testing.T) {
+	db := openDB(t)
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, "CREATE TABLE items (id INTEGER PRIMARY KEY, rank INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "INSERT INTO items VALUES (1, 9), (2, 8)"); err != nil {
+		t.Fatal(err)
+	}
+	idx := newIdx(t, db, fts.Options{})
+	if err := idx.Insert(ctx, fixtureCorpus...); err != nil {
+		t.Fatal(err)
+	}
+	sql, args, err := idx.SearchSQL(fts.Term("brown"),
+		fts.WithSelect("items.rank"),
+		fts.WithJoin("JOIN items ON items.id = docs.rowid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.QueryContext(ctx, sql, args...)
+	if err != nil {
+		t.Fatalf("QueryContext: %v\nSQL: %s", err, sql)
+	}
+	n := 0
+	for rows.Next() {
+		n++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	rows.Close()
+	if n != 2 {
+		t.Errorf("rows = %d, want 2", n)
+	}
+}

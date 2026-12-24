@@ -149,3 +149,19 @@ func TestBuild_Raw(t *testing.T) {
 		t.Errorf("Raw didn't pass through verbatim")
 	}
 }
+
+// TestBuild_EmptyCombinations: And(), Or() and an empty ColumnSet used to build
+// "", "" and "{} : (...)", all FTS5 syntax errors. They now build a query that
+// matches nothing (the end-to-end check is TestSearch_EmptyCombinations).
+func TestBuild_EmptyCombinations(t *testing.T) {
+	for name, q := range map[string]Query{
+		"And":       And(),
+		"Or":        Or(),
+		"ColumnSet": ColumnSet(nil, Term("x")),
+		"Near":      Near(5),
+	} {
+		if got := q.Build(); got != `""` {
+			t.Errorf("%s: Build() = %q, want %q", name, got, `""`)
+		}
+	}
+}

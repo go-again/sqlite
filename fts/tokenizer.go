@@ -21,10 +21,17 @@ type Tokenizer interface {
 // Unicode61 is FTS5's default tokenizer — Unicode-aware, case-folding, and
 // configurable. See https://www.sqlite.org/fts5.html section 4.3.4.
 type Unicode61 struct {
-	// RemoveDiacritics: 0 = preserve, 1 = strip ASCII-compatible diacritics
-	// (default in FTS5), 2 = strip all. Set Set to set; zero means use FTS5's
-	// default.
+	// RemoveDiacritics picks how diacritics are removed from Latin-script
+	// characters: 1 removes them except from a character that a single code
+	// point encodes with more than one diacritic, and 2 removes them all.
+	// Zero leaves FTS5's default, which is 1. To keep diacritics, set
+	// KeepDiacritics instead.
 	RemoveDiacritics int
+
+	// KeepDiacritics keeps diacritics, so "café" and "cafe" are different
+	// tokens (FTS5's remove_diacritics 0). It can't be combined with a
+	// non-zero RemoveDiacritics.
+	KeepDiacritics bool
 
 	// Categories overrides which Unicode categories are considered token
 	// characters. The empty string keeps FTS5's default ("L* N* Co").
@@ -42,7 +49,10 @@ type Unicode61 struct {
 func (u Unicode61) encode() string {
 	var args []string
 	args = append(args, "unicode61")
-	if u.RemoveDiacritics > 0 {
+	switch {
+	case u.KeepDiacritics:
+		args = append(args, "remove_diacritics", "0")
+	case u.RemoveDiacritics != 0:
 		args = append(args, "remove_diacritics", fmt.Sprintf("%d", u.RemoveDiacritics))
 	}
 	if u.Categories != "" {
@@ -140,10 +150,11 @@ func wrapTokenize(spec string) string {
 	return "'" + strings.ReplaceAll(spec, "'", "''") + "'"
 }
 
-// validateTokenizer rejects caller-supplied tokenizer arguments that contain a
-// NUL byte. wrapTokenize neutralizes the single-quote breakout, but a NUL
-// still truncates the generated SQL at the libc.CString boundary (SQLite reads
-// it as a C string), so it must be refused up front rather than silently
+// validateTokenizer rejects a Unicode61 diacritics setting FTS5 has no value
+// for, and caller-supplied tokenizer arguments that contain a NUL byte.
+// wrapTokenize neutralizes the single-quote breakout, but a NUL still
+// truncates the generated SQL at the libc.CString boundary (SQLite reads it
+// as a C string), so it must be refused up front rather than silently
 // corrupting the CREATE VIRTUAL TABLE. The tokenizer set is closed, so a type
 // switch covers every free-form field. Control bytes other than NUL are left
 // alone — e.g. a tab is a legitimate separator.
@@ -156,6 +167,12 @@ func validateTokenizer(t Tokenizer) error {
 	}
 	switch tk := t.(type) {
 	case Unicode61:
+		if tk.RemoveDiacritics < 0 || tk.RemoveDiacritics > 2 {
+			return fmt.Errorf("tokenizer RemoveDiacritics %d is not 0, 1 or 2", tk.RemoveDiacritics)
+		}
+		if tk.KeepDiacritics && tk.RemoveDiacritics != 0 {
+			return fmt.Errorf("tokenizer KeepDiacritics and RemoveDiacritics %d contradict each other", tk.RemoveDiacritics)
+		}
 		for _, f := range []struct{ name, val string }{
 			{"categories", tk.Categories}, {"tokenchars", tk.Tokenchars}, {"separators", tk.Separators},
 		} {
