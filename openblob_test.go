@@ -12,9 +12,6 @@ import (
 // holding a zeroblob, and returns the underlying *Conn ready for OpenBlob.
 func openBlobConn(t *testing.T, size int) (db *sql.DB, conn *sql.Conn, c *Conn, rowid int64) {
 	t.Helper()
-	if raceEnabled {
-		t.Skip("skipping under -race: modernc Xsqlite3_blob_open trips Go's checkptr analyzer (upstream issue)")
-	}
 	d, err := sql.Open(DriverNameSQLite3, ":memory:")
 	if err != nil {
 		t.Fatal(err)

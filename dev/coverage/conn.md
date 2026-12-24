@@ -181,7 +181,7 @@ All per-connection callbacks (WAL hook, progress handler, busy handler, rtree ge
 
 | Behavior | C symbol | Notes | Test |
 |---|---|---|---|
-| `(*Blob).ReadAt` / `WriteAt` into a buffer on the caller's stack | `sqlite3_blob_read` / `_write` | the buffer is pinned (so it escapes to the heap) for the call; a stack move inside the transpiled C can no longer leave the copy in freed memory | `TestBlob_StackBufferSurvivesStackGrowth` |
+| `(*Blob).ReadAt` / `WriteAt` into a buffer on the caller's stack | `sqlite3_blob_read` / `_write` | the bytes go through a C buffer, so a stack move inside the transpiled C can no longer leave the copy in freed memory (and `-race` pointer checks pass, which a pinned Go buffer does not) | `TestBlob_StackBufferSurvivesStackGrowth` |
 | a `Blob` open when its connection closes | `sqlite3_blob_close` | the connection's Close closes it, finishing the zombie close (file and locks released); the Blob's later Close is a no-op and its I/O reports a closed handle | `TestConnClose_ReleasesOpenHandles` |
 | `SQLitePreUpdateData.Old` / `New` | `sqlite3_preupdate_old` / `_new` | a pointer element is scanned into like `Rows.Scan`; any other element (the mattn `make([]any, n)` idiom) is replaced by the value | `TestPreUpdate_OldNewScanIntoPointers` |
 

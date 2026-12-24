@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"runtime"
 	"sync"
 	"unsafe"
 
@@ -217,16 +216,16 @@ func (b *Blob) ReadAt(p []byte, off int64) (int, error) {
 	if off > math.MaxInt32 || n > math.MaxInt32 {
 		return 0, errors.New("sqlite: Blob.ReadAt: offset or length exceeds int32")
 	}
-	var pin runtime.Pinner
-	defer pin.Unpin()
-	rc := sqlite3.Xsqlite3_blob_read(
-		b.c.tls, b.pBlob,
-		pinnedAddr(&pin, p),
-		int32(n), int32(off),
-	)
+	buf, err := b.c.malloc(n)
+	if err != nil {
+		return 0, err
+	}
+	defer b.c.free(buf)
+	rc := sqlite3.Xsqlite3_blob_read(b.c.tls, b.pBlob, buf, int32(n), int32(off))
 	if rc != sqlite3.SQLITE_OK {
 		return 0, b.c.errstr(rc)
 	}
+	copy(p, cBytes(buf, n))
 	if int64(n)+off >= b.size {
 		return n, io.EOF
 	}
@@ -265,13 +264,13 @@ func (b *Blob) WriteAt(p []byte, off int64) (int, error) {
 	if off > math.MaxInt32 || len(p) > math.MaxInt32 {
 		return 0, errors.New("sqlite: Blob.WriteAt: offset or length exceeds int32")
 	}
-	var pin runtime.Pinner
-	defer pin.Unpin()
-	rc := sqlite3.Xsqlite3_blob_write(
-		b.c.tls, b.pBlob,
-		pinnedAddr(&pin, p),
-		int32(len(p)), int32(off),
-	)
+	buf, err := b.c.malloc(len(p))
+	if err != nil {
+		return 0, err
+	}
+	defer b.c.free(buf)
+	copy(cBytes(buf, len(p)), p)
+	rc := sqlite3.Xsqlite3_blob_write(b.c.tls, b.pBlob, buf, int32(len(p)), int32(off))
 	if rc != sqlite3.SQLITE_OK {
 		return 0, b.c.errstr(rc)
 	}
@@ -323,18 +322,16 @@ func (b *Blob) Seek(offset int64, whence int) (int64, error) {
 	return abs, nil
 }
 
-// pinnedAddr returns the address of p's first byte for a C call that reads or
-// writes through it, with the backing array pinned until pin is released.
+// cBytes views n bytes of C memory at p as a slice.
 //
-// The C side only sees a uintptr, which the garbage collector does not track,
-// so the buffer must not move while the call runs. Escape analysis would leave
-// a caller's local array (var buf [32]byte; b.ReadAt(buf[:], 0)) on the
-// caller's goroutine stack, and the transpiled C is ordinary Go that can grow,
-// and so copy, that stack mid-call: a read would land in the freed old stack
-// and a write would copy from it. Pinning makes p escape, and heap objects
-// never move.
-func pinnedAddr(pin *runtime.Pinner, p []byte) uintptr {
-	ptr := unsafe.SliceData(p)
-	pin.Pin(ptr)
-	return uintptr(unsafe.Pointer(ptr))
+// ReadAt and WriteAt copy through a C buffer rather than hand SQLite the
+// address of the caller's slice. The C side only sees a uintptr, which the
+// garbage collector does not track: a caller's local array
+// (var buf [32]byte; b.ReadAt(buf[:], 0)) can stay on its goroutine stack,
+// and the transpiled C is ordinary Go that can grow, and so move, that stack
+// mid-call, leaving the copy in the freed old stack. A heap buffer does not
+// move, but the race detector's pointer checks reject Go memory reached
+// through a uintptr inside the C.
+func cBytes(p uintptr, n int) []byte {
+	return unsafe.Slice((*byte)(unsafe.Pointer(p)), n)
 }

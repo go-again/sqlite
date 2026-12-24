@@ -102,9 +102,6 @@ func openFileConn(t *testing.T, path string) (*sql.DB, *sql.Conn, *Conn) {
 // the released TLS and panicked, so the zombie could never be finished. Close
 // now closes the Blob, completing the close.
 func TestConnClose_ReleasesOpenHandles(t *testing.T) {
-	if raceEnabled {
-		t.Skip("skipping under -race: modernc Xsqlite3_blob_open trips Go's checkptr analyzer (upstream issue)")
-	}
 	path := filepath.Join(t.TempDir(), "h.db")
 	db, sc, c := openFileConn(t, path)
 	ctx := t.Context()
