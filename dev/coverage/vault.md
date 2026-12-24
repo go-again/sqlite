@@ -83,6 +83,7 @@
 | Multi-connection: writers serialize | ✓ typed | `TestLiveConcurrentWritersSerialize` | Concurrent write transactions on disjoint key ranges all land exactly once via the in-process advisory lock. |
 | WAL mode engages + round-trips | ✓ typed | `TestLiveWAL` | `journal_mode=WAL` engages (the VFS implements `vfs.ShmFile`); checkpoint folds into the container main DB; survives reopen. |
 | WAL shm shared across pools | ✓ typed | `TestLiveWALSharedReaders` | A second pool opening the same path sees rows the first committed under WAL — the dispatcher-owned shm group is keyed by the canonical path. |
+| Every container has a WAL index of its own | ✓ typed | `TestShmGroupPerContainer` | The `vfs.ShmFile` key is process-wide: a shared container is keyed by its canonical path, an unshared one (the tests' storage seam), which has none, by its own identity. Two unshared containers used to both return `""`. SQLite does not reach unshared containers today, so no WAL test drives them. |
 | WAL concurrency (readers never block the writer) | ✓ typed | `TestLiveWALConcurrent` | One writer pool + 4 reader pools; each reader's count climbs monotonically; `-race` clean. |
 
 ## Commit points, sidecars and other processes

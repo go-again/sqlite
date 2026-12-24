@@ -1106,9 +1106,14 @@ func (f *mainFile) CheckReservedLock() (bool, error) {
 // ShmGroup implements vfs.ShmFile to unlock WAL: it returns the container's
 // canonical path, so the dispatcher hands every connection on the same database
 // one shared WAL index. The shared-memory regions and WAL lock table are the
-// dispatcher's; this is all a File must declare. (An unshared container —
-// tests / anonymous — returns "", a private group it never actually uses, since
-// those handles are driven directly and never enter WAL.)
-func (f *mainFile) ShmGroup() string { return f.c.name }
+// dispatcher's; this is all a File must declare. The key is process-wide, so an
+// unshared container (the tests' storage seam), which has no path of its own,
+// is keyed by its own identity: two of them never share one WAL index.
+func (f *mainFile) ShmGroup() string {
+	if f.c.name != "" {
+		return f.c.name
+	}
+	return fmt.Sprintf("vault:%p", f.c)
+}
 
 var _ vfs.ShmFile = (*mainFile)(nil)
