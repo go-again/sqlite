@@ -2,6 +2,8 @@ package vault
 
 import (
 	"io"
+
+	"gosqlite.org/vfs/crypto"
 )
 
 // An encrypted rollback journal keeps its exact length, which SQLite depends on
@@ -23,21 +25,12 @@ import (
 // length, of a state never synced. The WAL and the temp files keep whole units:
 // SQLite reads none of them by their length.
 
-// exactOnDisk is the length on disk of a journal of s bytes.
-func exactOnDisk(s int64) int64 {
-	if s%auxCryptUnit == 0 {
-		return s
-	}
-	return s + auxCryptUnit
-}
+// exactOnDisk is the length on disk of a journal of s bytes, laid out as
+// [crypto.ExactLengthOnDisk] describes, which vfs/crypto uses for the same files.
+func exactOnDisk(s int64) int64 { return crypto.ExactLengthOnDisk(s, auxCryptUnit) }
 
 // exactFromDisk is the length of a journal that is n bytes on disk.
-func exactFromDisk(n int64) int64 {
-	if n%auxCryptUnit == 0 {
-		return n
-	}
-	return max(n-auxCryptUnit, 0)
-}
+func exactFromDisk(n int64) int64 { return crypto.ExactLengthFromDisk(n, auxCryptUnit) }
 
 func (p *passFile) sizeExact() (int64, error) {
 	s, _, err := p.lengthsExact()
