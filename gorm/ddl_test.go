@@ -2,8 +2,11 @@ package sqlite
 
 import (
 	"database/sql"
+	"strings"
 	"testing"
 
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 	"gorm.io/gorm/migrator"
 	"gorm.io/gorm/utils/tests"
 )
@@ -359,7 +362,9 @@ func TestRemoveConstraint(t *testing.T) {
 	}
 }
 
-func TestGetColumns(t *testing.T) {
+// TestSharedColumns: the rebuild copies every ordinary column the old and the
+// rebuilt table share, and never a constraint or a generated column.
+func TestSharedColumns(t *testing.T) {
 	params := []struct {
 		name    string
 		ddl     string
@@ -368,22 +373,22 @@ func TestGetColumns(t *testing.T) {
 		{
 			name:    "with_fk",
 			ddl:     "CREATE TABLE `notes` (`id` integer NOT NULL,`text` varchar(500),`user_id` integer,PRIMARY KEY (`id`),CONSTRAINT `fk_users_notes` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`))",
-			columns: []string{"`id`", "`text`", "`user_id`"},
+			columns: []string{`"id"`, `"text"`, `"user_id"`},
 		},
 		{
 			name:    "with_check",
 			ddl:     "CREATE TABLE Persons (ID int NOT NULL,LastName varchar(255) NOT NULL,FirstName varchar(255),Age int,CHECK (Age>=18),CHECK (FirstName!='John'))",
-			columns: []string{"`ID`", "`LastName`", "`FirstName`", "`Age`"},
+			columns: []string{`"ID"`, `"LastName"`, `"FirstName"`, `"Age"`},
 		},
 		{
 			name:    "with_escaped_quote",
 			ddl:     "CREATE TABLE Persons (ID int NOT NULL,LastName varchar(255) NOT NULL DEFAULT \"\",FirstName varchar(255))",
-			columns: []string{"`ID`", "`LastName`", "`FirstName`"},
+			columns: []string{`"ID"`, `"LastName"`, `"FirstName"`},
 		},
 		{
 			name:    "with_generated_column",
 			ddl:     "CREATE TABLE Persons (ID int NOT NULL,LastName varchar(255) NOT NULL,FirstName varchar(255),FullName varchar(255) GENERATED ALWAYS AS (FirstName || ' ' || LastName))",
-			columns: []string{"`ID`", "`LastName`", "`FirstName`"},
+			columns: []string{`"ID"`, `"LastName"`, `"FirstName"`},
 		},
 		{
 			name: "with_new_line",
@@ -396,40 +401,74 @@ func TestGetColumns(t *testing.T) {
   "role_id" integer NOT NULL,
   "menu_id" bigint NOT NULL
 )`,
-			columns: []string{"`id`", "`created_at`", "`updated_at`", "`created_by`", "`updated_by`", "`role_id`", "`menu_id`"},
+			columns: []string{`"id"`, `"created_at"`, `"updated_at"`, `"created_by"`, `"updated_by"`, `"role_id"`, `"menu_id"`},
 		},
 		{
 			name:    "short_form_generated_column",
 			ddl:     "CREATE TABLE t (a int, b int, c int AS (a + b), d int AS (a * b) STORED)",
-			columns: []string{"`a`", "`b`"},
+			columns: []string{`"a"`, `"b"`},
 		},
 		{
 			name:    "bare_foreign_key",
 			ddl:     "CREATE TABLE notes (id integer NOT NULL, user_id integer, FOREIGN KEY (user_id) REFERENCES users(id))",
-			columns: []string{"`id`", "`user_id`"},
+			columns: []string{`"id"`, `"user_id"`},
 		},
 		{
 			name:    "bare_unique_constraint",
 			ddl:     "CREATE TABLE t (a int, b int, UNIQUE (a, b))",
-			columns: []string{"`a`", "`b`"},
+			columns: []string{`"a"`, `"b"`},
 		},
 		{
 			name:    "string_default_containing_as_paren",
 			ddl:     "CREATE TABLE t (a int, note text DEFAULT 'see x AS (y)')",
-			columns: []string{"`a`", "`note`"},
+			columns: []string{`"a"`, `"note"`},
 		},
 	}
 
 	for _, p := range params {
 		t.Run(p.name, func(t *testing.T) {
+			db, err := gorm.Open(Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sqlDB, _ := db.DB()
+			defer sqlDB.Close()
+			sqlDB.SetMaxOpenConns(1)
+
 			testDDL, err := parseDDL(p.ddl)
 			if err != nil {
-				panic(err.Error())
+				t.Fatal(err)
+			}
+			if err := db.Exec(p.ddl).Error; err != nil {
+				t.Fatal(err)
+			}
+			src := tableRegexp.FindStringSubmatch(p.ddl)[1]
+			src = strings.Trim(strings.TrimSpace(strings.TrimPrefix(src, "CREATE TABLE")), "`\"'")
+			rebuilt := testDDL.clone()
+			rebuilt.setTableName("rebuilt")
+			if err := db.Exec(rebuilt.compile()).Error; err != nil {
+				t.Fatal(err)
 			}
 
-			cols := testDDL.getColumns()
+			cols, err := sharedColumns(db, src, "rebuilt")
+			if err != nil {
+				t.Fatal(err)
+			}
 
 			tests.AssertEqual(t, p.columns, cols)
 		})
 	}
+}
+
+// TestParseDDL_TabsAndOptions: a tab separates tokens like a space, and the
+// table options after the column list survive a compile.
+func TestParseDDL_TabsAndOptions(t *testing.T) {
+	d, err := parseDDL("CREATE TABLE things (\n\tid INTEGER PRIMARY KEY,\n\tname\tTEXT NOT NULL,\n\tqty INTEGER\n) STRICT, WITHOUT ROWID")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests.AssertEqual(t, []string{"id INTEGER PRIMARY KEY", "name\tTEXT NOT NULL", "qty INTEGER"}, d.fields)
+	tests.AssertEqual(t, 3, len(d.columns))
+	d.setTableName("things__temp")
+	tests.AssertEqual(t, `CREATE TABLE "things__temp" (id INTEGER PRIMARY KEY,name	TEXT NOT NULL,qty INTEGER) STRICT, WITHOUT ROWID`, d.compile())
 }

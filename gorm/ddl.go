@@ -12,20 +12,17 @@ import (
 )
 
 var (
-	sqliteSeparator    = "`|\"|'|\t"
+	// A tab is whitespace in DDL, never a quote: counting it as one merges
+	// tab-separated column definitions into one field.
+	sqliteSeparator    = "`|\"|'"
 	uniqueRegexp       = regexp.MustCompile(fmt.Sprintf(`^CONSTRAINT [%v]?[\w-]+[%v]? UNIQUE (.*)$`, sqliteSeparator, sqliteSeparator))
 	indexRegexp        = regexp.MustCompile(fmt.Sprintf(`(?is)CREATE(?: UNIQUE)? INDEX [%v]?[\w\d-]+[%v]?(?s:.*?)ON (.*)$`, sqliteSeparator, sqliteSeparator))
-	tableRegexp        = regexp.MustCompile(fmt.Sprintf(`(?is)(CREATE TABLE [%v]?[\w\d-]+[%v]?)(?:\s*\((.*)\))?`, sqliteSeparator, sqliteSeparator))
+	tableRegexp        = regexp.MustCompile(fmt.Sprintf(`(?is)(CREATE TABLE [%v\[]?[\p{L}\p{N}_-]+[%v\]]?)(?:\s*\((.*)\))?(.*)$`, sqliteSeparator, sqliteSeparator))
 	separatorRegexp    = regexp.MustCompile(fmt.Sprintf("[%v]", sqliteSeparator))
-	columnsRegexp      = regexp.MustCompile(fmt.Sprintf(`[(,][%v]?(\w+)[%v]?`, sqliteSeparator, sqliteSeparator))
-	columnRegexp       = regexp.MustCompile(fmt.Sprintf(`^[%v]?([\w\d]+)[%v]?\s+([\w\(\)\d]+)(.*)$`, sqliteSeparator, sqliteSeparator))
+	columnsRegexp      = regexp.MustCompile(fmt.Sprintf(`[(,][%v\[]?([\p{L}\p{N}_]+)[%v\]]?`, sqliteSeparator, sqliteSeparator))
+	columnRegexp       = regexp.MustCompile(fmt.Sprintf(`^[%v\[]?([\p{L}\p{N}_]+)[%v\]]?\s+([\w\(\)\d]+)(.*)$`, sqliteSeparator, sqliteSeparator))
 	defaultValueRegexp = regexp.MustCompile(`(?i) DEFAULT \(?(.+)?\)?( |COLLATE|GENERATED|$)`)
 	regRealDataType    = regexp.MustCompile(`[^\d](\d+)[^\d]?`)
-	// generatedColumnRegexp matches the `AS (` clause marking a SQLite
-	// generated column, in BOTH forms: `GENERATED ALWAYS AS (…)` and the
-	// short `… AS (…)`. Applied to a quote-stripped field so a string
-	// DEFAULT that happens to contain the literal " AS (" is not misread.
-	generatedColumnRegexp = regexp.MustCompile(`(?i)\bAS\s*\(`)
 )
 
 func getAllColumns(s string) []string {
@@ -42,6 +39,7 @@ func getAllColumns(s string) []string {
 type ddl struct {
 	head    string
 	fields  []string
+	suffix  string // the table options after the column list: STRICT, WITHOUT ROWID
 	columns []migrator.ColumnType
 }
 
@@ -59,6 +57,7 @@ func parseDDL(strs ...string) (*ddl, error) {
 			ddlBodyRunesLen := len(ddlBodyRunes)
 
 			result.head = sections[1]
+			result.suffix = sections[3]
 
 			for idx := 0; idx < ddlBodyRunesLen; idx++ {
 				var (
@@ -201,29 +200,25 @@ func (d *ddl) clone() *ddl {
 
 func (d *ddl) compile() string {
 	if len(d.fields) == 0 {
-		return d.head
+		return d.head + d.suffix
 	}
 
-	return fmt.Sprintf("%s (%s)", d.head, strings.Join(d.fields, ","))
+	return fmt.Sprintf("%s (%s)%s", d.head, strings.Join(d.fields, ","), d.suffix)
 }
 
-func (d *ddl) renameTable(dst, src string) error {
-	tableReg, err := regexp.Compile("\\s*('|`|\")?\\b" + regexp.QuoteMeta(src) + "\\b('|`|\")?\\s*")
-	if err != nil {
-		return err
-	}
+// setTableName makes the DDL create a table called name.
+func (d *ddl) setTableName(name string) {
+	d.head = "CREATE TABLE " + quoteIdent(name)
+}
 
-	replaced := tableReg.ReplaceAllString(d.head, fmt.Sprintf(" `%s` ", dst))
-	if replaced == d.head {
-		return fmt.Errorf("failed to look up tablename `%s` from DDL head '%s'", src, d.head)
-	}
-
-	d.head = replaced
-	return nil
+// compileConstraintRegexp matches a field declaring the constraint called
+// name, quoted any way SQLite accepts or not at all.
+func compileConstraintRegexp(name string) *regexp.Regexp {
+	return regexp.MustCompile("^(?i:CONSTRAINT)\\s+[\"'`\\[]?" + regexp.QuoteMeta(name) + "[\"'`\\]\\s]")
 }
 
 func (d *ddl) addConstraint(name string, sql string) {
-	reg := regexp.MustCompile("^CONSTRAINT [\"`]?" + regexp.QuoteMeta(name) + "[\"` ]")
+	reg := compileConstraintRegexp(name)
 
 	for i := 0; i < len(d.fields); i++ {
 		if reg.MatchString(d.fields[i]) {
@@ -236,7 +231,7 @@ func (d *ddl) addConstraint(name string, sql string) {
 }
 
 func (d *ddl) removeConstraint(name string) bool {
-	reg := regexp.MustCompile("^CONSTRAINT [\"`]?" + regexp.QuoteMeta(name) + "[\"` ]")
+	reg := compileConstraintRegexp(name)
 
 	for i := 0; i < len(d.fields); i++ {
 		if reg.MatchString(d.fields[i]) {
@@ -247,68 +242,13 @@ func (d *ddl) removeConstraint(name string) bool {
 	return false
 }
 
-// stripQuoted returns s with the contents of any '…' / "…" / `…` quoted
-// region removed, so token matching (e.g. the generated-column clause)
-// never trips on text inside a string or quoted-identifier literal.
-func stripQuoted(s string) string {
-	var b strings.Builder
-	var quote rune
-	for _, r := range s {
-		switch {
-		case quote != 0:
-			if r == quote {
-				quote = 0
-			}
-		case r == '\'' || r == '"' || r == '`':
-			quote = r
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
-
-func (d *ddl) getColumns() []string {
-	res := []string{}
+func (d *ddl) hasConstraint(name string) bool {
+	reg := compileConstraintRegexp(name)
 
 	for _, f := range d.fields {
-		fUpper := strings.ToUpper(f)
-		// Skip non-column fields so they never enter the rebuild's copy
-		// list. Bare table-level FOREIGN KEY / UNIQUE constraints (gorm
-		// emits named ones, but hand-written or externally-created tables
-		// may not) would otherwise be captured as phantom columns; and a
-		// short-form `… AS (…)` generated column (no "GENERATED ALWAYS")
-		// would fail the rebuild INSERT. FOREIGN KEY / UNIQUE prefix
-		// handling mirrors go-gorm/sqlite; the generated-column regex
-		// covers both the long and short forms.
-		if strings.HasPrefix(fUpper, "PRIMARY KEY") ||
-			strings.HasPrefix(fUpper, "FOREIGN KEY") ||
-			strings.HasPrefix(fUpper, "UNIQUE") ||
-			strings.HasPrefix(fUpper, "CHECK") ||
-			strings.HasPrefix(fUpper, "CONSTRAINT") ||
-			generatedColumnRegexp.MatchString(stripQuoted(fUpper)) {
-			continue
-		}
-
-		reg := regexp.MustCompile("^[\"`']?([\\w\\d]+)[\"`']?")
-		match := reg.FindStringSubmatch(f)
-
-		if match != nil {
-			res = append(res, "`"+match[1]+"`")
-		}
-	}
-	return res
-}
-
-func (d *ddl) removeColumn(name string) bool {
-	reg := regexp.MustCompile("^(`|'|\"| )" + regexp.QuoteMeta(name) + "(`|'|\"| ) .*?$")
-
-	for i := 0; i < len(d.fields); i++ {
-		if reg.MatchString(d.fields[i]) {
-			d.fields = append(d.fields[:i], d.fields[i+1:]...)
+		if reg.MatchString(f) {
 			return true
 		}
 	}
-
 	return false
 }

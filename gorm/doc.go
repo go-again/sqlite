@@ -53,14 +53,24 @@
 //     gorm.ErrForeignKeyViolated) and SavePointerDialectorInterface
 //     (nested transactions).
 //   - Migrator: an embedded gorm.io/gorm/migrator.Migrator with the
-//     SQLite-specific overrides for HasTable, DropTable, AlterColumn,
-//     DropColumn, CreateConstraint, DropConstraint, HasConstraint,
-//     GetIndexes, and a custom CurrentDatabase that reads
-//     PRAGMA database_list.
-//   - DDL parser (ddl.go) feeding the recreate-table approach SQLite
-//     requires for column type / constraint changes: SQLite's ALTER TABLE
-//     cannot change a column's type or its constraints in place, so the
-//     table is rebuilt — an inherent SQLite limitation, not a version concern.
+//     SQLite-specific overrides for HasTable, HasColumn, DropTable,
+//     AlterColumn, DropColumn, CreateConstraint, DropConstraint,
+//     HasConstraint, GetIndexes, and a custom CurrentDatabase that reads
+//     PRAGMA database_list. DropColumn is SQLite's own ALTER TABLE DROP
+//     COLUMN, which keeps everything else about the table; it drops the
+//     indexes the column is part of first.
+//   - Table rebuilds for column type and constraint changes (AlterColumn,
+//     CreateConstraint, DropConstraint): SQLite's ALTER TABLE cannot make
+//     them in place, so the table is rebuilt by SQLite's documented
+//     procedure, in one transaction on one connection. The rows are copied
+//     column by column (every ordinary column, whatever its name), the
+//     table options (STRICT, WITHOUT ROWID), indexes and triggers are kept,
+//     and foreign-key enforcement is off for the rebuild and checked with
+//     PRAGMA foreign_key_check after it, so the DROP of the old copy cannot
+//     cascade into referencing rows. Inside a transaction SQLite cannot turn
+//     enforcement off, so there a rebuild of a referenced table fails with
+//     ErrRebuildInTransaction instead. The DDL parser (ddl.go) supplies the
+//     column definitions to change.
 //   - DropTableHook interface: third-party gorm plugins that own a sidecar
 //     table or triggers tied to a gorm-managed source table can implement
 //     DropTableHook to cascade their cleanup when callers run
