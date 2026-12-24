@@ -27,22 +27,23 @@ Status legend:
 
 ### Chaining
 
-`vfs/crypto` and `vfs/cksm` both accept an `Options.WrapVFS string` field that names another registered VFS to layer on top of (rather than the system default). The canonical stack is checksum-on-the-inside / encrypt-on-the-outside:
+`vfs/crypto` and `vfs/cksm` both accept an `Options.WrapVFS string` field that names another registered VFS to layer on top of (rather than the system default). For checksummed-then-encrypted storage, cksm goes on the outside and crypto on the inside:
 
 ```go
-cksmName, cksmFS, _ := cksm.New(cksm.Options{})
-defer cksmFS.Close()
-
-cryptoName, cryptoFS, _ := crypto.New(crypto.Options{
-    Key:     key,
-    WrapVFS: cksmName,                            // layer cksm beneath crypto
-})
+cryptoName, cryptoFS, _ := crypto.New(crypto.Options{Key: key})
 defer cryptoFS.Close()
 
-sql.Open("sqlite", "file:db.db?vfs="+cryptoName)
+cksmName, cksmFS, _ := cksm.New(cksm.Options{
+    WrapVFS: cryptoName,                          // layer crypto beneath cksm
+})
+defer cksmFS.Close()
+
+sql.Open("sqlite", "file:db.db?vfs="+cksmName)
 ```
 
-On write, crypto encrypts and forwards to cksm, which stamps the checksum trailer over the ciphertext and forwards to the system default. On read, the order reverses: cksm verifies first (proving the ciphertext arrived intact), then crypto decrypts. Per-file state in each layer lives at the wrapped VFS's `szOsFile` offset, so the layers don't collide.
+On write, cksm stamps the checksum trailer into the plaintext page and forwards it to crypto, which encrypts the whole page, trailer included. On read, crypto decrypts and cksm verifies. The reverse stack (`crypto.Options{WrapVFS: cksmName}`) never checksums: cksm turns itself on only when page 1 carries the SQLite header with `reserved_bytes` = 8, and under crypto it sees only ciphertext. Per-file state in each layer lives at the wrapped VFS's `szOsFile` offset, so the layers don't collide.
+
+cksm offers WAL only when the VFS it wraps does: each file gets a methods table with the `xShm*` slots only if the wrapped file's table has them (`iVersion >= 2` and `xShmMap` set). Over memdb or mvcc, `PRAGMA journal_mode=WAL` leaves the journal mode as it was (outside `locking_mode=EXCLUSIVE`, where SQLite keeps the WAL index in heap memory) instead of crashing on the wrapped file's missing `xShmMap` (`vfs/cksm/shm_test.go::TestCksm_WrappedVFSWithoutShm`).
 
 `vfs/cksm` is a page-level checksum VFS — every main-DB page write computes a 32-bit Fletcher-style rolling sum over the page body and stamps the 8-byte trailer; every read verifies it. Activates only when the database's `reserved_bytes` byte (offset 20 of the SQLite header) reads 8, which `(*sqlite.Conn).EnableChecksums(schema)` sets via `SQLITE_FCNTL_RESERVE_BYTES` and then `VACUUM`s the database to rewrite every existing page with the trailer in place.
 

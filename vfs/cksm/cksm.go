@@ -44,6 +44,10 @@ type FS struct {
 	// transpiled lib does pointer arithmetic against the methods
 	// table.
 	ourIoMethods *sqlite3.Tsqlite3_io_methods
+	// ourIoMethodsNoShm is the same table without the shared-memory
+	// slots, for a file whose wrapped VFS has none (see initIoMethods),
+	// allocated the same way.
+	ourIoMethodsNoShm *sqlite3.Tsqlite3_io_methods
 
 	// wrappedVfsPtr is the Tsqlite3_vfs we forward xOpen to. With
 	// Options.WrapVFS == "" this is the system default VFS; otherwise
@@ -207,6 +211,9 @@ func New(opts Options) (name string, fs *FS, err error) {
 		if fs.ourIoMethods != nil {
 			libc.Xfree(tls, uintptr(unsafe.Pointer(fs.ourIoMethods)))
 		}
+		if fs.ourIoMethodsNoShm != nil {
+			libc.Xfree(tls, uintptr(unsafe.Pointer(fs.ourIoMethodsNoShm)))
+		}
 		libc.Xfree(tls, cvfs)
 		libc.Xfree(tls, cname)
 		tls.Close()
@@ -225,7 +232,7 @@ func (fs *FS) Name() string { return fs.name }
 // first; the VFS stays usable. Idempotent once it has succeeded, and safe for
 // concurrent use.
 //
-// The VFS's C struct, name and method table are not freed, so a user Close
+// The VFS's C struct, name and method tables are not freed, so a user Close
 // could not see — such as a temp database another connection ATTACHed through
 // it — gets an error from it afterwards rather than reading freed memory (a few
 // hundred bytes per closed VFS).

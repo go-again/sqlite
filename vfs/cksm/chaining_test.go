@@ -12,7 +12,7 @@ import (
 )
 
 // TestChain_PlainCksmWithoutCrypto confirms the single-layer cksm path
-// works. (The crypto-over-cksm composition test lives in the vfs/crypto
+// works. (Tests that stack cksm with crypto live in the vfs/crypto
 // module, which may import cksm; cksm must not import crypto.)
 func TestChain_PlainCksmWithoutCrypto(t *testing.T) {
 	if raceEnabled {

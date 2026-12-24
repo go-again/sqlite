@@ -14,12 +14,21 @@
 // that gap by attaching a Fletcher-style checksum to every page.
 //
 // Composition note: cksm wraps the default OS-level VFS by intercepting
-// xRead / xWrite at the page boundary. To stack with
-// [gosqlite.org/vfs/crypto] for checksummed-then-encrypted
-// storage, register cksm first and pass its name as the crypto VFS's
-// [Options.WrapVFS]; cksm itself also accepts an [Options.WrapVFS] when
-// callers want to layer it on top of some other registered VFS instead
-// of the system default.
+// xRead / xWrite at the page boundary; [Options.WrapVFS] layers it on top
+// of some other registered VFS instead. To stack with
+// [gosqlite.org/vfs/crypto] for checksummed-then-encrypted storage,
+// register crypto first and pass its name as cksm's [Options.WrapVFS]:
+// cksm then checksums the plaintext page and crypto encrypts it, trailer
+// included. The other order does not checksum at all: under crypto, cksm
+// sees only ciphertext, whose first page never carries the SQLite header
+// cksm looks for, so it stays off.
+//
+// cksm offers shared memory, which WAL mode needs, only when the VFS it
+// wraps does. Over a VFS without it (vfs/memdb, vfs/mvcc, or a
+// [gosqlite.org/vfs] VFS whose File is not a ShmFile), PRAGMA
+// journal_mode=WAL leaves the journal mode as it was, unless
+// locking_mode=EXCLUSIVE lets SQLite keep the WAL index in its own heap
+// memory.
 //
 // # On-disk format
 //

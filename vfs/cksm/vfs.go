@@ -29,20 +29,31 @@ type perFileState struct {
 	_       [4]byte // pad to 8-byte alignment
 }
 
-// initIoMethods fills the FS's owned io-methods table. The table is
-// allocated via libc so checkptr (-race) doesn't track its
-// arithmetic — modernc's transpiled lib does pointer-arithmetic
-// against the methods struct internally, and Go-heap allocations
-// would trip the analyzer. Returns an error on OOM so callers can
+// initIoMethods fills the FS's two owned io-methods tables: one with the
+// shared-memory slots, for a file whose wrapped methods have them, and one
+// without, for a file whose wrapped methods don't. SQLite offers WAL only to a
+// file whose table has xShmMap, so a file over a VFS without shared memory
+// must not get the first table: its xShm* trampolines would call the
+// wrapped file's missing methods. The tables are allocated via libc so
+// checkptr (-race) doesn't track their arithmetic — modernc's transpiled lib
+// does pointer-arithmetic against the methods struct internally, and Go-heap
+// allocations would trip the analyzer. Returns an error on OOM so callers can
 // fail gracefully instead of crashing the host process.
 func (fs *FS) initIoMethods() error {
-	p := libc.Xmalloc(fs.tls, libc.Tsize_t(unsafe.Sizeof(sqlite3.Tsqlite3_io_methods{})))
+	size := libc.Tsize_t(unsafe.Sizeof(sqlite3.Tsqlite3_io_methods{}))
+	p := libc.Xmalloc(fs.tls, size)
 	if p == 0 {
 		return errors.New("cksm: alloc io-methods: out of memory")
 	}
+	q := libc.Xmalloc(fs.tls, size)
+	if q == 0 {
+		libc.Xfree(fs.tls, p)
+		return errors.New("cksm: alloc io-methods: out of memory")
+	}
 	fs.ourIoMethods = (*sqlite3.Tsqlite3_io_methods)(unsafe.Pointer(p))
-	*fs.ourIoMethods = sqlite3.Tsqlite3_io_methods{
-		FiVersion:               2,
+	fs.ourIoMethodsNoShm = (*sqlite3.Tsqlite3_io_methods)(unsafe.Pointer(q))
+	*fs.ourIoMethodsNoShm = sqlite3.Tsqlite3_io_methods{
+		FiVersion:               1,
 		FxClose:                 cabi.FuncPointer(xCloseTrampoline),
 		FxRead:                  cabi.FuncPointer(xReadTrampoline),
 		FxWrite:                 cabi.FuncPointer(xWriteTrampoline),
@@ -55,12 +66,25 @@ func (fs *FS) initIoMethods() error {
 		FxFileControl:           cabi.FuncPointer(xFileControlTrampoline),
 		FxSectorSize:            cabi.FuncPointer(xSectorSizeTrampoline),
 		FxDeviceCharacteristics: cabi.FuncPointer(xDeviceCharacteristicsTrampoline),
-		FxShmMap:                cabi.FuncPointer(xShmMapTrampoline),
-		FxShmLock:               cabi.FuncPointer(xShmLockTrampoline),
-		FxShmBarrier:            cabi.FuncPointer(xShmBarrierTrampoline),
-		FxShmUnmap:              cabi.FuncPointer(xShmUnmapTrampoline),
 	}
+	*fs.ourIoMethods = *fs.ourIoMethodsNoShm
+	fs.ourIoMethods.FiVersion = 2
+	fs.ourIoMethods.FxShmMap = cabi.FuncPointer(xShmMapTrampoline)
+	fs.ourIoMethods.FxShmLock = cabi.FuncPointer(xShmLockTrampoline)
+	fs.ourIoMethods.FxShmBarrier = cabi.FuncPointer(xShmBarrierTrampoline)
+	fs.ourIoMethods.FxShmUnmap = cabi.FuncPointer(xShmUnmapTrampoline)
 	return nil
+}
+
+// hasShm reports whether a wrapped file's io-methods table has the
+// shared-memory methods, which SQLite requires of a WAL database: iVersion 2
+// or later with xShmMap set, the same test SQLite itself applies.
+func hasShm(methods uintptr) bool {
+	if methods == 0 {
+		return false
+	}
+	m := (*sqlite3.Tsqlite3_io_methods)(unsafe.Pointer(methods))
+	return m.FiVersion >= 2 && m.FxShmMap != 0
 }
 
 func (fs *FS) perFileStateOf(pFile uintptr) *perFileState {
@@ -109,7 +133,11 @@ func xOpenTrampoline(tls *libc.TLS, pVfs, zName, pFile uintptr, flags int32, pOu
 	}
 
 	registerFile(pFile, fs)
-	base.FpMethods = uintptr(unsafe.Pointer(fs.ourIoMethods))
+	methods := fs.ourIoMethodsNoShm
+	if hasShm(pst.defaultMethods) {
+		methods = fs.ourIoMethods
+	}
+	base.FpMethods = uintptr(unsafe.Pointer(methods))
 	return sqlite3.SQLITE_OK
 }
 
