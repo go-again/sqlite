@@ -2,6 +2,9 @@ package fts
 
 import (
 	"fmt"
+	"math"
+	"reflect"
+	"strconv"
 
 	"gosqlite.org/internal/sqlid"
 )
@@ -27,95 +30,113 @@ func validIdent(s string) bool { return ValidIdent(s) }
 
 // assignSQLType converts a SQLite-scanned value to the concrete generic type
 // T. The driver's underlying types are restricted to nil, int64, float64,
-// string, []byte; we accept each and convert via the SQLType union.
+// string, []byte; T may be any type in the SQLType union, named types
+// included.
+//
+// Integers convert exactly: an int64 that doesn't fit T (a negative value for
+// an unsigned T, or one outside int32's range for an int32 T) is an error, not a
+// wrapped or rounded value, so a key read back from the index always deletes
+// the same row.
 func assignSQLType[T SQLType](raw any) (T, error) {
-	var zero T
+	var out T
+	// Fast paths for the exact types the driver hands back, which skip
+	// reflection on the Search hot path.
 	switch v := raw.(type) {
 	case nil:
-		return zero, nil
+		return out, nil
 	case int64:
-		// Direct int64 → int64 fast-path. Without it the value would
-		// detour through float64, which silently mangles rowids above
-		// 2^53 — a real failure mode for snowflake IDs or unix-nano
-		// keys held in FTS5 INTEGER PRIMARY KEY columns.
-		if _, ok := any(zero).(int64); ok {
-			return any(v).(T), nil
+		if p, ok := any(&out).(*int64); ok {
+			*p = v
+			return out, nil
 		}
-		return convertNumber[T](float64(v))
-	case float64:
-		return convertNumber[T](v)
 	case string:
-		// String → string fast-path skips the `[]byte(v)` copy that
-		// convertText would otherwise compute eagerly — the alternate
-		// arm is discarded for T = string, so the alloc was per-row
-		// dead weight on the FTS Search hot path. Cross-type
-		// (T = []byte) still pays one alloc; numeric T fails fast.
-		if _, ok := any(zero).(string); ok {
-			return any(v).(T), nil
+		if p, ok := any(&out).(*string); ok {
+			*p = v
+			return out, nil
 		}
-		if _, ok := any(zero).([]byte); ok {
-			return any([]byte(v)).(T), nil
-		}
-		return convertText[T](v, nil)
 	case []byte:
-		// []byte → []byte fast-path skips the matching `string(v)`
-		// alloc. Cross-type (T = string) still pays one alloc.
-		if _, ok := any(zero).([]byte); ok {
-			return any(v).(T), nil
+		if p, ok := any(&out).(*[]byte); ok {
+			*p = v
+			return out, nil
 		}
-		if _, ok := any(zero).(string); ok {
-			return any(string(v)).(T), nil
-		}
-		return convertText[T]("", v)
 	}
-	return zero, fmt.Errorf("cannot assign %T to %T", raw, zero)
+	if err := assignValue(reflect.ValueOf(&out).Elem(), raw); err != nil {
+		return out, err
+	}
+	return out, nil
 }
 
-// convertNumber converts a numeric scan value to the requested T. If T isn't
-// numeric (e.g. T is string) we coerce via fmt.Sprint, mirroring the way
-// database/sql.Scan handles cross-type assignment of integer columns into
-// string targets.
-func convertNumber[T SQLType](f float64) (T, error) {
-	var zero T
-	switch any(zero).(type) {
-	case int:
-		return any(int(f)).(T), nil
-	case int32:
-		return any(int32(f)).(T), nil
+// assignValue stores raw in dst, whose kind is one of the SQLType kinds.
+func assignValue(dst reflect.Value, raw any) error {
+	kind := dst.Kind()
+	isBytes := kind == reflect.Slice // ~[]byte is the only slice in SQLType
+	switch v := raw.(type) {
 	case int64:
-		return any(int64(f)).(T), nil
-	case uint:
-		return any(uint(f)).(T), nil
-	case uint32:
-		return any(uint32(f)).(T), nil
-	case uint64:
-		return any(uint64(f)).(T), nil
-	case float32:
-		return any(float32(f)).(T), nil
+		switch {
+		case dst.CanInt():
+			if dst.OverflowInt(v) {
+				return fmt.Errorf("integer %d overflows %s", v, dst.Type())
+			}
+			dst.SetInt(v)
+		case dst.CanUint():
+			if v < 0 || dst.OverflowUint(uint64(v)) {
+				return fmt.Errorf("integer %d overflows %s", v, dst.Type())
+			}
+			dst.SetUint(uint64(v))
+		case dst.CanFloat():
+			dst.SetFloat(float64(v))
+		case kind == reflect.String:
+			dst.SetString(strconv.FormatInt(v, 10))
+		case isBytes:
+			dst.SetBytes(strconv.AppendInt(nil, v, 10))
+		default:
+			return fmt.Errorf("cannot assign int64 to %s", dst.Type())
+		}
 	case float64:
-		return any(f).(T), nil
+		switch {
+		case dst.CanInt():
+			if !(v >= math.MinInt64 && v < math.MaxInt64) || dst.OverflowInt(int64(v)) { // also NaN
+				return fmt.Errorf("real %g overflows %s", v, dst.Type())
+			}
+			dst.SetInt(int64(v))
+		case dst.CanUint():
+			if !(v >= 0 && v < math.MaxUint64) || dst.OverflowUint(uint64(v)) { // also NaN
+				return fmt.Errorf("real %g overflows %s", v, dst.Type())
+			}
+			dst.SetUint(uint64(v))
+		case dst.CanFloat():
+			dst.SetFloat(v)
+		case kind == reflect.String:
+			dst.SetString(fmt.Sprintf("%g", v))
+		case isBytes:
+			dst.SetBytes(fmt.Appendf(nil, "%g", v))
+		default:
+			return fmt.Errorf("cannot assign float64 to %s", dst.Type())
+		}
 	case string:
-		return any(fmt.Sprintf("%g", f)).(T), nil
+		switch {
+		case kind == reflect.String:
+			dst.SetString(v)
+		case isBytes:
+			dst.SetBytes([]byte(v))
+		default:
+			// The index's K/V are wrong for the data shape; a zero value
+			// would mask the misconfiguration.
+			return fmt.Errorf("text column scanned into %s", dst.Type())
+		}
 	case []byte:
-		return any([]byte(fmt.Sprintf("%g", f))).(T), nil
+		switch {
+		case kind == reflect.String:
+			dst.SetString(string(v))
+		case isBytes:
+			dst.SetBytes(v)
+		default:
+			return fmt.Errorf("blob column scanned into %s", dst.Type())
+		}
+	default:
+		return fmt.Errorf("cannot assign %T to %s", raw, dst.Type())
 	}
-	return zero, fmt.Errorf("convertNumber: unsupported T=%T", zero)
-}
-
-// convertText converts a text scan value (either as string or []byte) to T.
-func convertText[T SQLType](s string, b []byte) (T, error) {
-	var zero T
-	switch any(zero).(type) {
-	case string:
-		return any(s).(T), nil
-	case []byte:
-		return any(b).(T), nil
-	case int, int32, int64, uint, uint32, uint64, float32, float64:
-		// Refuse silently — the index's K/V are wrong for the data shape.
-		// Returning the zero value would mask the misconfiguration.
-		return zero, fmt.Errorf("convertText: text column scanned into numeric T=%T", zero)
-	}
-	return zero, fmt.Errorf("convertText: unsupported T=%T", zero)
+	return nil
 }
 
 // toString coerces a scanned column value to string. Used for the snippet/

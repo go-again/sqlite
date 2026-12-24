@@ -163,7 +163,12 @@ type SQLType interface {
 }
 ```
 
-Pure compile-time constraint; no test needed (the type system enforces it). If you try `fts.New[struct{}, ...]`, the code doesn't compile.
+Pure compile-time constraint; no test needed (the type system enforces it). If you try `fts.New[struct{}, ...]`, the code doesn't compile. Named types over these work too.
+
+| Conversion | Status | Test |
+|---|---|---|
+| Integer keys of every width round-trip exactly (no float64 detour), named types included | ✓ typed | `TestSearchPreservesInt64RowidAbove2_53`, `TestKeysAbove2_53ForEveryIntegerType` |
+| A rowid that doesn't fit `K` is an error from Search, never wrapped or saturated | ✓ typed | `TestKeyOverflowIsAnError` |
 
 ## Verification recipe
 

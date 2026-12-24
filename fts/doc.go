@@ -14,10 +14,13 @@
 // # Key types
 //
 // The K type parameter is the FTS5 rowid. K may be any int / int32 /
-// int64 / uint / uint32 / uint64 / float32 / float64 / string / []byte.
-// int64 keys are preserved at full 63-bit precision (no float64
-// detour), so snowflake IDs, unix-nano timestamps, and any other key
-// above 2^53 survive the Search round-trip exactly.
+// int64 / uint / uint32 / uint64 / float32 / float64 / string / []byte,
+// or a named type over one of them. Integer keys convert exactly, with
+// no float64 detour, so snowflake IDs, unix-nano timestamps, and any
+// other key above 2^53 survive the Search round-trip. A rowid that
+// doesn't fit K, such as a negative one for an unsigned K or one beyond
+// int32's range for an int32 K, is an error from Search, never a
+// wrapped or saturated key.
 //
 // V is the column type for the indexed text; string is the canonical
 // choice but []byte also works for raw-bytes columns.
