@@ -52,6 +52,15 @@ test-one PATTERN:
 test-race:
     go test -race -count=1 -timeout 5m ./...
 
+# modernc's full suite takes about seven minutes: two of its tests wait out a
+# 200-second context.
+#
+# Vendored upstream suites (modernc; mattn's TestMath/TestUnlock) and tests/sql, as CI runs them.
+test-upstream:
+    go test -tags=modernc_upstream -count=1 -timeout 12m .
+    go test -tags=mattn_upstream -count=1 -timeout 5m -run 'TestMath|TestUnlock' .
+    go test -count=1 -timeout 2m ./tests/sql/...
+
 # Test with coverage; outputs HTML to /tmp/cover.html.
 coverage:
     go test -count=1 -coverprofile=/tmp/cover.out ./...
@@ -278,7 +287,7 @@ lint-examples:
 
 # Full CI parity: everything CI runs, in order. Slower than `default`. Now mirrors
 # CI's submodule + pin coverage (the old `ci` skipped xorm-compat and the pins).
-ci: build test test-race lint cross-build test-submodules check-pins
+ci: build test test-race test-upstream lint cross-build test-submodules check-pins
 
 # Clean test artifacts (.test binaries, cover files).
 clean:

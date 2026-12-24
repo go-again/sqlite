@@ -118,6 +118,7 @@ Dot-prefixed top-level dirs (e.g. `.plans/`) are local-only working state, gitig
 | Build / test / lint | `just build` · `just test` · `just lint` |
 | One named test | `just test-one TestBLOB_` |
 | Race detector | `just test-race` |
+| Upstream suites (modernc, mattn) and SQL conformance, as CI runs them | `just test-upstream` (about seven minutes; run it before a release) |
 | Format check / apply | `just fmt-check` / `just fmt` |
 | Run / smoke-test examples | `just example <name>` / `just examples` |
 | Cross-build CI targets | `just cross-build` |
