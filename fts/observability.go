@@ -102,6 +102,21 @@ func (o *Observable[K, V]) Delete(ctx context.Context, keys ...K) error {
 	return err
 }
 
+// DeleteValues records the operation as a delete and delegates.
+func (o *Observable[K, V]) DeleteValues(ctx context.Context, items ...Attr[K, V]) error {
+	start := time.Now()
+	err := o.inner.DeleteValues(ctx, items...)
+	dur := time.Since(start)
+	if o.cfg.logger != nil {
+		o.log(ctx, "fts.delete_values", err, slog.String("table", o.inner.Name()),
+			slog.Int("count", len(items)), slog.Duration("dur", dur))
+	}
+	if o.cfg.recorder != nil {
+		o.cfg.recorder.OnDelete(ctx, o.inner.Name(), len(items), dur, err)
+	}
+	return err
+}
+
 // Search wraps the underlying iter.Seq2 so the recorder/logger fire exactly
 // once per Search invocation (after the iterator is fully drained or cleaned
 // up by an early break). The recorded match string is FTS5's MATCH RHS.

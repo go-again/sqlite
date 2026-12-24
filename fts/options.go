@@ -140,7 +140,7 @@ type Options struct {
 
 	// ContentlessDelete enables FTS5's contentless_delete=1 option, allowing
 	// rows to be DELETEd from a contentless table. Has no effect unless
-	// Contentless=true. Requires SQLite >= 3.43.
+	// Contentless=true.
 	ContentlessDelete bool
 }
 

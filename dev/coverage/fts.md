@@ -106,15 +106,15 @@ FTS5 exposes scalar/table-valued functions callable in SELECTs against an FTS5 t
 
 Idiomatic FTS5 invocation: `INSERT INTO fts(fts) VALUES('command')`.
 
-| Command | Status | Test |
-|---|---|---|
+| Command | Status | Test | Notes |
+|---|---|---|---|
 | `'rebuild'` | ✓ typed | `TestExternal_ContentTable`, `TestContentless_*` (rebuild populates external/contentless indexes) |
 | `'optimize'` | ✓ typed | `TestIndex_OptimizeAndMerge` |
 | `'merge'`, with `rank` set to page count | ✓ typed | `TestIndex_OptimizeAndMerge` |
 | `'delete-all'` | ✓ typed | `TestIndex_MaintenanceExtras` (`DeleteAll`; errors on non-contentless) | Clears a contentless / external-content index. |
-| `'integrity-check'` | ✓ typed | `TestIndex_MaintenanceExtras` (`IntegrityCheck`) | Validates internal FTS5 invariants; surfaces corruption as an error. |
+| `'integrity-check'`, with `rank = 1` | ✓ typed | `TestIndex_MaintenanceExtras`, `TestExternal_DeleteAfterSourceGone`, `TestExternal_ReindexChangedRow`, `TestExternal_IntegrityCheckUnindexedRow` (`IntegrityCheck`); raw form in `TestRaw_IntegrityCheck` | `rank = 1` also checks an external-content index against its content table: entries a late `Delete` or a replacing `Insert` left behind, and content rows never indexed. A contentless index has no content to compare with. |
+| `'delete'` (remove an entry by its indexed values) | ✓ typed | `TestExternal_DeleteAfterSourceGone`, `TestExternal_ReindexChangedRow`, `TestContentless_ReindexWithDeleteValues`, `TestDeleteValues_RefusedOnOrdinaryIndex` | `DeleteValues(ctx, old...)`. For external-content indexes whose source row changed or went, and plain contentless ones. FTS5 refuses it on ordinary and `contentless_delete=1` indexes. |
 | `'rank'` (set default rank function) | ✓ typed | `TestIndex_MaintenanceExtras` (`SetRank`) | e.g. `SetRank(ctx, "bm25(10.0, 5.0)")`. |
-| `'integrity-check', 1` (full check) | ✓ raw | `TestRaw_IntegrityCheck` | Same test covers both the default and rank-coded forms. |
 | `'pgsz'`, `'crisismerge'`, `'automerge'` (tuning knobs) | ✓ raw | `TestRaw_PgszTuning`, `TestRaw_AutomergeAndCrisismerge` | Performance tuning. Raw SQL only. `usermerge` is accepted but not exercised here. |
 
 ## Vocabulary tables (fts5vocab)
@@ -130,11 +130,12 @@ Typed `fts.Vocab` over `CREATE VIRTUAL TABLE … USING fts5vocab(index, kind)` �
 
 ## Insert / delete
 
-| Operation | Status | Test |
-|---|---|---|
+| Operation | Status | Test | Notes |
+|---|---|---|---|
 | `INSERT INTO fts (rowid, col, ...) VALUES (...)` (single tx) | ✓ typed | `TestNew_DefaultOptions` |
 | Batch insert in a single transaction | ✓ typed | covered transitively (Insert wraps in `BeginTx`) |
-| `DELETE FROM fts WHERE rowid = ?` | ✓ typed | `TestIndex_Delete`, `TestContentless_DeleteSupported` |
+| `DELETE FROM fts WHERE rowid = ?` | ✓ typed | `TestIndex_Delete`, `TestContentless_DeleteSupported` | On an external-content index it must run while the source row still holds the indexed values; afterwards use `DeleteValues`. |
+| `INSERT OR REPLACE` replaces an indexed key | ✓ typed | `TestInsert_ReplaceByIndexKind`, `TestExternal_ReindexChangedRow`, `TestContentless_ReindexWithDeleteValues` | Only on ordinary and `contentless_delete=1` indexes. External-content and plain contentless indexes keep the old tokens; remove them with `DeleteValues` first. |
 | `UPDATE fts SET col = ? WHERE rowid = ?` | ✓ raw | `TestRaw_UpdateRow` | Works via raw SQL; no typed `Update`. |
 
 ## Observability
@@ -150,8 +151,6 @@ Typed `fts.Vocab` over `CREATE VIRTUAL TABLE … USING fts5vocab(index, kind)` �
 
 - **Custom Go tokenizers** are exposed via the root-package `(*sqlite.Conn).RegisterFTS5Tokenizer` (the `fts5_api` `xCreateTokenizer` binding) — not through this typed `fts/` package, since registration needs the raw connection. The four built-in tokenizers (Unicode61, Ascii, Porter, Trigram) remain typed here.
 - **`matchinfo()` is not an FTS5 function.** It existed in FTS3/FTS4 and is intentionally not carried over; `bm25()` (or a custom rank function) replaces it. Confirmed via probe: SQLite returns `no such function: matchinfo`.
-- **No `integrity-check` typed wrapper.** Reachable via raw SQL (`TestRaw_IntegrityCheck`); add a typed wrapper when there's a real use case.
-- **No `delete-all` typed wrapper for contentless tables.** Reachable via raw SQL (`TestRaw_ContentlessDeleteAll`).
 - **No typed Update.** FTS5 supports `UPDATE` on rowid (`TestRaw_UpdateRow`); we don't surface it. Delete+Insert in a transaction is the supported typed pattern today.
 
 ## SQLType constraint

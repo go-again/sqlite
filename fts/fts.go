@@ -63,8 +63,9 @@ type Index[K, V SQLType] struct {
 	// Pre-rendered SQL for the per-row Insert / Delete paths. Computed
 	// once from (name, columns) at New/Open time; saves repeating the
 	// fmt.Sprintf + strings.Repeat dance on every call.
-	insertSQL string
-	deleteSQL string
+	insertSQL       string
+	deleteSQL       string
+	deleteValuesSQL string
 }
 
 // buildSQL pre-renders the per-row SQL strings for Insert/Delete.
@@ -77,6 +78,12 @@ func (i *Index[K, V]) buildSQL() {
 		quote(i.name), strings.Join(cols, ", "), placeholders,
 	)
 	i.deleteSQL = fmt.Sprintf("DELETE FROM %s WHERE rowid = ?", quote(i.name))
+	// FTS5's 'delete' command: the hidden column named after the table carries
+	// the command, the rest carry the values the entry was indexed with.
+	i.deleteValuesSQL = fmt.Sprintf(
+		"INSERT INTO %s (%s, %s) VALUES ('delete', %s)",
+		quote(i.name), quote(i.name), strings.Join(cols, ", "), placeholders,
+	)
 }
 
 // ErrAlreadyExists wraps the error returned by New when the named FTS5
@@ -264,13 +271,47 @@ func (i *Index[K, V]) Columns() []string {
 	return out
 }
 
-// Insert adds (or replaces) one or more rows in a single transaction. Use
-// the Attr.Extras map to supply values for non-primary columns.
+// Insert adds one or more rows in a single transaction. Use the Attr.Extras
+// map to supply values for non-primary columns.
 //
 // For single-column indexes the Value field maps to the column named in
 // Options.Columns (default "value"). For multi-column indexes the primary
 // column receives Value and the rest receive Extras[colName].
+//
+// On an ordinary index, and on a contentless one with ContentlessDelete, a key
+// that is already indexed is replaced. Elsewhere FTS5 can't find the old entry's
+// tokens: an external-content index looks them up in the content table, which
+// by then usually holds the new values, and a plain contentless index keeps no
+// copy of them at all. There the old entry stays, and still matches its old
+// terms. To re-index a row on those indexes, remove the old entry first with
+// [Index.DeleteValues], passing the values it was indexed with.
 func (i *Index[K, V]) Insert(ctx context.Context, items ...Attr[K, V]) error {
+	return i.execEach(ctx, "fts.Insert", i.insertSQL, items)
+}
+
+// DeleteValues removes the entries for items from the index, through FTS5's
+// 'delete' command. Each item carries the key and the column values the entry
+// was indexed with, as Insert received them.
+//
+// It is the delete for the indexes that can't look an entry's tokens up for
+// themselves: an external-content index whose source row has changed or been
+// deleted, and a contentless index without ContentlessDelete. The values must be
+// exactly the indexed ones: FTS5 removes the tokens they produce, so different
+// values leave the real entry behind and corrupt the index. On an
+// external-content index [Index.IntegrityCheck] reports that; a contentless
+// index has no content to check against, so the damage shows only as a later
+// search failing with SQLITE_CORRUPT_VTAB. FTS5 refuses the command on an ordinary
+// index and on a contentless one with ContentlessDelete; use [Index.Delete]
+// there.
+//
+// All items are removed in a single transaction.
+func (i *Index[K, V]) DeleteValues(ctx context.Context, items ...Attr[K, V]) error {
+	return i.execEach(ctx, "fts.DeleteValues", i.deleteValuesSQL, items)
+}
+
+// execEach runs stmt once per item, binding the key and the column values,
+// in a single transaction.
+func (i *Index[K, V]) execEach(ctx context.Context, op, stmt string, items []Attr[K, V]) error {
 	if len(items) == 0 {
 		return nil
 	}
@@ -279,7 +320,7 @@ func (i *Index[K, V]) Insert(ctx context.Context, items ...Attr[K, V]) error {
 	if err != nil {
 		return err
 	}
-	prep, err := tx.PrepareContext(ctx, i.insertSQL)
+	prep, err := tx.PrepareContext(ctx, stmt)
 	if err != nil {
 		return errors.Join(err, tx.Rollback())
 	}
@@ -296,14 +337,23 @@ func (i *Index[K, V]) Insert(ctx context.Context, items ...Attr[K, V]) error {
 			args = append(args, a.Extras[col])
 		}
 		if _, err := prep.ExecContext(ctx, args...); err != nil {
-			return errors.Join(fmt.Errorf("fts.Insert[%d]: %w", n, err), tx.Rollback())
+			return errors.Join(fmt.Errorf("%s[%d]: %w", op, n, err), tx.Rollback())
 		}
 	}
 	return tx.Commit()
 }
 
-// Delete removes the rows with the given keys. Returns nil if none of them
-// existed.
+// Delete removes the rows with the given keys. A key that isn't indexed is not
+// an error.
+//
+// On an external-content index FTS5 finds the tokens to remove by reading the
+// row from the content table, so Delete must run while the source row still
+// holds the values it was indexed with. Once the source row has changed or been
+// deleted, use [Index.DeleteValues] with the old values instead; the SyncUpdate
+// and SyncDelete triggers do exactly that. Otherwise the old entry stays in the
+// index: a search that matches it fails with SQLITE_CORRUPT_VTAB, and
+// [Index.IntegrityCheck] reports the damage. [Index.Rebuild] repairs it. A
+// contentless index without ContentlessDelete refuses Delete; use DeleteValues.
 func (i *Index[K, V]) Delete(ctx context.Context, keys ...K) error {
 	if len(keys) == 0 {
 		return nil
@@ -347,11 +397,18 @@ func (i *Index[K, V]) Merge(ctx context.Context, pages int) error {
 	return err
 }
 
-// IntegrityCheck runs FTS5's internal consistency check over the index,
-// returning a non-nil error if it is corrupt (the index and its content disagree,
-// or a shadow table is damaged).
+// IntegrityCheck runs FTS5's consistency check over the index and returns a
+// non-nil error if it is corrupt: a shadow table is damaged, or the index
+// disagrees with the content it was built from. That content is the index's own
+// copy on an ordinary index, and the content table on an external-content one,
+// so the check also catches entries left behind by a [Index.Delete] or an
+// [Index.Insert] that ran after the source row changed, and content rows that
+// were never indexed. A contentless index
+// keeps no content to compare with; only its internal structure is checked.
 func (i *Index[K, V]) IntegrityCheck(ctx context.Context) error {
-	_, err := i.db.ExecContext(ctx, fmt.Sprintf("INSERT INTO %s(%s) VALUES('integrity-check')", quote(i.name), quote(i.name)))
+	// rank = 1 asks FTS5 to compare an external-content index with its content
+	// table too; without it only the index's internal structure is checked.
+	_, err := i.db.ExecContext(ctx, fmt.Sprintf("INSERT INTO %s(%s, rank) VALUES('integrity-check', 1)", quote(i.name), quote(i.name)))
 	return err
 }
 
