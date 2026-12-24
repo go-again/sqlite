@@ -47,12 +47,12 @@ type VFS struct {
 	codec      Compression
 	keyCfg     keyConfig // encryption inputs from Options (raw key / recipients / identities)
 
-	// cipher is the data-key cipher resolved at the main-DB open, cached so the
-	// aux pass-through files (journal/WAL/temp) encrypt with it; nil = unencrypted.
-	// One VFS backs one database, so every open resolves the SAME cipher — but
-	// pooled connections can open concurrently (each cold connection triggers its
-	// own Open), so the write and the aux-open read are guarded to make the
-	// publication well-defined under the race detector.
+	// cipher is the data-key cipher resolved at the last main-DB open; nil when
+	// that database is unencrypted. It only says whether a temp file is encrypted,
+	// under ephemeral: a journal or -wal takes the cipher of its own database's
+	// container (see [VFS.sidecarCipher]). Pooled connections can open
+	// concurrently (each cold connection triggers its own Open), so both are
+	// guarded by cipherMu.
 	//
 	// preserveNewFiles, when set (only by [CompactLogical]), makes a NEW main-DB file
 	// created through this VFS — a VACUUM INTO target — seal to the FIRST-opened
@@ -63,6 +63,7 @@ type VFS struct {
 	// cipherMu.
 	cipherMu     sync.Mutex
 	cipher       crypto.PageCipher
+	ephemeral    crypto.PageCipher
 	mainReadOnly bool // resolved read-only state of the main-DB open (guarded by cipherMu)
 	// mainOpenErr is the error of the last failed main-DB open (guarded by
 	// cipherMu). SQLite reduces it to a result code, so Open returns it from
@@ -180,10 +181,17 @@ func (v *VFS) Open(name string, flags vfs.OpenFlags) (vfs.File, vfs.OpenFlags, e
 		v.cipherMu.Unlock()
 		return f, flags, nil
 	}
-	v.cipherMu.Lock()
-	cipher := v.cipher
-	v.cipherMu.Unlock()
-	f, err := openPass(name, flags, cipher)
+	// Cleaning up after a transaction across ATTACHed databases, SQLite opens each
+	// one's rollback journal with the super-journal flag: it is that journal.
+	kind := flags
+	if flags.Has(openSuperJournal) && strings.HasSuffix(name, "-journal") {
+		kind = kind&^openSuperJournal | vfs.OpenMainJournal
+	}
+	cipher, err := v.sidecarCipher(name, kind)
+	if err != nil {
+		return nil, 0, err
+	}
+	f, err := openPass(name, kind, cipher)
 	if err != nil {
 		return nil, 0, err
 	}

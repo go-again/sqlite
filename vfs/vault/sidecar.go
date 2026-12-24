@@ -1,0 +1,77 @@
+package vault
+
+import (
+	"crypto/rand"
+	"strings"
+
+	"gosqlite.org/vfs"
+	"gosqlite.org/vfs/crypto"
+)
+
+// sidecarCipher returns the cipher a pass-through file opened by name is
+// encrypted under. A database's rollback journal and -wal take the data key of
+// that database's container, found by name: in recipients mode every container
+// has its own key, and the one this VFS opened last need not be the right one (an
+// ATTACHed database, or another connection's). A file of no database — a temp
+// database or journal, a sub-journal, a transient file — lives only as long as
+// the connection, and takes the VFS's ephemeral key, under [Options.Cipher].
+//
+// A super-journal, which ties together the journals of one transaction across
+// ATTACHed databases, is not encrypted. It holds only the names of those
+// journals, which the directory shows anyway, and each of the databases, which
+// may each have a key of its own, must be able to read it when it recovers
+// alone.
+func (v *VFS) sidecarCipher(name string, flags vfs.OpenFlags) (crypto.PageCipher, error) {
+	if flags.Has(openSuperJournal) {
+		return nil, nil
+	}
+	if db, ok := sidecarOf(name, flags); ok {
+		containers.mu.Lock()
+		c := containers.m[db]
+		containers.mu.Unlock()
+		if c != nil {
+			return c.cipher, nil
+		}
+	}
+	v.cipherMu.Lock()
+	defer v.cipherMu.Unlock()
+	if v.cipher == nil {
+		return nil, nil // no database this VFS opened is encrypted
+	}
+	if v.ephemeral == nil {
+		kind := v.keyCfg.cipher
+		key := make([]byte, crypto.KeyLen(kind))
+		if _, err := rand.Read(key); err != nil {
+			return nil, err
+		}
+		cph, err := crypto.NewCipher(kind, key)
+		if err != nil {
+			return nil, err
+		}
+		v.ephemeral = cph
+	}
+	return v.ephemeral, nil
+}
+
+// openSuperJournal is SQLITE_OPEN_SUPER_JOURNAL, the flag of the file that ties
+// together the journals of one transaction across ATTACHed databases. It is
+// named after the main database, with "-mj" and a random suffix.
+const openSuperJournal vfs.OpenFlags = 0x00004000
+
+// sidecarOf returns the database a named rollback journal, -wal or
+// super-journal belongs to.
+func sidecarOf(name string, flags vfs.OpenFlags) (string, bool) {
+	switch {
+	case name == "":
+		return "", false
+	case flags.Has(vfs.OpenMainJournal):
+		return strings.CutSuffix(name, "-journal")
+	case flags.Has(vfs.OpenWAL):
+		return strings.CutSuffix(name, "-wal")
+	case flags.Has(openSuperJournal):
+		if i := strings.LastIndex(name, "-mj"); i > 0 {
+			return name[:i], true
+		}
+	}
+	return "", false
+}
