@@ -131,6 +131,13 @@ A call's context ends not just a running statement (via `sqlite3_interrupt`) but
 | `(*Conn).CollationNeeded` | `sqlite3_collation_needed` | fires when a statement references an undefined collation; handler defines it on demand (typically via `RegisterCollation`) | `TestCollationNeeded_Custom` |
 | `(*Conn).AnyCollationNeeded` | (built on the above) | defines every unknown collation as byte-wise/BINARY so foreign schemas open/ATTACH/restore without "no such collation sequence" | `TestCollationNeeded_AnyFakesBinary`, `TestCollationNeeded_DrainOnClose` |
 
+## Closed connections and extensions — [`conn.go`](../../conn.go), [`limits.go`](../../limits.go), [`busy.go`](../../busy.go), [`driver.go`](../../driver.go)
+
+| Behavior | Mechanism | Test |
+|---|---|---|
+| A `*Conn` method called after the connection closed (`GetLimit`, `SetLimit`, `IsReadOnly`, `Serialize`, `Deserialize`, `NewBackup`, `NewRestore`, `ColumnInfo`, `RegisterBusyHandler`, `RegisterFunc`, `RegisterAggregator`, `RegisterCollation`, `RegisterWindowFunction`) | returns an error wrapping `driver.ErrBadConn` (the limits return -1, `RegisterBusyHandler` does nothing) instead of handing SQLite a NULL `sqlite3*`, which this build does not check | `TestClosedConnMethods` |
+| `Driver.Extensions` | loaded with only the C API enabled (`SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION`); the SQL function `load_extension()` stays disabled | `TestDriverExtensionsKeepSQLFunctionOff` |
+
 ## Reflective UDF registration — [`compat_register.go`](../../compat_register.go), [`windows.go`](../../windows.go)
 
 | Behavior | Mechanism | Test |

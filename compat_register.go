@@ -101,6 +101,9 @@ var cNameFreed func()
 // register returns: SQLite copies the name of a function or collation it
 // creates, so the copy is needed only for the call.
 func (c *conn) withCName(name string, register func(cName uintptr) error) error {
+	if c.closed() {
+		return errConnClosed
+	}
 	cName, err := libc.CString(name)
 	if err != nil {
 		return err

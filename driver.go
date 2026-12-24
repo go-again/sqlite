@@ -10,6 +10,7 @@ import (
 	"maps"
 	"sync"
 
+	sqlite3 "modernc.org/sqlite/lib"
 	"modernc.org/sqlite/vtab"
 )
 
@@ -31,6 +32,11 @@ type Driver struct {
 	// Extensions is a list of SQLite extension shared-library paths to load
 	// into every new connection via sqlite3_load_extension. Loaded after the
 	// connection is opened but before user ConnectHook fires. Mattn-compatible.
+	//
+	// Loading them enables only the C API (SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION),
+	// which stays on, so ConnectHook can call [Conn.LoadExtension]; the SQL
+	// function load_extension() stays disabled, so SQL the application runs —
+	// an injected string included — cannot load a library.
 	Extensions []string
 
 	// ConnectHook, if non-nil, is invoked once for every newly-opened
@@ -205,15 +211,9 @@ func (d *Driver) Open(name string) (conn driver.Conn, err error) {
 
 	// Mattn-compat: load any driver-level extensions, then run ConnectHook.
 	if len(d.Extensions) > 0 {
-		if err := c.enableLoadExtension(true); err != nil {
+		if err := c.loadDriverExtensions(d.Extensions); err != nil {
 			c.Close()
-			return nil, fmt.Errorf("enable load extension: %w", err)
-		}
-		for _, ext := range d.Extensions {
-			if err := c.loadExtension(ext, ""); err != nil {
-				c.Close()
-				return nil, fmt.Errorf("load extension %q: %w", ext, err)
-			}
+			return nil, err
 		}
 	}
 	// Snapshot ConnectHook under d.mu so RegisterAutoHook's concurrent
@@ -274,4 +274,19 @@ func RegisterAutoHook(reg func(*Conn) error) {
 		}
 		return reg(c)
 	}
+}
+
+// loadDriverExtensions loads the libraries at paths ([Driver.Extensions])
+// into c. It enables the load_extension C API only: sqlite3_enable_load_extension
+// would also enable the SQL function load_extension(), and leave it on.
+func (c *conn) loadDriverExtensions(paths []string) error {
+	if _, err := c.dbConfigBool(DBConfigOp(sqlite3.SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION), 1); err != nil {
+		return fmt.Errorf("enable load extension: %w", err)
+	}
+	for _, ext := range paths {
+		if err := c.loadExtension(ext, ""); err != nil {
+			return fmt.Errorf("load extension %q: %w", ext, err)
+		}
+	}
+	return nil
 }

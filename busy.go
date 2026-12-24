@@ -36,8 +36,13 @@ var xBusyHandlers = struct {
 // Per-connection, like the other hooks: pin the pool so the handler is on the
 // connection a later query uses.
 //
+// On a closed connection it does nothing.
+//
 // https://sqlite.org/c3ref/busy_handler.html
 func (c *Conn) RegisterBusyHandler(handler BusyHandler) {
+	if c.closed() {
+		return
+	}
 	if handler == nil {
 		xBusyHandlers.mu.Lock()
 		delete(xBusyHandlers.m, c.db)

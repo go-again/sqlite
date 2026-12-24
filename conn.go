@@ -32,6 +32,11 @@ import (
 // produces corrupted data instead of an error.
 var errBindValueTooLarge = errors.New("sqlite: bind value larger than 2 GiB; SQLite's int32 length field can't represent it")
 
+// errConnClosed is the error of a Conn method called after the connection
+// closed (a *Conn kept past (*sql.Conn).Raw, say). It wraps
+// driver.ErrBadConn, so database/sql discards the connection.
+var errConnClosed = fmt.Errorf("sqlite: connection is closed: %w", driver.ErrBadConn)
+
 type conn struct {
 	db  uintptr // *sqlite3.Xsqlite3
 	tls *libc.TLS
@@ -485,6 +490,9 @@ func (c *conn) columnName(pstmt uintptr, n int) (string, error) {
 //		return nil
 //	})
 func (c *conn) ColumnInfo(query string) (_ []ColumnInfo, err error) {
+	if c.closed() {
+		return nil, errConnClosed
+	}
 	p, err := libc.CString(query)
 	if err != nil {
 		return nil, err
@@ -1626,6 +1634,9 @@ func (c *conn) query(ctx context.Context, query string, args []driver.NamedValue
 // database or a "TEMP" database, the serialization is the same sequence of bytes
 // which would be written to disk if that database where backed up to disk.
 func (c *conn) Serialize() (v []byte, err error) {
+	if c.closed() {
+		return nil, errConnClosed
+	}
 	pLen := c.tls.Alloc(8)
 	defer c.tls.Free(8)
 
@@ -1652,6 +1663,9 @@ func (c *conn) Serialize() (v []byte, err error) {
 
 // Deserialize restores a database from the content returned by Serialize.
 func (c *conn) Deserialize(buf []byte) (err error) {
+	if c.closed() {
+		return errConnClosed
+	}
 	bufLen := len(buf)
 	if bufLen == 0 {
 		return fmt.Errorf("sqlite: empty buffer passed to Deserialize")
@@ -1682,6 +1696,9 @@ func (c *conn) Deserialize(buf []byte) (err error) {
 // NewBackup returns a Backup object that will create an online backup of
 // current database to the databased pointed by the passed URI.
 func (c *conn) NewBackup(dstUri string) (*Backup, error) {
+	if c.closed() {
+		return nil, errConnClosed
+	}
 	dstConn, err := newConn(dstUri)
 	if err != nil {
 		return nil, err
@@ -1696,6 +1713,9 @@ func (c *conn) NewBackup(dstUri string) (*Backup, error) {
 // NewRestore returns a Backup object that will restore a backup to current
 // database from the databased pointed by the passed URI.
 func (c *conn) NewRestore(srcUri string) (*Backup, error) {
+	if c.closed() {
+		return nil, errConnClosed
+	}
 	srcConn, err := newConn(srcUri)
 	if err != nil {
 		return nil, err
@@ -1740,7 +1760,7 @@ func (c *conn) backup(remoteConn *conn, restore bool) (_ *Backup, finalErr error
 //
 //	int sqlite3_limit(sqlite3*, int id, int newVal);
 func (c *conn) limit(id int, newVal int) int {
-	return int(sqlite3.Xsqlite3_limit(c.tls, c.db, int32(id), int32(newVal)))
+	return c.SetLimit(id, newVal)
 }
 
 // C documentation
@@ -1833,6 +1853,9 @@ func (c *conn) IsReadOnly(schema string) (bool, error) {
 		defer func() {
 			dmesg("conn %p", c)
 		}()
+	}
+	if c.closed() {
+		return false, errConnClosed
 	}
 	cs, err := libc.CString(schema)
 	if err != nil {
