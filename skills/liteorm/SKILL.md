@@ -9,7 +9,7 @@ description: Use when the task wants an ORM or declarative models on top of gosq
 
 - LiteORM's SQLite **vector / full-text / hybrid search** is built directly on gosqlite's `vec` / `fts` / `fusion` packages, exposed as declarative model indexes with typed, ranked results.
 - **Encryption at rest** rides on gosqlite's `vfs/crypto` and `vfs/vault`.
-- LiteORM's SQLite backend opens from the **same `gosqlite.Config`** the bare driver uses and hands back the underlying `*gosqlite.DB`, so any gosqlite feature (sessions, backup, the `ext/` catalog, raw `vec.Table` / `fts.Index`) stays reachable.
+- LiteORM's SQLite backend opens from the **same `sqlite.Config`** the bare driver uses and hands back the underlying `*sqlite.DB`, so any gosqlite feature (sessions, backup, the `ext/` catalog, raw `vec.Table` / `fts.Index`) stays reachable.
 
 If you want declarative models *and* gosqlite's advanced SQLite features together, LiteORM is the path. The gosqlite [`gorm`](../gorm/SKILL.md) dialector is the choice only when you specifically need `gorm.io/gorm`; it deliberately offers no vector/FTS integration.
 

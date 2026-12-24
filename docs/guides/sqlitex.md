@@ -14,7 +14,9 @@ sidebar:
 - **`ExecScript`** — execute a multi-statement SQL script.
 - **`Execute`** — a row-callback query with named params and an `ExecOptions{Named, ResultFunc}` struct, plus `ResultStrings` / `ResultInts` collectors — no `rows.Next/Scan/Err/Close` boilerplate.
 - **`ResultInt` / `ResultText` / `ResultFloat` / `ResultBool`** — single-scalar reads.
-- **`Migrate`** — an `embed.FS` migration runner tracked via `PRAGMA user_version`: applies `NNNN_*.sql` files in order, idempotently.
+- **`Migrate`** — an `embed.FS` migration runner tracked via `PRAGMA user_version`: applies `NNNN_*.sql` files in order, idempotently. Versions start at 1; a `0000_` file is an error, since a fresh database's `user_version` is already 0.
+
+`Save`, `ImmediateTransaction` and `Migrate` always end their savepoint or transaction, even when the context is canceled: the cleanup runs without the context, so work it was meant to undo can't stay open for the connection's next `COMMIT` to save. A cancel that lands after the work function returns nil rolls `Transaction`, `ImmediateTransaction` and a migration back, and their error is the context's. A failed cleanup is joined to the returned error.
 
 ```go
 import "gosqlite.org/sqlitex"

@@ -11,6 +11,8 @@ Every `_*` DSN flag mattn supported is translated transparently — usually into
 
 Every PRAGMA a connection setting supplies — a `_pragma` value, a `_*` shorthand below, a typed `Config.Pragmas` field or a `Pragmas.Extra` entry — is validated before any of them runs: it must be exactly one PRAGMA (nothing after a `;`), with a plain name, a well-formed value, and, for the pragmas whose bad spellings SQLite would silently ignore (`journal_mode`, `synchronous`, `locking_mode`, `auto_vacuum`, `temp_store`, the boolean pragmas, `busy_timeout`, `cache_size`), a value SQLite accepts. A schema qualifier other than `main` or `temp` is rejected. A failure makes the open return an error wrapping `sqlite.ErrInvalidPragma` and leaves the database file as it was — so a typo such as `_synchronous=fast` fails the open instead of quietly keeping the default.
 
+SQLite reads its own URI parameters (`cache`, `mode`, `immutable`, `nolock`, `psow`, …) only in a `file:` URI. On a plain path mattn drops them silently, so `app.db?mode=ro` opened the file writable. Here a plain-path DSN carrying one is an error whose message gives the `file:` form to use: write `file:app.db?cache=shared`, not `app.db?cache=shared`. The driver's own `_*` flags and `vfs` work on a plain path too.
+
 | Flag (aliases) | Underlying action |
 |---|---|
 | `_pragma=foo(1)` | `PRAGMA foo=1` (multi-value) |
@@ -29,10 +31,12 @@ Every PRAGMA a connection setting supplies — a `_pragma` value, a `_*` shortha
 | `_query_only` | `PRAGMA query_only=` |
 | `_writable_schema` | `PRAGMA writable_schema=` |
 | `_loc` | aliased to `_timezone` (auto → Local); ignored in a DSN that also has `_timezone` |
-| `_time_format`, `_time_integer_format`, `_inttotime`, `_texttotime`, `_timezone` | inherited from modernc |
+| `_time_format`, `_time_integer_format`, `_inttotime`, `_texttotime`, `_timezone` | inherited from modernc. `_inttotime` reads an INTEGER in a `DATE` / `DATETIME` / `TIMESTAMP` column as a `time.Time` in the unit `_time_integer_format` names (`unix`, `unix_milli`, `unix_micro`, `unix_nano`), and guesses the unit from the value's size only when none is set |
 | `_txlock` | sets transaction begin mode |
+| `_stmt_cache_size` | capacity of the connection's prepared-statement cache; `0` turns it off, a negative value is an error |
 | `_mutex` | accepted and ignored — connections always open with `SQLITE_OPEN_NOMUTEX`; one connection is never used by two goroutines at once anyway. A value other than `full`/`no` or a boolean is an error |
-| `cache`, `mode`, `immutable`, `vfs` | URI-level, passed through |
+| `cache`, `mode`, `immutable`, `nolock`, `psow` | SQLite URI parameters, passed through in a `file:` URI; an error on a plain path |
+| `vfs` | selects a registered VFS, on a plain path or in a `file:` URI |
 | `_auth*` | **rejected** — userauth was removed upstream |
 | `_strict=1` | unknown flags become hard errors |
 
@@ -47,9 +51,11 @@ For new code, prefer the typed [`sqlite.Config`](../guides/configuration.md) ove
 | `_busy_timeout` / `_timeout` | `Pragmas.BusyTimeout` | a `time.Duration` (mapped to ms) |
 | `_fk` / `_foreign_keys` | `Pragmas.ForeignKeys` | `true` / `false` |
 | `_cache_size` | `Pragmas.CacheSize` | pages (positive) or KiB (negative) |
+| `_auto_vacuum` / `_vacuum` | `Pragmas.AutoVacuum` | `AutoVacuumNone` · `AutoVacuumFull` · `AutoVacuumIncremental` |
+| `_txlock` | `Config.TxLock` | `"deferred"` · `"immediate"` · `"exclusive"` |
 | `mode` (URI) | `Config.Mode` | `ModeReadWriteCreate` · `ModeReadWrite` · `ModeReadOnly` · `ModeMemory` |
 | `cache` (URI) | `Config.Cache` | `CacheShared` · `CachePrivate` |
 | `vfs` (URI) | `Config.VFS` | a registered VFS name |
 | *any other* `_pragma=foo(v)` | `Pragmas.Extra` | `map[string]string` → `PRAGMA foo = v` |
 
-Typed-only (no legacy DSN flag): `Pragmas.TempStore` (`TempStoreMemory` · `TempStoreFile` · `TempStoreDefault`) and `Pragmas.AutoVacuum` (`AutoVacuumNone` · `AutoVacuumFull` · `AutoVacuumIncremental`). Transparent at-rest encryption is opened via [`crypto.Open`](../guides/encryption.md) (the separate `vfs/crypto` module), not a DSN flag. `Config.Pragmas` is validated before the database is opened, then applied as each connection opens — `busy_timeout` first, the rest in name order; [`RecommendedPragmas()`](../guides/configuration.md) is the production preset (WAL + `busy_timeout=5s` + `foreign_keys=on`). Full field semantics live in the [Configuration guide](../guides/configuration.md) and [pkg.go.dev/gosqlite.org](https://pkg.go.dev/gosqlite.org#Config).
+Typed-only (no legacy DSN flag): `Pragmas.TempStore` (`TempStoreMemory` · `TempStoreFile` · `TempStoreDefault`). Transparent at-rest encryption is opened via [`crypto.Open`](../guides/encryption.md) (the separate `vfs/crypto` module), not a DSN flag. `Config.Pragmas` is validated before the database is opened, then applied as each connection opens — `busy_timeout` first, then `page_size` and `auto_vacuum`, then the rest in name order. A pragma set twice is an error: by a typed field and a `Pragmas.Extra` key, or by two `Extra` keys that name one setting (a different case, a `main.` prefix, `default_cache_size` beside `cache_size`). [`RecommendedPragmas()`](../guides/configuration.md) is the production preset (WAL + `busy_timeout=5s` + `foreign_keys=on`). Full field semantics live in the [Configuration guide](../guides/configuration.md) and [pkg.go.dev/gosqlite.org](https://pkg.go.dev/gosqlite.org#Config).

@@ -29,8 +29,8 @@ defer db.Close()
 ```
 
 - **Durable per transaction.** Each commit atomically flips a ping-pong superblock, so a crash leaves the previous committed state intact and SQLite's rollback journal recovers the rest — this is fault-injection tested at every step of the commit.
-- **Multiple connections.** A connection pool is safe: connections that open the same path share one in-memory container and coordinate through the VFS's in-process advisory locks — many readers, one writer at a time.
-- **Rollback journal by default; WAL optional.** Set `Pragmas.JournalMode` to WAL to opt in. In WAL mode the main database stays in container form and only the transient `-wal` frames are written plainly (folded back into container slots on checkpoint). WAL coordination is in-process — multiple connections within one process.
+- **Multiple connections, one process.** A connection pool is safe: connections that open the same path share one in-memory container and coordinate through the VFS's in-process locks — many readers, one writer at a time. Another process can't open the database meanwhile: an advisory lock on the file makes its open fail with `vault.ErrBusy` (see [One process at a time](vault.md#one-process-at-a-time)).
+- **Rollback journal by default; WAL optional.** Set `Pragmas.JournalMode` to WAL to opt in. In WAL mode the main database stays in container form and the transient `-wal` frames hold uncompressed page images (encrypted when a key is set), folded back into container slots on checkpoint. Every transaction commits whatever the `synchronous` level; `OFF` only skips the fsyncs.
 - **Compressed at rest.** With `Options.Level` set, on log/JSON-shaped data at the default large page size the on-disk container is a small fraction of the logical database. The default (`Options{}`) is a plain container — set a level to compress.
 
 `vault.Open` refuses to open a file that is not one of its containers rather than risk clobbering it, and rejects a malformed or hostile container with an error instead of trusting it.
@@ -79,7 +79,7 @@ Set the level with `Options.Level`. The zero value, `CompressionNone`, is **off*
 
 ## Reclaiming space — `Compact` and `Trim`
 
-Under churn the container reuses freed blocks, so the at-rest file plateaus rather than growing — but it does not shrink mid-session by design. `vault.Compact(cfg, opts)` is the offline, densest reclaim: on a **closed** database it rewrites the live pages into a fresh, densely-packed file and atomically replaces the original, returning the freed blocks to the filesystem. It preserves the encryption and authenticated mode (pass the same `Options`) and continues the commit generation, so an [`Options.Anchor`](vault.md) stays valid across compaction.
+Under churn the container reuses freed blocks, so the at-rest file plateaus rather than growing — but it does not shrink mid-session by design. `vault.Compact(cfg, opts)` is the offline, densest reclaim: on a **closed** database it rewrites the live pages into a fresh, densely-packed file and atomically replaces the original, returning the freed blocks to the filesystem. It preserves the encryption and authenticated mode (pass the same `Options`) and continues the commit generation, so an [`Options.Anchor`](vault.md) stays valid across compaction. A `-wal` or hot journal a crashed session left behind is folded in first.
 
 ```go
 err := vault.Compact(sqlite.Config{Path: "app.db"}, vault.Options{Level: vault.CompressionDefault, Key: key})

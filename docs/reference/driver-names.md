@@ -28,18 +28,21 @@ Both major Go ORMs use these driver names directly — no ORM-specific glue:
 
 ## Coexistence with mattn
 
-This package and `mattn/go-sqlite3` both claim `"sqlite3"` by default, so blank-importing both in one binary panics at init. To run both (gradual migration, or a mattn-only compiled `.so` extension), register this one under a custom name and leave `"sqlite3"` to mattn:
+This package and `mattn/go-sqlite3` both register `"sqlite3"` in their `init`, so blank-importing both in one binary panics at init ("Register called twice for driver sqlite3"). Registering this driver under another name of your own does not help: its `init` has already claimed `"sqlite3"`. Rename mattn's registration instead. mattn reads its driver name from a variable you can set at link time:
+
+```sh
+go build -ldflags "-X 'github.com/mattn/go-sqlite3.driverName=sqlite3-cgo'"
+```
 
 ```go
 import (
 	"database/sql"
-	_ "github.com/mattn/go-sqlite3" // claims "sqlite3"
-	sqlite "gosqlite.org"
+	_ "github.com/mattn/go-sqlite3" // registers "sqlite3-cgo" with the flag above
+	_ "gosqlite.org"                // registers "sqlite" and "sqlite3"
 )
 
-func init() {
-	sql.Register("sqlite-pure", &sqlite.SQLiteDriver{})
-}
+pure, _ := sql.Open("sqlite3", dsn)     // this driver
+cgo, _ := sql.Open("sqlite3-cgo", dsn)  // mattn
 ```
 
-Then use `sql.Open("sqlite-pure", dsn)` for routes that should use the pure-Go driver and `sql.Open("sqlite3", dsn)` for mattn routes — the choice is per-`*sql.DB`, no shared state. The blank-import-only pattern (auto-registering under `"sqlite3"`) is incompatible with co-importing mattn; use the named registration above instead. `TestCoexistence_CustomNameAlongsideMattn` in `compat_test.go` is the executable example.
+The choice is per `*sql.DB`; the two drivers share no state. Every build of the binary needs the flag (`go build`, `go test`, `go run`), and mattn still needs CGo.

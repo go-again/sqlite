@@ -20,7 +20,7 @@ defer db.Close()
 // db embeds *sql.DB — every database/sql method works.
 ```
 
-Existing mattn / modernc / glebarez / ncruces code keeps working after the import swap; the legacy `sql.Open("sqlite3", "file:...?_pragma=…")` form is still accepted. Your ORM works too — [LiteORM](https://liteorm.org) is built on this driver, the [gorm](docs/guides/gorm.md) dialector is a companion module (`gosqlite.org/gorm`), and [xorm](docs/guides/migrating.md#with-xorm) uses the driver as-is. See the **[migration guide](docs/guides/migrating.md)**.
+Existing mattn / modernc / glebarez code keeps working after the import swap, apart from a few stricter checks the migration guide lists (a plain-path DSN carrying SQLite's own `cache=` / `mode=` parameters, for one, must become a `file:` URI); ncruces code needs a partial rewrite. The legacy `sql.Open("sqlite3", "file:...?_pragma=…")` form is still accepted. Your ORM works too — [LiteORM](https://liteorm.org) is built on this driver, the [gorm](docs/guides/gorm.md) dialector is a companion module (`gosqlite.org/gorm`), and [xorm](docs/guides/migrating.md#with-xorm) uses the driver as-is. See the **[migration guide](docs/guides/migrating.md)**.
 
 ## Why gosqlite
 
@@ -43,11 +43,11 @@ Existing mattn / modernc / glebarez / ncruces code keeps working after the impor
 
 The driver itself — CGo-free, mattn-API + glebarez-gorm drop-in, registered under both `"sqlite"` and `"sqlite3"` — is just the floor. Stacked on top:
 
-- **[Vector search](docs/guides/vector-search.md)** — typed `vec.Table` over [sqlite-vec](https://github.com/asg017/sqlite-vec): L2 / Cosine / Dot / Hamming, JSON + binary + quantized `int8` / `bit` encodings, metadata / partition / auxiliary columns, streaming `iter.Seq2` KNN, predicate pushdown.
+- **[Vector search](docs/guides/vector-search.md)** — typed `vec.Table` over [sqlite-vec](https://github.com/asg017/sqlite-vec): L2 / Cosine / L1 / Hamming, JSON + binary + quantized `int8` / `bit` encodings, metadata / partition / auxiliary columns, streaming `iter.Seq2` KNN, predicate pushdown.
 - **[Full-text search](docs/guides/full-text-search.md)** — typed `fts.Index[K, V]` over FTS5: Porter / Unicode61 / Trigram tokenizers plus **custom Go tokenizers**, a Go query builder, BM25 ranking, snippet + highlight.
 - **[Hybrid search](docs/guides/hybrid-search.md)** — `fusion.RRF` combines `vec.KNN` and `fts.Search` rankings via Reciprocal Rank Fusion.
 - **[Encryption at rest](docs/guides/encryption.md)** — pure-Go `vfs/crypto` (a separate module), Adiantum or AES-XTS-256, transparent page-level encryption of DB + journal + WAL + temp; `crypto.Open` for one-call typed-Config setup; Argon2id key derivation; per-IO observability. For **multiple recipients** (each opens with their own key, no shared secret), crash-safe key rotation, and **tamper-evident** storage (per-page integrity + a signed root), reach for `vfs/vault` — a container where compression and encryption are independent options.
-- **[Corruption detection](docs/guides/checksums.md)** — pure-Go `vfs/cksm`, Fletcher-style trailer per page (compatible with SQLite's `cksumvfs`); composes beneath `vfs/crypto`.
+- **[Corruption detection](docs/guides/checksums.md)** — pure-Go `vfs/cksm`, Fletcher-style trailer per page (compatible with SQLite's `cksumvfs`); stacks over `vfs/crypto` for checksummed, encrypted storage.
 - **[In-memory & embedded](docs/guides/in-memory.md)** — `vfs/mvcc` (snapshot isolation) and `vfs/memdb` (direct), plus `vfs.New(fs.FS)` / `vfs.NewReader` for `embed.FS` and raw-buffer databases.
 - **[User-implementable VFS](docs/guides/custom-vfs.md)** — back a writable database with arbitrary Go storage via `vfs.Register` + the `vfs.VFS` / `vfs.File` interfaces; WAL via the optional `vfs.ShmFile`; `vfs.Wrap` instrumentation.
 - **[Bounded page cache](docs/guides/page-cache.md)** — `pcache.InstallBoundedLRU(maxPages)` bounds SQLite's page-cache heap with hit / miss / eviction / live-page counters.
@@ -57,7 +57,7 @@ The driver itself — CGo-free, mattn-API + glebarez-gorm drop-in, registered un
 - **[Modern Go-typed Config](docs/guides/configuration.md)** — `sqlite.Config{Path, Pragmas, …}` flows uniformly to raw `database/sql`, gorm, and `crypto.Open`; plus typed pragma enums and one-line open shortcuts.
 - **[sqlitex ergonomics](docs/guides/sqlitex.md)** — `Save`, `Transaction`, `Execute`, scalar reads, and an `embed.FS` migration runner.
 - **[Blob storage](docs/guides/blobstore.md)** — pure-Go `blobstore` (a separate module) keeps a large, growable byte object (files, uploads, streamed content) as an `io.ReaderAt` / `io.WriterAt`, O(chunk) memory, with sparse holes, truncate, optional transparent per-object compression, and refcounted copy-on-write blocks for cheap clones, versions/snapshots, and optional dedup.
-- **[Secure compressed container](docs/guides/vault.md)** — pure-Go `vfs/vault` (a separate module), a block-structured container where **compression and encryption are independent options** (plain, compressed, encrypted, or both). `vault.Open` queries the database **in place** — a live, file-backed storage engine, durable per transaction, multi-connection, WAL-capable, that never writes a weaker form than configured to disk. On top of compression: single-key or **multi-recipient** encryption (each party opens with their own key, no shared secret), crash-safe key rotation, admin-only **membership enumeration** (`vault.Members`), **tamper-evident** storage (symmetric MAC or ed25519-signed root), optional **rollback resistance** via an external anchor, encrypted backups to a new path (`vault.Snapshot`), and space reclaim both offline (`Compact`) and online (`Trim`); a **segmented page directory** keeps each commit O(changed pages) so it stays flat as the image grows — plus `vault.OpenSnapshot` / `Pack` / `Unpack` for shipping. No other pure-Go SQLite driver ships this.
+- **[Secure compressed container](docs/guides/vault.md)** — pure-Go `vfs/vault` (a separate module), a block-structured container where **compression and encryption are independent options** (plain, compressed, encrypted, or both). `vault.Open` queries the database **in place** — a live, file-backed storage engine, durable per transaction, multi-connection (one process at a time), WAL-capable, that never writes a weaker form than configured to disk. On top of compression: single-key or **multi-recipient** encryption (each party opens with their own key, no shared secret), crash-safe key rotation, admin-only **membership enumeration** (`vault.Members`), **tamper-evident** storage (symmetric MAC or ed25519-signed root), optional **rollback resistance** via an external anchor, encrypted backups to a new path (`vault.Snapshot`), and space reclaim both offline (`Compact`) and online (`Trim`); a **segmented page directory** keeps each commit O(changed pages) so it stays flat as the image grows — plus `vault.OpenSnapshot` / `Pack` / `Unpack` for shipping. No other pure-Go SQLite driver ships this.
 
 ## Declarative models with native search: LiteORM
 
@@ -65,7 +65,7 @@ Want declarative models on top of all this? [**LiteORM**](https://liteorm.org) i
 
 - **Declare, don't wire.** Put `vec:` / `fts:` tags (or a `SearchIndexes()` method) on a model; `AutoMigrate` provisions the FTS5 + vec0 sidecars and keeps them in sync on every write.
 - **Typed, ranked results.** `search.For[T](db).Vector / .FullText / .Hybrid` return your models in score order — no manual KNN SQL.
-- **Same driver, no walls.** Open with the same `gosqlite.Config`; gosqlite's `ext/` SQL functions (e.g. `REGEXP`) work through the query builder with no glue, and the raw `*gosqlite.DB` stays reachable for sessions, backup, or the typed `vec`/`fts` handles.
+- **Same driver, no walls.** Open with the same `sqlite.Config`; gosqlite's `ext/` SQL functions (e.g. `REGEXP`) work through the query builder with no glue, and the raw `*sqlite.DB` stays reachable for sessions, backup, or the typed `vec`/`fts` handles.
 
 It's a separate module (`liteorm.org`), so the gosqlite core stays dependency-free. Runnable examples live in the [LiteORM repository](https://github.com/go-again/liteorm/tree/main/examples); agent recipe: [`skills/liteorm`](skills/liteorm/SKILL.md). (For `gorm.io/gorm` specifically, the [`gosqlite.org/gorm`](docs/guides/gorm.md) dialector is the drop-in — it covers the dialector contract; ORM-level search is its domain.)
 
@@ -109,7 +109,7 @@ import sqlite "gosqlite.org"
 db, _ := sqlite.OpenWAL("app.db")        // production: WAL + busy_timeout + foreign_keys
 mem, _ := sqlite.OpenInMemory()          // tests / scratch
 
-// Or the typed Config (pragmas, encryption, pool tuning in one value);
+// Or the typed Config (pragmas, pool tuning, a VFS in one value);
 // ctx bounds the open only:
 db2, _ := sqlite.Open(ctx, sqlite.Config{
 	Path:    "myapp.db",
@@ -126,7 +126,7 @@ Plain `database/sql` works too: `sql.Open("sqlite", "file:app.db")`. The full se
 |---|---|
 | `gosqlite.org` | the driver (registers `"sqlite"` + `"sqlite3"`) + `Config` + hooks + backup/serialize |
 | `gosqlite.org/gorm` | `gorm.Dialector` drop-in (glebarez / go-gorm) — **separate module** |
-| `gosqlite.org/vec` | typed sqlite-vec `Table` (L2 / Cosine / Dot / Hamming, quantized encodings) |
+| `gosqlite.org/vec` | typed sqlite-vec `Table` (L2 / Cosine / L1 / Hamming, quantized encodings) |
 | `gosqlite.org/fts` | typed FTS5 `Index[K, V]` + custom Go tokenizers |
 | `gosqlite.org/fusion` | RRF rank-fusion helpers (combine vec + fts results) |
 | `gosqlite.org/vfs` (+ `cksm`, `mvcc`, `memdb`) | `fs.FS`/`io.ReaderAt` adapters, the user-implementable VFS, checksums, in-memory |

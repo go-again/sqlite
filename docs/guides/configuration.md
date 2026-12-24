@@ -11,14 +11,14 @@ The same `sqlite.Config` shape feeds both raw `database/sql` and gorm, so there'
 
 ## Open shortcuts
 
-Four single-arg constructors cover the cases most consumers want, each with a symmetric gorm-side helper. None needs a `Config` literal:
+Four constructors cover the cases most consumers want, each with a gorm-side helper of the same name. None needs a `Config` literal:
 
 | Root | gorm | Equivalent to | Use case |
 |---|---|---|---|
-| `sqlite.OpenInMemory()` | `sqlitegorm.OpenInMemory()` | `Config{Path: sqlite.InMemory}` | Tests, REPLs, scratch DBs (per-conn private). |
+| `sqlite.OpenInMemory()` | `sqlitegorm.OpenInMemory()` | `Config{Path: sqlite.InMemory}` (root only) | Tests, REPLs, scratch DBs. The root one gives each pooled connection its own private database; the gorm one is a shared-cache database under a name unique to the call, shared by the whole gorm pool. |
 | `sqlite.OpenWAL(path)` | `sqlitegorm.OpenWAL(path)` | `Config{Path: path, Pragmas: RecommendedPragmas()}` | Production preset — WAL + busy_timeout=5s + foreign_keys=on. |
 | `sqlite.OpenReadOnly(path)` | `sqlitegorm.OpenReadOnly(path)` | `Config{Path: path, Mode: ModeReadOnly}` | Shipped seed DBs, replica reads. Refuses to create the file if missing; refuses writes. |
-| `sqlite.OpenShared(name)` | `sqlitegorm.OpenShared(name)` | `Config{Path: name, Mode: ModeMemory, Cache: CacheShared}` | Multi-conn in-memory tests — every open against the same name sees the same rows. |
+| `sqlite.OpenShared(name)` | `sqlitegorm.OpenShared(name)` | `Config{Path: name, Mode: ModeMemory, Cache: CacheShared}` | Multi-conn in-memory tests — every open against the same name sees the same rows, while a connection to it is open. |
 
 ```go
 import sqlite "gosqlite.org"
@@ -36,7 +36,7 @@ import (
 db, _ := gorm.Open(sqlitegorm.OpenWAL("app.db"), &gorm.Config{})
 ```
 
-`sqlite.InMemory` is the typed constant for `":memory:"` if you prefer the DSN form. For richer in-memory isolation than `OpenShared`, see [In-memory & embedded](in-memory.md).
+`sqlite.InMemory` is the typed constant for `":memory:"` if you prefer the DSN form. A shared in-memory database lives only while some connection to it is open: once the last one closes (the `*DB` is closed, or the pool drops its idle connections under `SetMaxIdleConns(0)`, `SetConnMaxIdleTime` or `SetConnMaxLifetime`) its contents are gone. Keep the `*DB` open, and hold a `*sql.Conn` if the pool may close its idle ones. For a store that lives until you close it, and richer isolation, see [In-memory & embedded](in-memory.md).
 
 ## The typed Config
 
@@ -56,7 +56,7 @@ The context bounds the open and nothing after it: a context that is already done
 
 For an encrypted database, the same `Config` flows through `crypto.Open` ([Encryption at rest](encryption.md)): `crypto.Open(ctx, sqlite.Config{Path: "myapp.db"}, crypto.Options{Key: key})`.
 
-For gorm, the same `Config` via `sqlitegorm.OpenConfig`:
+For gorm, the same `Config` via `sqlitegorm.OpenConfig`, which like `sqlite.Open` owns `Config.VFSCloser`: it closes it on an error, and `db.Close()` closes it after the pool.
 
 ```go
 db, err := sqlitegorm.OpenConfig(sqlite.Config{
@@ -71,7 +71,7 @@ The legacy DSN entries (`sql.Open("sqlite", "file:...")`, `sqlitegorm.Open(dsn)`
 
 ### Transaction locking mode
 
-`Config.TxLock` sets the locking mode for transactions opened via `BeginTx` (the `_txlock` DSN flag): `"deferred"` (default), `"immediate"`, or `"exclusive"`. Reach for `"immediate"` on a **write-heavy concurrent WAL** workload: a DEFERRED transaction that reads then writes can fail to upgrade its snapshot with `SQLITE_BUSY_SNAPSHOT` (which `busy_timeout` does *not* retry), whereas IMMEDIATE takes the write lock at `BEGIN`, so writers queue cleanly on `busy_timeout` instead.
+`Config.TxLock` sets the locking mode for transactions opened via `BeginTx` (the `_txlock` DSN flag): `"deferred"` (default), `"immediate"`, or `"exclusive"`. A `sql.TxOptions{ReadOnly: true}` transaction refuses any statement that writes with `SQLITE_READONLY`, and `BeginTx` refuses an isolation level above `sql.LevelSerializable`; see [Limits](../reference/limits.md). Reach for `"immediate"` on a **write-heavy concurrent WAL** workload: a DEFERRED transaction that reads then writes can fail to upgrade its snapshot with `SQLITE_BUSY_SNAPSHOT` (which `busy_timeout` does *not* retry), whereas IMMEDIATE takes the write lock at `BEGIN`, so writers queue cleanly on `busy_timeout` instead.
 
 ```go
 db, _ := sqlite.Open(ctx, sqlite.Config{Path: "myapp.db", Pragmas: sqlite.RecommendedPragmas(), TxLock: "immediate"})
@@ -79,7 +79,7 @@ db, _ := sqlite.Open(ctx, sqlite.Config{Path: "myapp.db", Pragmas: sqlite.Recomm
 
 ### Other driver parameters
 
-`Config.URIParams` carries the [DSN flags](../reference/dsn-flags.md) `Config` has no field for (`_timezone`, `_time_format`, `_strict`, `immutable`, extra `_pragma` values, …). They are rendered into the DSN as written and validated by the driver when it opens a connection. `Open` rejects `mode`, `cache`, `vfs` and `_txlock` there (set the field instead), and any setting made twice: a pragma that `Config.Pragmas` also sets or that `URIParams` sets twice, any other key with more than one value, and `_loc` together with `_timezone` (two names for one setting). `Config.Validate` runs the same checks without opening; `gorm.OpenConfig` runs it too. `vault.Open` accepts fewer pragmas in `URIParams` and `Pragmas.Extra`; see [Pragmas in a vault](vault.md#pragmas-in-a-vault).
+`Config.URIParams` carries the [DSN flags](../reference/dsn-flags.md) `Config` has no field for (`_timezone`, `_time_format`, `_strict`, `immutable`, extra `_pragma` values, …). They are rendered into the DSN as written and validated by the driver when it opens a connection. `Open` rejects `mode`, `cache`, `vfs` and `_txlock` there (set the field instead), and any setting made twice: a pragma that `Config.Pragmas` also sets or that `URIParams` sets twice, any other key with more than one value, and `_loc` together with `_timezone` (two names for one setting). `Config.Validate` runs the same checks without opening; `sqlitegorm.OpenConfig` runs it too. `vault.Open` accepts fewer pragmas in `URIParams` and `Pragmas.Extra`; see [Pragmas in a vault](vault.md#pragmas-in-a-vault).
 
 ```go
 db, _ := sqlite.Open(ctx, sqlite.Config{
@@ -106,7 +106,7 @@ db, _ := sqlite.Open(ctx, sqlite.Config{
 })
 ```
 
-The constants live in the root package: `sqlite.JournalWAL` / `JournalDelete` / …, `sqlite.SynchronousNormal` / …, `sqlite.TempStoreMemory` / …, `sqlite.CacheShared` / `CachePrivate`. String literals (`JournalMode: "WAL"`) still compile — the typed forms are an additive type-safety win, not a breaking change. A misspelled literal does not slip through, though: every pragma is validated before the database is opened, and a value SQLite would silently ignore (`JournalMode: "wall"`) makes `Open` fail with an error wrapping `sqlite.ErrInvalidPragma` rather than leaving the default in place. `Pragmas.Validate()` runs the same check up front, for a `Pragmas` value built from configuration. The [DSN flags](../reference/dsn-flags.md) reference lists the rules.
+The constants live in the root package: `sqlite.JournalWAL` / `JournalDelete` / …, `sqlite.SynchronousNormal` / …, `sqlite.TempStoreMemory` / …, `sqlite.CacheShared` / `CachePrivate`. String literals (`JournalMode: "WAL"`) still compile — the typed forms are an additive type-safety win, not a breaking change. A misspelled literal does not slip through, though: every pragma is validated before the database is opened, and a value SQLite would silently ignore (`JournalMode: "wall"`) makes `Open` fail with an error wrapping `sqlite.ErrInvalidPragma` rather than leaving the default in place. `Pragmas.Validate()` runs the same check up front, for a `Pragmas` value built from configuration. It also refuses a pragma set twice — by a typed field and a `Pragmas.Extra` key, or by two `Extra` keys that name one setting (`Cache_Size` and `cache_size`, `main.foreign_keys` and `foreign_keys`) — instead of letting the order the pragmas run in pick a winner. The [DSN flags](../reference/dsn-flags.md) reference lists the rules.
 
 ## Reclaiming space (auto_vacuum)
 

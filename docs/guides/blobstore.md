@@ -37,7 +37,8 @@ store.Delete(ctx, id)                          // frees the blocks it alone hold
 - **O(chunk) memory**, never O(object). Default chunk 64 KiB; set per-Store with `blobstore.WithChunkSize(n)` (frozen per object at `Create`, so changing the default never disturbs existing objects).
 - **Sparse holes read as zero** — writing at a high offset grows the object sparsely.
 - **No growable-value trap** — chunks are fixed-size and never extended in place (a raw chunk is a `zeroblob` written in place, a compressed chunk a whole value), so the `||`/`zeroblob` truncation trap never enters the picture.
-- **Missing id** → `blobstore.ErrNotFound` (wrapped; use `errors.Is`).
+- **Missing id** → `blobstore.ErrNotFound` (wrapped; use `errors.Is`), from `WriteAtFrom` too. Ids are never reused (the objects table is `AUTOINCREMENT`), so a `Writer` or a stored reference kept across a `Delete` gets `ErrNotFound` rather than reaching the next object created.
+- **Schema changes are refused, not migrated.** `Open` and `OpenReadOnly` refuse a store an earlier version of the package created ("has an incompatible schema") before running any DDL. Create a new store and copy the objects into it.
 
 ## Concurrency and the backing database
 
@@ -47,7 +48,7 @@ Because each operation uses a *pooled* connection, the database must be one ever
 
 To return freed pages to the OS on delete or shrink, open the database in incremental auto-vacuum mode and pass `blobstore.WithVacuumOnDelete()`.
 
-For write-heavy or streamed objects, consider opening the database with `synchronous = NORMAL`. `OpenWAL` leaves SQLite's default (`FULL`), which fsyncs the WAL on every commit — and because each `WriteAt` is its own transaction, that is one fsync per chunk. `NORMAL` defers the fsync to checkpoint, so commits are cheap; in WAL mode it stays crash-consistent (no corruption) across application and OS crashes, and only a hard power loss can drop transactions committed since the last checkpoint — an appropriate trade for blob storage.
+For write-heavy or streamed objects, consider opening the database with `synchronous = NORMAL` (an authenticated `vfs/vault` container in WAL mode refuses it). `OpenWAL` leaves SQLite's default (`FULL`), which fsyncs the WAL on every commit — and because each `WriteAt` is its own transaction, that is one fsync per chunk. `NORMAL` defers the fsync to checkpoint, so commits are cheap; in WAL mode it stays crash-consistent (no corruption) across application and OS crashes, and only a hard power loss can drop transactions committed since the last checkpoint — an appropriate trade for blob storage.
 
 ## Bulk and atomic writes
 
@@ -104,11 +105,11 @@ For a tiny value you'd rather keep *outside* the store — inlined in its own ta
 
 Chunk bytes live in reference-counted blocks, so objects can share content with no copy. `store.Clone(ctx, srcID)` makes a new object identical to an existing one in O(metadata) — it duplicates the chunk mapping and bumps refcounts, never the bytes — and the two diverge copy-on-write as either is written, allocating new blocks only for the chunks that change. `store.Stat` reports the split as `UniqueBytes` (blocks this object alone holds, reclaimed if it is deleted) and `SharedBytes` (blocks held in common with a clone or version).
 
-A **version** is a copy-on-write snapshot of an object's content at a point in time, built on the same machinery: `store.NewVersion(ctx, id)` records one (O(metadata), sharing every block with the live object until it diverges) and returns its version number; `store.ListVersions(ctx, id)` enumerates them; `store.OpenVersion(ctx, id, versionNo)` returns an immutable `io.ReaderAt` over that snapshot. A per-object retention **policy** bounds how many or how old versions are kept — set it at `Create` with `blobstore.WithObjectVersioning(blobstore.Policy{KeepVersions: 10, MaxAge: 30 * 24 * time.Hour})` or later with `store.SetRetention`; `store.Prune` (and the sweep after each `NewVersion`) enforces it, freeing the blocks a dropped version alone held. Deleting an object removes its versions and their snapshots too.
+A **version** is a copy-on-write snapshot of an object's content at a point in time, built on the same machinery: `store.NewVersion(ctx, id)` records one (O(metadata), sharing every block with the live object until it diverges) and returns its version number, which is never handed out again for that object, even after a prune removes the newest versions; `store.ListVersions(ctx, id)` enumerates them; `store.OpenVersion(ctx, id, versionNo)` returns an immutable `io.ReaderAt` over that snapshot. A per-object retention **policy** bounds how many or how old versions are kept — set it at `Create` with `blobstore.WithObjectVersioning(blobstore.Policy{KeepVersions: 10, MaxAge: 30 * 24 * time.Hour})` or later with `store.SetRetention`; `store.Prune` (and the sweep after each `NewVersion`) enforces it, freeing the blocks a dropped version alone held. Deleting an object removes its versions and their snapshots too.
 
 ## Deduplication
 
-`blobstore.WithDedup()` turns on content-addressed deduplication: a full-block write whose bytes are byte-identical to an already-stored block references that block (bumping its refcount) instead of writing a copy, so identical content is stored once across objects. It costs a content hash per full-block write — leave it off for write-hot or already-unique data. It applies to compressed objects and full-chunk writes; raw in-place partial writes mutate their block directly and are not deduplicated.
+`blobstore.WithDedup()` turns on content-addressed deduplication: a full-block write whose bytes are byte-identical to an already-stored block references that block (bumping its refcount) instead of writing a copy, so identical content is stored once across objects. It costs a content hash per full-block write — leave it off for write-hot or already-unique data. It applies to every write of a whole block: any write to a compressed object, a raw write that covers a whole chunk, and the chunks a mode change rewrites. A raw write of part of a chunk mutates its block in place and is not deduplicated; it drops the block's content hash, whatever the handle's `WithDedup` setting, so a later dedup write can't map onto changed bytes.
 
 ## Read-only and snapshot browsing
 

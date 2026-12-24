@@ -40,4 +40,12 @@ db.Where("ipcontains(?, src_ip)", "10.0.0.0/8").Find(&events)
 | [`time`](../../ext/time/) | `time_unix` / `add` / `diff` / `part` / `trunc` / `format` over Go `time` |
 | [`eval`](../../ext/eval/) | `eval(sql[, sep])` runs dynamic SQL on the calling connection (trusted input only) |
 
+## Behavior worth knowing
+
+- **NULL in, NULL out.** The scalars in `regexp`, `hash`, `ipaddr`, `zorder`, `unicode`, `encode`, `text`, `fuzzy`, `decimal`, `money`, `time` and `eval`, the `stats` scalars (`cbrt`, `cot`), and `fileio`'s `readfile` / `lsmode` and `blobio`'s `readblob` / `writeblob` return NULL when any argument is NULL (`x REGEXP NULL` is NULL, not a match; the Unicode `LIKE` override follows the same three-valued logic). The `uuid` parsers and extractors are the exception: `uuid_str(NULL)` is an error.
+- **decimal and money:** TEXT input must be a decimal number, optionally with an exponent (`'1.5e3'`); hex, underscores and fractions are errors. A REAL is read as the shortest decimal that round-trips it, so `decimal_add(0.1, 0.2)` is exactly `0.3`. `decimal_round` takes at most 1000 places. `decimal_sum` is an aggregate and a window function, and returns NULL over no values.
+- **stats:** `every` and `some` judge truth the way SQLite's `WHERE` does, so TEXT counts by its leading number (`'1'` is true; `'true'` and `'false'` are both false). A percentile position outside the range, NaN included, is an error.
+- **time:** `time_trunc` counts multiples of the duration from Go's zero time (0001-01-01 UTC), not the Unix epoch: a duration that divides 24h aligns to midnight UTC either way, and `168h` aligns to Monday.
+- **fuzzy:** `levenshtein` and `damerau_levenshtein` take time proportional to the product of the two lengths, and `jaro` / `jaro_winkler` up to that much, with no length limit. Bound the input length before calling them on text an untrusted party controls.
+
 Runnable demos under [`examples/features/extensions/`](../../examples/features/extensions/) (e.g. `hash`, `fuzzy`, `extras` for decimal/money/time/eval). End-to-end against a gorm model: [`gorm/examples/ext-scalars/`](../../gorm/examples/ext-scalars/main.go).

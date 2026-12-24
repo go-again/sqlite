@@ -7,7 +7,7 @@ sidebar:
 
 # Observability
 
-The typed sub-packages ship a `Wrap(...)` decorator that reports per-operation metrics to a `Recorder` you provide (bring your own metrics/tracing library). The `Recorder` interface differs per package because the recorded fields differ — vec records dimension and k; fts records the FTS5 MATCH expression; the VFS recorders record file kind, byte offset, and amount.
+The typed sub-packages ship a `Wrap(...)` decorator that reports per-operation metrics to a `Recorder` you provide (bring your own metrics/tracing library). The `Recorder` interface differs per package because the recorded fields differ — vec records dimension and k; fts records the FTS5 MATCH expression; `vfs.Recorder` records the file name, byte offset, amount and Go error of each operation, and the `vfs/crypto` recorder the file kind (`main_db`, `main_journal`, `wal`, `transient_db`, …) and SQLite result code.
 
 ```go
 idx := fts.Wrap(rawIndex,
@@ -16,7 +16,7 @@ idx := fts.Wrap(rawIndex,
 ```
 
 - **vec / fts** — `vec.Wrap` / `fts.Wrap` with `WithLogger` + `WithRecorder`.
-- **VFS** — `vfs.Wrap(base, recorder)` for any VFS (per-op latency / bytes / errors); `vfs.NewSlogRecorder` is a ready-made `log/slog` recorder. See [Custom VFS](custom-vfs.md).
+- **VFS** — `vfs.Wrap(base, recorder)` for any `vfs.VFS` implementation (per-op latency / bytes / errors); `vfs.NewSlogRecorder` is a ready-made `log/slog` recorder. memdb, mvcc, cksm and crypto register with SQLite directly rather than as `vfs.VFS` values, so `Wrap` can't decorate them. See [Custom VFS](custom-vfs.md).
 - **vfs/crypto** — `Options.Recorder = crypto.NewSlogRecorder(slog.Default())` for per-IO encryption observability ([Encryption](encryption.md)).
 
 ## Wrapping the driver (otelsql and the like)

@@ -40,7 +40,8 @@ For an in-memory database that multiple connections must share, use `OpenShared(
 
 | Goal | Package | Skill |
 |---|---|---|
-| ORM | `gosqlite.org/gorm` | `gorm` |
+| ORM with native vector / full-text search ([LiteORM](https://liteorm.org), built on gosqlite) | `liteorm.org` + `liteorm.org/dialect/sqlite` | `liteorm` |
+| `gorm.io/gorm` dialector | `gosqlite.org/gorm` | `gorm` |
 | Vector / similarity search | `gosqlite.org/vec` | `vector-search` |
 | Full-text search | `gosqlite.org/fts` | `full-text-search` |
 | Combine vec + fts results | `gosqlite.org/fusion` | `hybrid-search` |

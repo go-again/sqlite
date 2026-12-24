@@ -32,4 +32,9 @@ sc.Raw(func(dc any) error {
 
 API surface (on `*sqlite.Conn`): `CreateSession` → `*Session` (`Attach` / `Enable` / `Changeset` / `Patchset` / `Diff` / `Close`); `ApplyChangeset` (with `WithConflictHandler` / `WithTableFilter`), `InvertChangeset` (undo), `ConcatChangesets` (merge).
 
+- **Close a session before its connection.** Closing a connection deletes the sessions still open on it, and their methods then return `sqlite.ErrSessionClosed`.
+- **Sessions and `RegisterPreUpdateHook` work together** on one connection, in either order and with several sessions: SQLite drives both through one pre-update hook, and the driver chains them.
+- **`ApplyChangeset` writes**, so inside a `TxOptions{ReadOnly: true}` transaction it fails with `SQLITE_READONLY`.
+- **A conflict handler or table filter must not panic**: a panic there crashes the process.
+
 Runnable: [`examples/features/advanced/session/`](../../examples/features/advanced/session/main.go) — record on a primary, replay onto a replica, then undo via `InvertChangeset`.

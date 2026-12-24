@@ -40,6 +40,19 @@ sc.Raw(func(d any) error {
 
 ## Composing
 
-Both `cksm.Options` and `crypto.Options` accept `WrapVFS` to stack — register cksm first, then point crypto at it for checksum-on-the-inside / encrypt-on-the-outside.
+To checksum an encrypted database, wrap `vfs/crypto` with cksm: register crypto first, then cksm on top of it, and open through the cksm name.
+
+```go
+cryptoName, cfs, _ := crypto.New(crypto.Options{Key: key})
+defer cfs.Close() // runs last: the top layer closes first
+name, fs, _ := cksm.New(cksm.Options{WrapVFS: cryptoName})
+defer fs.Close()
+db, _ := sql.Open("sqlite", "file:secret.db?vfs="+name)
+// then EnableChecksums("main") on a pinned connection, as above
+```
+
+cksm checksums the plaintext page and crypto encrypts it, trailer included; a flipped byte on disk then fails with `SQLITE_IOERR_DATA`. The other order, `crypto.Options{WrapVFS: cksmName}`, never checksums: cksm sees only ciphertext, which never carries the SQLite header it turns itself on by. A checksum is not a MAC: it catches bit-rot, not an attacker who can write the file.
+
+cksm offers WAL only when the VFS it wraps has shared memory. Over memdb or mvcc, `journal_mode=WAL` leaves the rollback journal in place (outside `locking_mode=EXCLUSIVE`).
 
 Runnable: [`examples/features/vfs/cksm/`](../../examples/features/vfs/cksm/main.go) (corrupt-a-byte demo). Trailer format: `vfs/cksm/doc.go`; coverage: [`dev/coverage/vfs.md`](../../dev/coverage/vfs.md).

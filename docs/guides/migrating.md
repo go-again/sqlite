@@ -25,11 +25,24 @@ Change one line:
 + import _ "gosqlite.org"
 ```
 
-Everything else — `sql.Open("sqlite3", ...)`, the `_*` DSN flags, custom-driver registration via `&sqlite3.SQLiteDriver{Extensions, ConnectHook}`, `Conn.RegisterFunc`, `errors.Is(err, sqlite.ErrConstraintUnique)` — works unchanged, with three exceptions. The `_auth*` userauth flags are rejected (that feature was dropped upstream). Every pragma value is validated, so a DSN mattn accepted with a typo in it — `_synchronous=fast`, `_journal_mode=wall`, anything after a `;` — now fails to open with an error wrapping `sqlite.ErrInvalidPragma` instead of quietly keeping the default ([DSN flags](../reference/dsn-flags.md)). `_mutex` is accepted and ignored: connections always open with `SQLITE_OPEN_NOMUTEX`. See [`examples/migrating/from-mattn/`](../../examples/migrating/from-mattn/main.go).
+Everything else — `sql.Open("sqlite3", ...)`, the `_*` DSN flags, custom-driver registration via `&sqlite3.SQLiteDriver{Extensions, ConnectHook}`, `Conn.RegisterFunc`, `errors.Is(err, sqlite.ErrConstraintUnique)` — works unchanged, with these exceptions:
+
+- **SQLite's own URI parameters need a `file:` URI.** SQLite reads `cache`, `mode`, `immutable` and the rest only in a `file:` URI; mattn drops them from a plain path silently, so `app.db?mode=ro` opened the file writable. A plain-path DSN carrying one is now an error that names the form to use: change `app.db?cache=shared` to `file:app.db?cache=shared`. The `_*` flags and `vfs` still work on a plain path.
+- **Every pragma value is validated**, so a DSN mattn accepted with a typo in it — `_synchronous=fast`, `_journal_mode=wall`, anything after a `;` — now fails to open with an error wrapping `sqlite.ErrInvalidPragma` instead of quietly keeping the default ([DSN flags](../reference/dsn-flags.md)).
+- **A positional argument no parameter takes is an error** ("argument N has no parameter to bind to"); mattn ignores it. A multi-statement `Exec` takes its arguments in order across the statements, as mattn does.
+- **`TxOptions.ReadOnly` refuses writes** with `SQLITE_READONLY`; mattn ignores the transaction options. `BeginTx` also refuses an isolation level above `sql.LevelSerializable` instead of ignoring it.
+- **`RegisterAggregator` refuses a `Step` that returns anything but nothing or an `error`**, at registration.
+- The `_auth*` userauth flags are rejected (that feature was dropped upstream). `_mutex` is accepted and ignored: connections always open with `SQLITE_OPEN_NOMUTEX`.
+
+See [`examples/migrating/from-mattn/`](../../examples/migrating/from-mattn/main.go).
 
 ## From modernc.org/sqlite
 
-Swap the import; same `"sqlite"` driver name and DSN — nothing else changes, except that a malformed or misspelled `_pragma` value, or a second statement after a `;`, fails the open with an error wrapping `sqlite.ErrInvalidPragma` (as in modernc's own recent releases).
+Swap the import; same `"sqlite"` driver name and DSN. What changes:
+
+- **Pragma validation is always on.** A malformed or misspelled `_pragma` value, or a second statement after a `;`, fails the open with an error wrapping `sqlite.ErrInvalidPragma`. modernc makes the multi-statement check opt-in with `sqlite.StrictPragmas(true)` and reports it as `sqlite.ErrMultiStatementPragma`; neither name exists here, so delete a `StrictPragmas` call and match `sqlite.ErrInvalidPragma` instead.
+- **A plain-path DSN can't carry SQLite's URI parameters**: write `file:app.db?mode=ro`, not `app.db?mode=ro`.
+- **An extra positional argument is an error**, `TxOptions.ReadOnly` refuses writes, and `BeginTx` refuses isolation levels above serializable, as described for mattn above.
 
 ```diff
 - import _ "modernc.org/sqlite"
@@ -97,4 +110,4 @@ If you're a pure-`database/sql` consumer with `_pragma=…` URI DSNs and no cust
 
 ## Coexisting with mattn in one binary
 
-Both packages claim `"sqlite3"` by default, so blank-importing both panics at init. To run both (gradual migration, a mattn-only `.so` extension), register this one under a custom name — see [Coexistence](../reference/driver-names.md#coexistence-with-mattn).
+Both packages register `"sqlite3"` at init, so blank-importing both panics. To run both (gradual migration, a mattn-only `.so` extension), rename mattn's registration at link time with `-ldflags "-X 'github.com/mattn/go-sqlite3.driverName=sqlite3-cgo'"` — see [Coexistence](../reference/driver-names.md#coexistence-with-mattn).
