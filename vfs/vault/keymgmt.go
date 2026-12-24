@@ -54,8 +54,12 @@ import (
 //
 // The database must be closed (not open in this process) and encrypted to
 // recipients; a raw-key database ([Options.Key]) has no keyslot and is rejected.
+// What a session that did not close cleanly left in the -wal, or in a hot
+// -journal, is first folded into the container, through an open with by and
+// writeAs; in a writer-signed database writeAs must then be one of its current
+// writers as well.
 func Rewrap(path string, by keyring.Identity, writeAs keyring.WriterIdentity, m keyring.Membership) error {
-	c, err := openAtRest(path, by)
+	c, err := openAtRest(path, by, writeAs, true)
 	if err != nil {
 		return err
 	}
@@ -107,11 +111,11 @@ func (c *container) applyMembership(m keyring.Membership, writeAs keyring.Writer
 // remove a master. The cipher (Adiantum / AES-XTS) is preserved; only the key
 // changes. The master gate is the same as [Rewrap]: for a master-protected
 // database by must be a current master ([ErrNotMaster] otherwise). So is what it
-// says there about writers and an [Options.Anchor].
+// says there about writers, an [Options.Anchor] and a leftover -wal or -journal.
 //
 // The database must be closed and encrypted to recipients.
 func Rekey(path string, by keyring.Identity, writeAs keyring.WriterIdentity, m keyring.Membership) error {
-	c, err := openAtRest(path, by)
+	c, err := openAtRest(path, by, writeAs, true)
 	if err != nil {
 		return err
 	}
@@ -194,7 +198,7 @@ func Members(path string, by keyring.Identity) (members []Member, err error) {
 	if !ok {
 		return nil, keyring.ErrNotMaster // only a master may enumerate the membership
 	}
-	c, err := openAtRest(path, by)
+	c, err := openAtRest(path, by, nil, false)
 	if err != nil {
 		return nil, err
 	}
@@ -226,15 +230,31 @@ func (c *container) installKeyslot(blob []byte) error {
 // database currently open in this process (whose in-memory container this would
 // bypass) and an empty/absent file (which the create path would otherwise turn
 // into a new plaintext container).
-func openAtRest(path string, identity keyring.Identity) (*container, error) {
+//
+// When the operation commits, what an earlier session left in the -wal or a hot
+// -journal is first folded into the container with identity and writeAs (see
+// foldSidecars). [Members] only reads the keyslot, which the sidecars don't
+// touch.
+func openAtRest(path string, identity keyring.Identity, writeAs keyring.WriterIdentity, commits bool) (*container, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
+	}
+	if commits {
+		if err := foldSidecars(path, keyConfig{identities: []keyring.Identity{identity}, writeAs: writeAs}); err != nil {
+			return nil, err
+		}
 	}
 	// Reserve the path for the whole operation so a concurrent Open cannot register
 	// a live container over it mid-rewrite; closeContainer releases it.
 	if !reservePath(abs) {
 		return nil, fmt.Errorf("vault: %q is open or busy; close it before key management", path)
+	}
+	if commits {
+		if err := requireNoWAL(path); err != nil {
+			releasePath(abs)
+			return nil, err
+		}
 	}
 
 	file, err := os.OpenFile(path, os.O_RDWR, 0o600)

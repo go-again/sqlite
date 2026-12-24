@@ -37,7 +37,11 @@ import (
 //
 // Run it on a closed database; opening the same path concurrently while Compact
 // runs is rejected. A crash during Compact leaves the original untouched (the new
-// container is written to a temp sibling and renamed only once durable).
+// container is written to a temp sibling and renamed only once durable). What a
+// session that did not close cleanly left in the -wal, or in a hot -journal, is
+// first folded into the container: Compact opens the database with opts, which
+// recovers it, checkpoints and closes it, so opts must be able to write it (in a
+// writer-signed database, a WriteAs that is one of its current writers).
 //
 // For a multi-recipient database (Options.Recipients) there are two modes. Pass
 // the full Recipients (and Masters/SignWith, and Writers if it has any) and the
@@ -59,6 +63,9 @@ func Compact(cfg sqlite.Config, opts Options) error {
 	// In place: read and write with the same key config, and CONTINUE the source
 	// generation so an external replay anchor stays monotonic across the rewrite.
 	// allowPreserve: only Identities keeps the source keyslot + data key.
+	if err := foldSidecars(cfg.Path, kc); err != nil {
+		return err
+	}
 	readKc := kc
 	if len(kc.writers) > 0 && (len(kc.recipients) > 0 || len(kc.masters) > 0) {
 		// Sealed again: WriteAs signs under the new keyslot, and need not be a writer of
@@ -86,8 +93,10 @@ func Compact(cfg sqlite.Config, opts Options) error {
 //
 // The database must be closed (not open in this process); CompactLogical opens it,
 // rebuilds into a temp sibling, and atomically renames it over the original only once
-// durable, so a crash leaves the original intact. The temp container and VACUUM's
-// spill files are encrypted by the same VFS — no plaintext ever touches disk.
+// durable, so a crash leaves the original intact. It refuses to rename when a -wal
+// is still there after its own close, which would be replayed over the rebuilt
+// file. The temp container and VACUUM's spill files are encrypted by the same VFS —
+// no plaintext ever touches disk.
 func CompactLogical(cfg sqlite.Config, opts Options) error {
 	if err := checkLiveConfig(cfg); err != nil {
 		return err
@@ -152,6 +161,11 @@ func CompactLogical(cfg sqlite.Config, opts Options) error {
 	if err := db.Close(); err != nil {
 		return fmt.Errorf("vault: CompactLogical close source: %w", err)
 	}
+	// The rebuilt file holds every committed transaction, but a -wal left beside it
+	// would be replayed over it.
+	if err := requireNoWAL(abs); err != nil {
+		return err
+	}
 
 	// Reserve the now-closed source path for the swap: this fails if another opener
 	// raced in after we closed, so we never rename out from under a live container.
@@ -181,7 +195,9 @@ func CompactLogical(cfg sqlite.Config, opts Options) error {
 // Recipients/Masters/SignWith/Writers to seal dst to). An encrypted src must be
 // re-sealed — writeOpts must carry a Key or Recipients — else Snapshot refuses to
 // write a plaintext copy. dst is written atomically (a temp sibling renamed into
-// place) and must not be open.
+// place) and must not be open. src must have no -wal: one left by a session that
+// did not close cleanly holds transactions the copy would leave out, so Snapshot
+// refuses it, and leaves src alone; opening and closing src folds it in.
 //
 // Unlike [Compact], dst starts a FRESH commit generation: a backup is a standalone
 // artifact, independent of the source's [Options.Anchor], so it carries its own
@@ -243,6 +259,9 @@ func rewrite(dstPath, srcPath string, readKc, writeKc keyConfig, writeLevel Comp
 			return fmt.Errorf("vault: destination %q is open or busy", dstPath)
 		}
 		defer releasePath(absDst)
+	}
+	if err := requireNoWAL(srcPath); err != nil {
+		return err
 	}
 
 	srcFile, err := os.Open(srcPath)
