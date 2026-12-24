@@ -9,6 +9,7 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 
 	"gosqlite.org/internal/cabi"
+	"gosqlite.org/vfs"
 )
 
 // fileHandles maps the pFile-state token to its Go-side handle. A handle is
@@ -23,8 +24,8 @@ type perFileState struct {
 type fileHandle struct {
 	fs       *FS
 	db       *memDB
-	shared   bool
 	readOnly bool
+	lock     vfs.LockLevel // this handle's level in db.lk
 }
 
 var initOnce sync.Once
@@ -107,19 +108,18 @@ func xOpenTrampoline(tls *libc.TLS, pVfs, zName, pFile uintptr, flags int32, pOu
 	}
 	defer fs.guard.EndOpen()
 
-	shared := false
+	// Only a main database can be shared; every other file is private to
+	// the connection that opened it.
 	var db *memDB
 	if flags&sqlite3.SQLITE_OPEN_MAIN_DB != 0 {
-		db, shared = fs.acquireDB(name)
+		db, _ = fs.acquireDB(name)
 	} else {
-		db = &memDB{name: name, pages: map[int64][]byte{}}
-		db.refs.Add(1)
+		db = newMemDB(name)
 	}
 
 	h := &fileHandle{
 		fs:       fs,
 		db:       db,
-		shared:   shared,
 		readOnly: flags&sqlite3.SQLITE_OPEN_READONLY != 0,
 	}
 	pst := perFileStateOf(pFile)

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"unsafe"
 
 	"modernc.org/libc"
@@ -18,8 +17,9 @@ import (
 // memdb has no tunable knobs at registration time.
 type Options struct{}
 
-// FS is a registered in-memory VFS. Each [New] returns a distinct FS;
-// call [FS.Close] to unregister and release every named DB it hosts.
+// FS is a registered in-memory VFS. Each [New] returns a distinct FS. Its
+// shared databases live until [FS.Close], which unregisters the VFS and
+// releases them.
 type FS struct {
 	name   string
 	cname  uintptr
@@ -31,15 +31,17 @@ type FS struct {
 	memDBs map[string]*memDB // shared (leading-/) DBs keyed by trimmed name
 }
 
-// memDB is the shared per-name page store. Pages are byte slices
-// keyed by file offset. Reads and writes lock the per-DB mutex
-// briefly; there's no MVCC.
+// memDB is the per-name page store. Pages are byte slices keyed by file
+// offset; mu guards them for memory safety only. lk is the database's file
+// lock, which every handle on the store shares: it is what keeps two
+// connections from writing at once, and a reader from reading a half-written
+// transaction.
 type memDB struct {
 	mu    sync.RWMutex
 	name  string
 	pages map[int64][]byte
 	size  int64
-	refs  atomic.Int32
+	lk    vfs.AdvisoryLock
 }
 
 var stateMu sync.Mutex
@@ -164,44 +166,27 @@ func (f *FS) Close() error {
 	return nil
 }
 
-// acquireDB returns the shared memDB for name (if name begins with
-// `/`), or a fresh private memDB otherwise. The bool indicates which
-// case applied.
+// acquireDB returns the shared memDB for name (if name begins with `/`),
+// creating it on first use, or a fresh private memDB otherwise. The bool
+// reports which case applied. A shared memDB stays in f.memDBs until Close,
+// so its contents outlive the connections that open it.
 func (f *FS) acquireDB(name string) (*memDB, bool) {
 	shared := strings.HasPrefix(name, "/") || strings.HasPrefix(name, "file:/")
-	if shared {
-		key := strings.TrimPrefix(name, "file:")
-		key = strings.TrimLeft(key, "/")
-		f.mu.Lock()
-		db, ok := f.memDBs[key]
-		if !ok {
-			db = &memDB{name: key, pages: map[int64][]byte{}}
-			f.memDBs[key] = db
-		}
-		db.refs.Add(1)
-		f.mu.Unlock()
-		return db, true
+	if !shared {
+		return newMemDB(name), false
 	}
-	db := &memDB{name: name, pages: map[int64][]byte{}}
-	db.refs.Add(1)
-	return db, false
+	key := strings.TrimPrefix(name, "file:")
+	key = strings.TrimLeft(key, "/")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	db, ok := f.memDBs[key]
+	if !ok {
+		db = newMemDB(key)
+		f.memDBs[key] = db
+	}
+	return db, true
 }
 
-func (f *FS) releaseDB(db *memDB, shared bool) {
-	if !shared {
-		// Private DB lives in no map; nothing to protect.
-		db.refs.Add(-1)
-		return
-	}
-	// Decrement must happen under f.mu so a concurrent acquireDB
-	// can't grab a reference between the decrement and the delete —
-	// otherwise the next acquire on this name spawns a second memDB
-	// instance and we'd have two live stores under one shared name.
-	f.mu.Lock()
-	if db.refs.Add(-1) == 0 {
-		if cur, ok := f.memDBs[db.name]; ok && cur == db {
-			delete(f.memDBs, db.name)
-		}
-	}
-	f.mu.Unlock()
+func newMemDB(name string) *memDB {
+	return &memDB{name: name, pages: map[int64][]byte{}}
 }

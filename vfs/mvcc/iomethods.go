@@ -19,8 +19,8 @@ const (
 	lockExclusive int32 = 4
 )
 
-// xClose drops the file handle; releases the shared DB ref and
-// abandons any uncommitted writes.
+// xClose drops the file handle and abandons any uncommitted writes. A
+// shared database stays in its FS until FS.Close.
 func xCloseTrampoline(_ *libc.TLS, pFile uintptr) int32 {
 	pst := perFileStateOf(pFile)
 	h := handleFor(pFile)
@@ -39,9 +39,6 @@ func xCloseTrampoline(_ *libc.TLS, pFile uintptr) int32 {
 	h.mu.Unlock()
 	dropHandle(pst.token)
 	pst.token = 0
-	if h.db != nil {
-		h.fs.releaseDB(h.db, h.shared)
-	}
 	return sqlite3.SQLITE_OK
 }
 
@@ -89,7 +86,7 @@ func xReadTrampoline(_ *libc.TLS, pFile, buf uintptr, amt int32, off sqlite3.Tsq
 
 // xWrite buffers writes in the file handle until commit. The first
 // write since the handle was opened (or since the last commit) clones
-// the current snapshot into the write buffer so the writer always
+// the handle's snapshot into the write buffer so the writer always
 // works against a stable base.
 func xWriteTrampoline(_ *libc.TLS, pFile, buf uintptr, amt int32, off sqlite3.Tsqlite3_int64) int32 {
 	h := handleFor(pFile)
@@ -155,24 +152,27 @@ func xTruncateTrampoline(_ *libc.TLS, pFile uintptr, size sqlite3.Tsqlite3_int64
 	return sqlite3.SQLITE_OK
 }
 
-// xSync commits any buffered writes to the shared snapshot.
-func xSyncTrampoline(_ *libc.TLS, pFile uintptr, _ int32) int32 {
-	h := handleFor(pFile)
-	if h == nil {
-		return sqlite3.SQLITE_OK
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
+// xSync has nothing to flush: a transaction is published when it commits
+// (see xFileControl), and SQLite skips xSync entirely under
+// synchronous=OFF.
+func xSyncTrampoline(_ *libc.TLS, _ uintptr, _ int32) int32 {
+	return sqlite3.SQLITE_OK
+}
+
+// publish makes the handle's buffered writes the database's current
+// snapshot, atomically: a reader sees all of the transaction or none of it.
+// The handle keeps the new snapshot as its own, so its next write
+// transaction is not mistaken for one that started before this commit.
+func (h *fileHandle) publish() {
 	if !h.hasWrite || h.writeBuf == nil {
-		return sqlite3.SQLITE_OK
+		return
 	}
-	// Atomic publish.
 	newSnap := &snapshot{pages: h.writeBuf, size: h.writeSz}
 	h.db.snap.Store(newSnap)
 	h.writeBuf = nil
+	h.writeSz = 0
 	h.hasWrite = false
-	h.snap = nil // re-read from db on next read
-	return sqlite3.SQLITE_OK
+	h.snap = newSnap
 }
 
 func xFileSizeTrampoline(_ *libc.TLS, pFile, pSize uintptr) int32 {
@@ -249,8 +249,9 @@ func xUnlockTrampoline(_ *libc.TLS, pFile uintptr, level int32) int32 {
 		return sqlite3.SQLITE_OK
 	}
 	if h.lockLvl >= lockReserved && level < lockReserved {
-		// Releasing the writer lock; if we never committed,
-		// abandon the write buffer.
+		// Releasing the writer lock. A commit has already published the
+		// write buffer, so one left here belongs to a transaction that
+		// rolled back or never finished: abandon it.
 		if h.hasWrite {
 			h.writeBuf = nil
 			h.writeSz = 0
@@ -273,8 +274,23 @@ func xCheckReservedLockTrampoline(_ *libc.TLS, _ uintptr, pResOut uintptr) int32
 	return sqlite3.SQLITE_OK
 }
 
-func xFileControlTrampoline(_ *libc.TLS, _ uintptr, _ int32, _ uintptr) int32 {
-	return sqlite3.SQLITE_NOTFOUND
+// xFileControl publishes a transaction on SQLITE_FCNTL_COMMIT_PHASETWO,
+// which the pager sends once a commit has written and truncated the
+// database file, whatever the synchronous setting or locking mode, and
+// never for a rollback. The pager ignores the opcode's SQLITE_NOTFOUND, so
+// every other opcode can report it.
+func xFileControlTrampoline(_ *libc.TLS, pFile uintptr, op int32, _ uintptr) int32 {
+	if op != sqlite3.SQLITE_FCNTL_COMMIT_PHASETWO {
+		return sqlite3.SQLITE_NOTFOUND
+	}
+	h := handleFor(pFile)
+	if h == nil {
+		return sqlite3.SQLITE_IOERR
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.publish()
+	return sqlite3.SQLITE_OK
 }
 
 func xSectorSizeTrampoline(_ *libc.TLS, _ uintptr) int32 {

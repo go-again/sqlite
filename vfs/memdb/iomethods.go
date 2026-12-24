@@ -6,6 +6,7 @@ import (
 	"modernc.org/libc"
 	sqlite3 "modernc.org/sqlite/lib"
 
+	"gosqlite.org/vfs"
 	"gosqlite.org/vfs/internal/memio"
 )
 
@@ -15,16 +16,16 @@ func xCloseTrampoline(_ *libc.TLS, pFile uintptr) int32 {
 	if h == nil {
 		return sqlite3.SQLITE_OK
 	}
+	// SQLite unlocks before it closes, but a lock left held would block
+	// every other connection to a shared database for good.
+	_ = h.db.lk.Unlock(h, &h.lock, vfs.LockNone)
 	dropHandle(pst.token)
 	pst.token = 0
-	if h.db != nil {
-		h.fs.releaseDB(h.db, h.shared)
-	}
 	return sqlite3.SQLITE_OK
 }
 
-// xRead reads bytes directly from the per-DB page map. No snapshot,
-// no isolation — readers and writers race on the per-db RWMutex.
+// xRead reads bytes directly from the per-DB page map. The file lock
+// keeps a reader from overlapping a writer's commit.
 func xReadTrampoline(_ *libc.TLS, pFile, buf uintptr, amt int32, off sqlite3.Tsqlite3_int64) int32 {
 	h := handleFor(pFile)
 	if h == nil {
@@ -48,8 +49,8 @@ func xReadTrampoline(_ *libc.TLS, pFile, buf uintptr, amt int32, off sqlite3.Tsq
 	return sqlite3.SQLITE_OK
 }
 
-// xWrite stores the page directly. Future reads — including those
-// from already-open handles — see the new bytes immediately.
+// xWrite stores the page directly. SQLite writes the database file only
+// under an EXCLUSIVE lock, so no other handle is reading it meanwhile.
 func xWriteTrampoline(_ *libc.TLS, pFile, buf uintptr, amt int32, off sqlite3.Tsqlite3_int64) int32 {
 	h := handleFor(pFile)
 	if h == nil {
@@ -112,18 +113,40 @@ func xFileSizeTrampoline(_ *libc.TLS, pFile, pSize uintptr) int32 {
 	return sqlite3.SQLITE_OK
 }
 
-// xLock / xUnlock are no-ops; SQLite's process-internal locking is
-// sufficient because every operation goes through the per-db RWMutex.
-func xLockTrampoline(_ *libc.TLS, _ uintptr, _ int32) int32 {
+// xLock, xUnlock and xCheckReservedLock run SQLite's file-locking protocol
+// on the database's shared lock: many readers, one writer, and a commit only
+// once every reader has finished.
+func xLockTrampoline(_ *libc.TLS, pFile uintptr, level int32) int32 {
+	h := handleFor(pFile)
+	if h == nil {
+		return sqlite3.SQLITE_IOERR_LOCK
+	}
+	if h.db.lk.Lock(h, &h.lock, vfs.LockLevel(level)) != nil {
+		return sqlite3.SQLITE_BUSY
+	}
 	return sqlite3.SQLITE_OK
 }
 
-func xUnlockTrampoline(_ *libc.TLS, _ uintptr, _ int32) int32 {
+func xUnlockTrampoline(_ *libc.TLS, pFile uintptr, level int32) int32 {
+	h := handleFor(pFile)
+	if h == nil {
+		return sqlite3.SQLITE_IOERR_UNLOCK
+	}
+	_ = h.db.lk.Unlock(h, &h.lock, vfs.LockLevel(level))
 	return sqlite3.SQLITE_OK
 }
 
-func xCheckReservedLockTrampoline(_ *libc.TLS, _ uintptr, pResOut uintptr) int32 {
-	*(*int32)(unsafe.Pointer(pResOut)) = 0
+func xCheckReservedLockTrampoline(_ *libc.TLS, pFile uintptr, pResOut uintptr) int32 {
+	h := handleFor(pFile)
+	if h == nil {
+		return sqlite3.SQLITE_IOERR_CHECKRESERVEDLOCK
+	}
+	held, _ := h.db.lk.CheckReservedLock()
+	res := int32(0)
+	if held {
+		res = 1
+	}
+	*(*int32)(unsafe.Pointer(pResOut)) = res
 	return sqlite3.SQLITE_OK
 }
 

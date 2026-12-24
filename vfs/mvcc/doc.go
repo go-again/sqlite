@@ -19,8 +19,14 @@
 // are SHARED across all opens of the same VFS — multiple
 // `sql.Open("sqlite", "file:/db?vfs=<name>")` calls see the same data.
 // Paths without a leading `/` are PRIVATE: each open gets its own
-// independent in-memory DB (useful for test isolation when the test
-// pool size is unconstrained).
+// independent in-memory DB, freed when the connection closes (useful
+// for test isolation; each connection of a pool gets its own, so a pool
+// with more than one connection needs a shared name).
+//
+// A shared database lives until [FS.Close]: closing its last
+// connection, or a pool dropping its idle connections, keeps the data.
+// Each distinct name holds its memory until then, so use a private name
+// (or an FS of its own) for a throwaway database.
 //
 //	name, fs, _ := mvcc.New(mvcc.Options{})
 //	defer fs.Close() // runs last: Close refuses while a connection is open
@@ -35,9 +41,11 @@
 // acquires a SHARED lock; subsequent writes by other connections are
 // not visible until the reader releases and re-acquires. A writer's
 // modifications are buffered in a per-handle working set and atomically
-// merged into the shared store on commit (xSync after EXCLUSIVE), so
+// merged into the shared store when the transaction commits, whatever
+// the synchronous setting (synchronous=OFF included) or locking mode, so
 // concurrent readers either see the pre-commit state or the
-// post-commit state — never a partial mix.
+// post-commit state — never a partial mix. A rollback discards the
+// working set.
 //
 // This is intentionally simpler than SQLite's full WAL mode: there is
 // no log file, no checkpoint, no `-shm` index. Trade-offs:

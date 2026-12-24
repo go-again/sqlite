@@ -77,6 +77,18 @@ Only the end of a file lets SQLite see zeros past the last byte (`SQLITE_IOERR_S
 | `vfs.New` over an empty file, whose `fs.FS` answers a read past the end with `fs.ErrInvalid` | opens as an empty database | `TestVFS_NewEmptyFile` |
 | `vfs.New` over files with only `Read` and `Seek` | a file that ends early is not a failed read; one that breaks off early is | `TestVFS_NewSeekOnlyFiles` |
 
+## In-memory VFSes
+
+`vfs/memdb` and `vfs/mvcc` share the naming rule: a `/name` database is shared by every connection of one FS and lives until `FS.Close`; any other name is private to its connection.
+
+| Case | Behavior | Test |
+|---|---|---|
+| memdb: several connections of a pool write one shared database at once | they take turns on SQLite's file lock (BUSY, retried under `busy_timeout`); every acknowledged insert is there and `integrity_check` is ok | `vfs/memdb/lock_test.go::TestMemdb_ConcurrentWritersSerialize` |
+| memdb / mvcc: the last connection to a shared database closes, then a new one opens it | the data is still there until `FS.Close` | `TestMemdb_SharedDBOutlivesItsConnections`, `TestMVCC_SharedDBOutlivesItsConnections` |
+| mvcc: commit under `synchronous=OFF`, `NORMAL` or `FULL` | published to the shared store at the commit (`SQLITE_FCNTL_COMMIT_PHASETWO`), not at xSync; another pool sees it | `vfs/mvcc/commit_test.go::TestMVCC_CommitWithoutSync` |
+| mvcc: commit under `locking_mode=EXCLUSIVE`, which never drops the lock | published at once; a reader sees it | `TestMVCC_CommitInExclusiveLockingMode` |
+| mvcc: rollback of a transaction that spilled pages, with a MEMORY or OFF journal | nothing published: the database is as it was, and a reader whose snapshot predates the rollback can still write | `TestMVCC_RollbackPublishesNothing` |
+
 ## Close safety
 
 Every VFS here — `vfs.Register`/`Unregister`, `vfs.New`/`NewReader`, cksm, crypto, memdb, mvcc, vault — refuses to close with an error wrapping `vfs.ErrInUse` while it is visibly in use, and a closed VFS's C struct, name and method table are never freed, so a user the check cannot see gets an error instead of reading freed memory. Mechanism: [`internal/cabi/vfsuse.go`](../../internal/cabi/vfsuse.go) (per-name user count, `UnregisterIfUnused`, `AcquireRegisteredVFS`, `OpenGuard`); the driver counts each connection under the VFS it actually opened on.

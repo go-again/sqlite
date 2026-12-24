@@ -32,12 +32,11 @@ type perFileState struct {
 type fileHandle struct {
 	fs       *FS
 	db       *memDB
-	shared   bool
 	readOnly bool
 
 	mu       sync.Mutex
 	snap     *snapshot        // captured at LOCK_SHARED
-	writeBuf map[int64][]byte // private writes since RESERVED
+	writeBuf map[int64][]byte // private writes since RESERVED, until commit
 	writeSz  int64            // file size after writes
 	hasWrite bool             // true once xWrite or xTruncate has been called this txn
 	lockLvl  int32            // current SQLite lock level
@@ -140,20 +139,16 @@ func xOpenTrampoline(tls *libc.TLS, pVfs, zName, pFile uintptr, flags int32, pOu
 
 	// Transient / temp files are always private; only main DBs get
 	// shared-DB semantics via the leading-slash convention.
-	shared := false
 	var db *memDB
 	if flags&sqlite3.SQLITE_OPEN_MAIN_DB != 0 {
-		db, shared = fs.acquireDB(name)
+		db, _ = fs.acquireDB(name)
 	} else {
-		db = &memDB{name: name}
-		db.snap.Store(&snapshot{pages: map[int64][]byte{}})
-		db.refs.Add(1)
+		db = newMemDB(name)
 	}
 
 	h := &fileHandle{
 		fs:       fs,
 		db:       db,
-		shared:   shared,
 		readOnly: flags&sqlite3.SQLITE_OPEN_READONLY != 0,
 	}
 	pst := perFileStateOf(pFile)

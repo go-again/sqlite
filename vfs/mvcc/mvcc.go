@@ -18,9 +18,9 @@ import (
 // for forward compatibility with cipher/checksum composition.
 type Options struct{}
 
-// FS is a registered in-memory MVCC VFS. Each [New] returns a distinct
-// FS; call [FS.Close] to unregister and release every named DB it
-// hosts.
+// FS is a registered in-memory MVCC VFS. Each [New] returns a distinct FS.
+// Its shared databases live until [FS.Close], which unregisters the VFS and
+// releases them.
 type FS struct {
 	name   string
 	cname  uintptr
@@ -40,7 +40,6 @@ type memDB struct {
 	name    string
 	snap    atomic.Pointer[snapshot]
 	writeMu sync.Mutex // serializes writers (one at a time)
-	refs    atomic.Int32
 }
 
 // snapshot is an immutable view of a memDB at a moment in time.
@@ -175,48 +174,30 @@ func (f *FS) Close() error {
 	return nil
 }
 
-// shared returns the shared memDB for name; if shared==false, returns
-// a newly-allocated private memDB. Caller MUST decrement refs (or call
-// release) when done.
+// acquireDB returns the shared memDB for name (if name begins with `/`),
+// creating it on first use, or a fresh private memDB otherwise. The bool
+// reports which case applied. A shared memDB stays in f.memDBs until Close,
+// so its contents outlive the connections that open it.
 func (f *FS) acquireDB(name string) (*memDB, bool) {
 	shared := strings.HasPrefix(name, "/") || strings.HasPrefix(name, "file:/")
-	if shared {
-		// Trim leading slashes / file: prefixes for stable keys.
-		key := strings.TrimPrefix(name, "file:")
-		key = strings.TrimLeft(key, "/")
-		f.mu.Lock()
-		db, ok := f.memDBs[key]
-		if !ok {
-			db = &memDB{name: key}
-			db.snap.Store(&snapshot{pages: map[int64][]byte{}})
-			f.memDBs[key] = db
-		}
-		db.refs.Add(1)
-		f.mu.Unlock()
-		return db, true
+	if !shared {
+		return newMemDB(name), false
 	}
-	// Private — fresh DB, no sharing.
-	db := &memDB{name: name}
-	db.snap.Store(&snapshot{pages: map[int64][]byte{}})
-	db.refs.Add(1)
-	return db, false
+	// Trim leading slashes / file: prefixes for stable keys.
+	key := strings.TrimPrefix(name, "file:")
+	key = strings.TrimLeft(key, "/")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	db, ok := f.memDBs[key]
+	if !ok {
+		db = newMemDB(key)
+		f.memDBs[key] = db
+	}
+	return db, true
 }
 
-func (f *FS) releaseDB(db *memDB, shared bool) {
-	if !shared {
-		// Private DB lives in no map; nothing to protect.
-		db.refs.Add(-1)
-		return
-	}
-	// Decrement must happen under f.mu so a concurrent acquireDB
-	// can't grab a reference between the decrement and the delete —
-	// otherwise the next acquire on this name spawns a second memDB
-	// and we'd have two live snapshot stores under one shared name.
-	f.mu.Lock()
-	if db.refs.Add(-1) == 0 {
-		if cur, ok := f.memDBs[db.name]; ok && cur == db {
-			delete(f.memDBs, db.name)
-		}
-	}
-	f.mu.Unlock()
+func newMemDB(name string) *memDB {
+	db := &memDB{name: name}
+	db.snap.Store(&snapshot{pages: map[int64][]byte{}})
+	return db
 }

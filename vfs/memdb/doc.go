@@ -6,17 +6,29 @@
 // memdb is the smaller-surface cousin of
 // [gosqlite.org/vfs/mvcc]:
 //
-//   - **memdb** stores one canonical copy of each page; concurrent
-//     readers see writes the instant the writer's xWrite returns.
-//     No snapshot isolation, no per-transaction copy.
+//   - **memdb** stores one canonical copy of each page and locks it the
+//     way SQLite locks a file in rollback-journal mode: many readers or
+//     one committing writer at a time. A commit waits for the readers in
+//     progress to finish, and a new reader waits for a commit in
+//     progress. Each reader sees every transaction committed before it
+//     began.
 //   - **mvcc** maintains snapshots taken at SHARED-lock acquire and
-//     buffers writes until commit, giving snapshot-isolated reads
-//     across concurrent transactions at the cost of a per-commit
+//     buffers writes until commit, so a writer never waits for readers
+//     and readers never wait for a commit, at the cost of a per-commit
 //     map copy.
 //
 // Use memdb for tests, scratch databases, and the build-the-DB-in-RAM
-// pattern; use mvcc when you actually need snapshot isolation across
-// concurrent readers and writers in the same process.
+// pattern; use mvcc when readers and a writer must run side by side
+// without waiting for each other.
+//
+// # Concurrency
+//
+// Several connections may open one shared database at once, from one
+// pool or several. A connection that finds the database locked gets
+// SQLITE_BUSY, as with a file on disk, so give a pool a busy timeout
+// (`_pragma=busy_timeout(5000)` in the DSN, or the BusyTimeout of
+// sqlite.Pragmas) and its connections queue for the lock instead of
+// failing.
 //
 // # Composition
 //
@@ -33,11 +45,17 @@
 //   - Names beginning with `/` (or the URI form `file:/name`) are
 //     **shared** — every `sql.Open` of the same name within a single
 //     [FS] sees the same page store, so two handles can talk to each
-//     other.
+//     other. A shared database lives until [FS.Close]: closing its last
+//     connection, or a pool dropping its idle connections, keeps the
+//     data. Each distinct name holds its memory until then, so use a
+//     private name (or an FS of its own) for a throwaway database.
 //
 //   - Names without a leading slash are **private** — each `sql.Open`
-//     gets its own independent storage. Useful for table-test
-//     isolation when many sub-tests share one registered FS.
+//     gets its own independent storage, freed when the connection
+//     closes. Useful for table-test isolation when many sub-tests share
+//     one registered FS. Each connection of a pool gets its own private
+//     database, so a pool with more than one connection needs a shared
+//     name.
 //
 // For example:
 //
@@ -52,6 +70,6 @@
 //     `:memory:` instead, no extra VFS needed.
 //   - You need durability across process restarts → use a file-backed
 //     VFS (the default).
-//   - You need snapshot isolation between concurrent readers and a
-//     mid-flight writer → use [vfs/mvcc] instead.
+//   - You need readers that never wait for a writer, and a writer that
+//     never waits for readers → use [gosqlite.org/vfs/mvcc] instead.
 package memdb
