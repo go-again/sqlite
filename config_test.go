@@ -533,3 +533,29 @@ func TestOpenPathWithLeadingDoubleSlash(t *testing.T) {
 		t.Errorf("database file not where the path points: %v", err)
 	}
 }
+
+// TestPragmasValidateRejectsTwice: Pragmas.Validate refuses a setting made by
+// a typed field and an Extra key, or by two Extra keys. It used to accept
+// them, and the name-sorted order the driver applies pragmas in picked the
+// winner: with JournalMode WAL and Extra journal_mode=DELETE, WAL won.
+func TestPragmasValidateRejectsTwice(t *testing.T) {
+	for name, p := range map[string]sqlite.Pragmas{
+		"typed and Extra":       {JournalMode: sqlite.JournalWAL, Extra: map[string]string{"journal_mode": "DELETE"}},
+		"typed and Extra, case": {CacheSize: 100, Extra: map[string]string{"Cache_Size": "200"}},
+		"typed and alias":       {CacheSize: 100, Extra: map[string]string{"default_cache_size": "200"}},
+		"two Extra keys":        {Extra: map[string]string{"user_version": "1", "USER_VERSION": "2"}},
+		"main-qualified":        {ForeignKeys: true, Extra: map[string]string{"main.foreign_keys": "off"}},
+		"temp, connection-wide": {ForeignKeys: true, Extra: map[string]string{"temp.foreign_keys": "off"}},
+	} {
+		if err := p.Validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+		if _, err := sqlite.Open(context.Background(), sqlite.Config{Path: sqlite.InMemory, Pragmas: p}); err == nil {
+			t.Errorf("%s: Open accepted", name)
+		}
+	}
+	ok := sqlite.Pragmas{JournalMode: sqlite.JournalWAL, Extra: map[string]string{"user_version": "1", "temp.cache_size": "10"}}
+	if err := ok.Validate(); err != nil {
+		t.Errorf("distinct settings: %v", err)
+	}
+}

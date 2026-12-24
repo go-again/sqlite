@@ -109,7 +109,9 @@
 //     equivalent PRAGMA, or as a connection setting (_txlock,
 //     _time_format, _loc); _mutex is accepted and ignored. See dsn.go
 //     for the full table. Unknown flags are ignored, as in mattn,
-//     unless _strict=1 makes them errors.
+//     unless _strict=1 makes them errors. SQLite's own parameters
+//     (mode, cache, immutable, …) take effect only in a file: URI; on a
+//     plain path, where mattn drops them silently, they are an error.
 //   - Error code introspection: (*Error).Code() / ExtendedCode() plus
 //     the SQLITE_* / SQLITE_CONSTRAINT_* sentinels exposed in
 //     constants.go. Works with errors.Is.

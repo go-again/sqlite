@@ -43,10 +43,10 @@ type Config struct {
 	// constants below.
 	Mode AccessMode
 
-	// Pragmas are applied after open, in struct declaration order
-	// followed by [Pragmas.Extra] entries. Use [RecommendedPragmas]
-	// for the production preset (WAL + busy_timeout=5s +
-	// foreign_keys=on).
+	// Pragmas are applied as each connection opens: busy_timeout first,
+	// then page_size and auto_vacuum, then the rest in name order. Use
+	// [RecommendedPragmas] for the production preset (WAL +
+	// busy_timeout=5s + foreign_keys=on).
 	Pragmas Pragmas
 
 	// VFS overrides the SQLite VFS name. Set only when you have a
@@ -246,7 +246,10 @@ type Pragmas struct {
 	TempStore TempStore
 
 	// Extra is the escape hatch for Pragmas not in the typed
-	// surface. Each entry fires `PRAGMA <key> = <value>`.
+	// surface. Each entry fires `PRAGMA <key> = <value>`. A key must not
+	// name a setting a typed field sets, nor one another key names
+	// ("Cache_Size" and "cache_size"): [Pragmas.Validate] rejects it, as
+	// either value could win.
 	Extra map[string]string
 }
 

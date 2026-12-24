@@ -1,8 +1,10 @@
 package sqlite
 
 import (
+	"context"
 	"database/sql"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -247,5 +249,43 @@ func TestTranslateMattnDSNKeepsSQLiteParams(t *testing.T) {
 	}
 	if got := q[FlagPragma]; len(got) != 2 || !slices.Contains(got, "busy_timeout = 1234") {
 		t.Fatalf("_pragma = %q, want the form-decoded busy_timeout = 1234 and the translated _fk", got)
+	}
+}
+
+// TestPlainPathRejectsURIParams: SQLite reads its own parameters (mode,
+// cache, immutable, …) only in a file: URI. On a plain path they used to be
+// dropped silently, as mattn/go-sqlite3 drops them, so "x.db?mode=ro" opened
+// the file writable. They are an error now; the driver's own flags and vfs
+// still work on a plain path.
+func TestPlainPathRejectsURIParams(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "x.db")
+	for _, q := range []string{"mode=ro", "cache=shared", "immutable=1", "_fk=1&mode=ro"} {
+		db, err := sql.Open("sqlite", path+"?"+q)
+		if err == nil {
+			err = db.PingContext(ctx)
+			db.Close()
+		}
+		if err == nil || !strings.Contains(err.Error(), "file: URI") {
+			t.Errorf("%s: %v, want an error pointing at file: URIs", q, err)
+		}
+	}
+	db, err := sql.Open("sqlite", path+"?_fk=1&_txlock=immediate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, `CREATE TABLE t(x)`); err != nil {
+		t.Fatal(err)
+	}
+	// The same parameter in a file: URI is honored.
+	ro, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	if _, err := ro.ExecContext(ctx, `INSERT INTO t VALUES (1)`); err == nil {
+		t.Fatal("mode=ro in a file: URI was not read-only")
 	}
 }

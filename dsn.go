@@ -108,7 +108,9 @@ var shorthandPragmas = map[string]pragmaSpec{
 //   - _writable_schema              → PRAGMA writable_schema=
 //   - _mutex                        → accepted and dropped (always SQLITE_OPEN_NOMUTEX)
 //   - _loc                          → re-emitted as _timezone (mattn names the same flag _loc)
-//   - cache, mode, immutable        → URI-level, passed through
+//   - cache, mode, immutable, …     → URI-level, passed through to SQLite in
+//     a file: URI; an error on a plain path, which SQLite reads no
+//     parameters of (mattn drops them silently)
 //   - _auth*                        → rejected (userauth was removed upstream)
 //   - _strict=1                     → unknown flags become hard errors
 //
@@ -290,4 +292,17 @@ var knownDSNFlags = map[string]bool{
 	"immutable": true,
 	"psow":      true,
 	"nolock":    true,
+}
+
+// plainPathURIParam returns the first of SQLite's own parameters in query,
+// the translated query string of a DSN that is not a file: URI, or "": every
+// key without a leading underscore but vfs, which the driver reads itself.
+func plainPathURIParam(query string) string {
+	for p := range strings.SplitSeq(query, "&") {
+		k, _, _ := strings.Cut(p, "=")
+		if k, err := url.QueryUnescape(k); err == nil && k != "" && !strings.HasPrefix(k, "_") && k != "vfs" {
+			return k
+		}
+	}
+	return ""
 }

@@ -174,9 +174,14 @@ func OpenReadOnly(path string) (*DB, error) {
 // Unlike [OpenInMemory] / [InMemory] (which gives each conn its own
 // private store), OpenShared lets multiple *sql.DB handles see the
 // same in-memory rows — the standard SQLite recipe for multi-conn
-// in-memory tests. The shared store lives for the lifetime of the
-// process; opening the same name from a second goroutine re-attaches
-// to it.
+// in-memory tests. Opening the same name again, from any goroutine,
+// attaches to the same store while it exists.
+//
+// The store lives only while at least one connection to it is open:
+// once the last one closes — the *DB is closed, or the pool closes its
+// idle connections (SetMaxIdleConns(0), SetConnMaxIdleTime,
+// SetConnMaxLifetime) — its contents are gone. Keep the *DB open, and
+// hold a connection (a *sql.Conn) if the pool may close its idle ones.
 //
 // For snapshot isolation or richer semantics, use the
 // [gosqlite.org/vfs/mvcc] or
@@ -497,15 +502,40 @@ func checkURIParams(params url.Values, pragmas Pragmas) error {
 
 // pragmaKey is the setting a pragma name addresses: lower-cased, without the
 // main schema prefix (the default), with default_cache_size folded into the
-// cache_size it sets. Another schema's prefix stays: temp.cache_size and
-// cache_size are different settings.
+// cache_size it sets. Another schema's prefix stays on a pragma that is set per
+// schema — temp.cache_size and cache_size are different settings — and is
+// dropped from a connection-wide one, which SQLite applies whatever schema it
+// names: temp.foreign_keys is foreign_keys.
 func pragmaKey(name string) string {
 	name = strings.ToLower(strings.TrimSpace(name))
 	name = strings.TrimPrefix(name, "main.")
+	if schema, base, ok := strings.Cut(name, "."); ok && !schemaPragmas[base] {
+		name = base
+	} else if ok {
+		name = schema + "." + base
+	}
 	if strings.HasSuffix(name, "default_cache_size") {
 		return strings.TrimSuffix(name, "default_cache_size") + "cache_size"
 	}
 	return name
+}
+
+// schemaPragmas are the pragmas that read or set something of one schema (the
+// ones SQLite documents as PRAGMA schema.name); the others are
+// connection-wide. Written without a schema, a few of them (journal_mode,
+// locking_mode, mmap_size, secure_delete) act on every attached schema, so
+// "aux.journal_mode" and "journal_mode" are not seen as one setting; the
+// unqualified one runs later, in name order, and wins.
+var schemaPragmas = map[string]bool{
+	"application_id": true, "auto_vacuum": true, "cache_size": true, "cache_spill": true,
+	"data_version": true, "default_cache_size": true, "foreign_key_check": true,
+	"foreign_key_list": true, "freelist_count": true, "table_list": true,
+	"incremental_vacuum": true, "index_info": true, "index_list": true, "index_xinfo": true,
+	"integrity_check": true, "journal_mode": true, "journal_size_limit": true,
+	"locking_mode": true, "max_page_count": true, "mmap_size": true, "optimize": true,
+	"page_count": true, "page_size": true, "quick_check": true, "schema_version": true,
+	"secure_delete": true, "synchronous": true, "table_info": true, "table_xinfo": true,
+	"user_version": true, "wal_checkpoint": true,
 }
 
 // escapeDSNPath percent-encodes the characters that would otherwise
@@ -587,6 +617,11 @@ func pragmaPairs(p Pragmas, fkOn string, emit func(name, value string)) {
 // directly to check a Pragmas built from configuration up front, or before
 // running one of its values as SQL yourself.
 //
+// It also rejects a setting made twice: an Extra key naming a pragma a typed
+// field sets, or two Extra keys naming the same one (in another case, or as
+// default_cache_size next to cache_size). The pragmas run sorted by name, so
+// either value could win.
+//
 // One rule is left to the connection: a schema-qualified Extra key (such as
 // "aux.cache_size") passes here, since [ApplyPragmas] runs on databases that
 // may have attached schemas, but a connection opening rejects any schema
@@ -597,7 +632,20 @@ func (p Pragmas) Validate() error {
 			return err
 		}
 	}
-	return nil
+	set := map[string]string{} // setting → the name that set it
+	var dup error
+	pragmaPairs(p, "on", func(name, value string) {
+		if dup != nil {
+			return
+		}
+		key := pragmaKey(name)
+		if prev, ok := set[key]; ok {
+			dup = fmt.Errorf("sqlite: Pragmas sets %s twice (as %s and %s); set it once", key, prev, name)
+			return
+		}
+		set[key] = name
+	})
+	return dup
 }
 
 // pragmaURLValues returns the `_pragma=` URL values for the typed

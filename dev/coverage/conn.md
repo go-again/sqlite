@@ -106,6 +106,9 @@ A call's context ends not just a running statement (via `sqlite3_interrupt`) but
 | `Config.URIParams` refuses a key with a field of its own, before anything is created | `TestOpenURIParamsRejectsFieldKeys` |
 | `Config.URIParams` refuses a pragma `Config.Pragmas` also sets, or one set twice in any spelling | `TestOpenURIParamsRejectsPragmaOverlap`, `TestConfigValidateURIParams` |
 | `Config.URIParams` refuses any other key with more than one value, and `_loc` together with `_timezone` | `TestConfigValidateURIParams` |
+| `Pragmas.Validate` refuses a setting made twice: by a typed field and an `Extra` key, or by two `Extra` keys (case, `main.`, `default_cache_size`, a schema prefix on a connection-wide pragma) | `TestPragmasValidateRejectsTwice` |
+| `OpenShared`'s store lives only while a connection to it is open | `TestOpenSharedLivesWithItsConnections` |
+| A plain-path DSN carrying SQLite's own parameters (`mode`, `cache`, `immutable`, …), which SQLite reads only in a `file:` URI, is an error instead of opening without them; the driver's `_…` flags and `vfs` still work there | `TestPlainPathRejectsURIParams` |
 | `crypto.Open` checks `Config` before it registers its VFS, and refuses `vfs` and `mode=memory` URI parameters in its own terms | `vfs/crypto`: `TestOpenValidatesBeforeSetup` |
 
 ## Statement lifecycle & row scanning — [`conn.go`](../../conn.go), [`stmt.go`](../../stmt.go), [`rows.go`](../../rows.go), [`rows_go127.go`](../../rows_go127.go)

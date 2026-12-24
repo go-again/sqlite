@@ -178,6 +178,13 @@ func newConn(dsn string) (*conn, error) {
 		}
 
 		if !strings.HasPrefix(dsn, "file:") {
+			// SQLite reads its own parameters only in a file: URI; mattn
+			// drops them from a plain path silently, which turns mode=ro
+			// into a writable open. The driver's (_…) and vfs it reads
+			// itself.
+			if k := plainPathURIParam(query); k != "" {
+				return nil, fmt.Errorf("sqlite: %s is a SQLite URI parameter, which SQLite reads only in a file: URI; write the DSN as file:%s?%s", k, dsn[:pos], dsn[pos+1:])
+			}
 			dsn = dsn[:pos]
 		} else {
 			// Rewrite the file: URI's query string to the normalized form so

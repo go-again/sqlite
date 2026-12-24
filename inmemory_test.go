@@ -1,6 +1,7 @@
 package sqlite_test
 
 import (
+	"context"
 	"database/sql"
 	"path/filepath"
 	"testing"
@@ -137,5 +138,40 @@ func TestOpenShared(t *testing.T) {
 	}
 	if n != 2 {
 		t.Errorf("b count=%d, want 2 (shared cache should expose a's writes)", n)
+	}
+}
+
+// TestOpenSharedLivesWithItsConnections pins what the OpenShared doc now
+// says: the store lives while a connection to it is open, and is gone once
+// the last one closes. The doc used to promise it for the life of the
+// process.
+func TestOpenSharedLivesWithItsConnections(t *testing.T) {
+	ctx := context.Background()
+	name := "shared_lifetime_" + t.Name()
+	db1, err := sqlite.OpenShared(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db1.ExecContext(ctx, `CREATE TABLE t(x); INSERT INTO t VALUES (1)`); err != nil {
+		t.Fatal(err)
+	}
+	db2, err := sqlite.OpenShared(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db2.QueryRowContext(ctx, `SELECT count(*) FROM t`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("second handle while the first is open: %d, %v", n, err)
+	}
+	db1.Close()
+	db2.Close()
+
+	db3, err := sqlite.OpenShared(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db3.Close()
+	if err := db3.QueryRowContext(ctx, `SELECT count(*) FROM t`).Scan(&n); err == nil {
+		t.Fatal("the store outlived its last connection")
 	}
 }
