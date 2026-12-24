@@ -99,7 +99,7 @@ func (b *Backup) Close() error {
 	if rc == sqlite3.SQLITE_OK {
 		return nil
 	}
-	return b.srcConn.errstr(rc)
+	return b.codeErr(rc)
 }
 
 // SerializeSchema returns a serialization of the schema named on this

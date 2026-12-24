@@ -68,10 +68,16 @@ func (c *Conn) WALAutoCheckpoint(frames int) error {
 }
 
 // WALHook is called after each commit in WAL mode, with the schema name and
-// the total number of frames now in the WAL. Returning a non-nil error makes
-// the commit report an error. A registered hook replaces SQLite's built-in
-// auto-checkpoint hook, so a hook that wants checkpointing must call
-// [Conn.WALCheckpoint] itself.
+// the total number of frames now in the WAL. A registered hook replaces
+// SQLite's built-in auto-checkpoint hook, so a hook that wants checkpointing
+// must call [Conn.WALCheckpoint] itself.
+//
+// The hook runs once the transaction is already committed.
+// Returning a non-nil error makes the statement that committed report
+// SQLITE_ERROR ("SQL logic error"; the hook's message is not carried), yet
+// the commit stands, so a caller that retries on that error applies its
+// change twice. Return nil, and handle failures of work done in the hook
+// (shipping frames to a replica, say) out of band.
 type WALHook func(schema string, walFrames int) error
 
 var xWALHooks = struct {

@@ -12,7 +12,7 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
-// Access to sqlite3_file_control
+// Access to sqlite3_file_control. dbName "" means "main".
 type FileControl interface {
 	// Set or query SQLITE_FCNTL_PERSIST_WAL, returns set mode or query result
 	FileControlPersistWAL(dbName string, mode int) (int, error)
@@ -110,7 +110,12 @@ func escapeIdent(s string) string {
 	return string(out)
 }
 
+// fileControl runs sqlite3_file_control on schema dbName, "" meaning "main"
+// (SQLite itself has no schema named "").
 func (c *conn) fileControl(dbName string, op int, pArg uintptr) error {
+	if dbName == "" {
+		dbName = "main"
+	}
 	zDbName, err := libc.CString(dbName)
 	if err != nil {
 		return err

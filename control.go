@@ -119,7 +119,9 @@ func progressTrampoline(tls *libc.TLS, pArg uintptr) int32 {
 var _ func(*libc.TLS, uintptr) int32 = progressTrampoline
 
 // DBConfigOp selects a boolean per-connection configuration flag for
-// [Conn.SetDBConfig] / [Conn.QueryDBConfig].
+// [Conn.SetDBConfig] / [Conn.QueryDBConfig]. Besides the constants below, any
+// other boolean SQLITE_DBCONFIG_* op is accepted; a non-boolean op
+// (MAINDBNAME, LOOKASIDE) or an unknown one is refused with an error.
 type DBConfigOp int32
 
 const (
@@ -170,10 +172,42 @@ func (c *Conn) QueryDBConfig(op DBConfigOp) (bool, error) {
 	return c.dbConfigBool(op, -1)
 }
 
+// boolDBConfigOps are the sqlite3_db_config ops whose variadic tail is
+// (int onoff, int *out). The others take other arguments: MAINDBNAME a char*
+// and LOOKASIDE a void* and two ints, which would have SQLite read onoff as a
+// pointer and crash, and FP_DIGITS a digit count, for which on/off is no
+// valid value.
+var boolDBConfigOps = map[DBConfigOp]bool{
+	sqlite3.SQLITE_DBCONFIG_ENABLE_FKEY:           true,
+	sqlite3.SQLITE_DBCONFIG_ENABLE_TRIGGER:        true,
+	sqlite3.SQLITE_DBCONFIG_ENABLE_FTS3_TOKENIZER: true,
+	sqlite3.SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION: true,
+	sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE:      true,
+	sqlite3.SQLITE_DBCONFIG_ENABLE_QPSG:           true,
+	sqlite3.SQLITE_DBCONFIG_TRIGGER_EQP:           true,
+	sqlite3.SQLITE_DBCONFIG_RESET_DATABASE:        true,
+	sqlite3.SQLITE_DBCONFIG_DEFENSIVE:             true,
+	sqlite3.SQLITE_DBCONFIG_WRITABLE_SCHEMA:       true,
+	sqlite3.SQLITE_DBCONFIG_LEGACY_ALTER_TABLE:    true,
+	sqlite3.SQLITE_DBCONFIG_DQS_DML:               true,
+	sqlite3.SQLITE_DBCONFIG_DQS_DDL:               true,
+	sqlite3.SQLITE_DBCONFIG_ENABLE_VIEW:           true,
+	sqlite3.SQLITE_DBCONFIG_LEGACY_FILE_FORMAT:    true,
+	sqlite3.SQLITE_DBCONFIG_TRUSTED_SCHEMA:        true,
+	sqlite3.SQLITE_DBCONFIG_STMT_SCANSTATUS:       true,
+	sqlite3.SQLITE_DBCONFIG_REVERSE_SCANORDER:     true,
+	sqlite3.SQLITE_DBCONFIG_ENABLE_ATTACH_CREATE:  true,
+	sqlite3.SQLITE_DBCONFIG_ENABLE_ATTACH_WRITE:   true,
+	sqlite3.SQLITE_DBCONFIG_ENABLE_COMMENTS:       true,
+}
+
 // dbConfigBool calls sqlite3_db_config(db, op, onoff, &out). The variadic
 // (int onoff, int *out) tail is passed via a va_list built in C scratch
 // memory; onoff = -1 queries without changing.
 func (c *Conn) dbConfigBool(op DBConfigOp, onoff int32) (bool, error) {
+	if !boolDBConfigOps[op] {
+		return false, fmt.Errorf("sqlite: DBConfig(op=%d): not a boolean db_config op", op)
+	}
 	pOut := c.tls.Alloc(4)
 	defer c.tls.Free(4)
 	*(*int32)(unsafe.Pointer(pOut)) = 0

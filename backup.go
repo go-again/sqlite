@@ -34,8 +34,17 @@ func (b *Backup) Step(n int32) (bool, error) {
 	} else if rc == sqlite3.SQLITE_DONE {
 		return false, nil
 	} else {
-		return false, b.srcConn.errstr(rc)
+		return false, b.codeErr(rc)
 	}
+}
+
+// codeErr reports a failed backup step or finish by its result code alone.
+// SQLite does not set an error message on either connection for a backup
+// step (the source connection's message is whatever its last call left,
+// typically "not an error"), and backup_finish sets the destination's message
+// to just the code's text, so the code's own text is the whole story.
+func (b *Backup) codeErr(rc int32) error {
+	return errstrForDB(b.srcConn.tls, rc, 0)
 }
 
 // Finish releases all resources associated with the Backup object. The Backup
@@ -60,7 +69,7 @@ func (b *Backup) Finish() error {
 	if rc == sqlite3.SQLITE_OK {
 		return nil
 	}
-	return b.srcConn.errstr(rc)
+	return b.codeErr(rc)
 }
 
 // Commit releases all resources associated with the Backup object but does not
@@ -87,5 +96,5 @@ func (b *Backup) Commit() (driver.Conn, error) {
 	if dst != nil {
 		dst.Close()
 	}
-	return nil, b.srcConn.errstr(rc)
+	return nil, b.codeErr(rc)
 }

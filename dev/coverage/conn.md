@@ -19,6 +19,7 @@ Typed `(*Conn)` / `(*Stmt)` methods that bind SQLite C-API surface beyond the `d
 | `(*Conn).ErrorOffset` | `sqlite3_error_offset` | byte offset of the last parse error's token (-1 if none) | `TestConn_ErrorOffset` |
 | `(*Conn).CacheFlush` | `sqlite3_db_cacheflush` | flush dirty pages mid-transaction (no PRAGMA equivalent) | `TestConn_CacheFlushAndFileControl` |
 | `(*Conn).SetFileControlInt` / `ResetCache` | `sqlite3_file_control` (int ops / `RESET_CACHE`) | generic int file-control escape hatch; drop page cache | `TestConn_CacheFlushAndFileControl` |
+| `FileControl*` with schema `""` | `sqlite3_file_control` | `""` means `main`, as the docs promise | `TestFileControl_EmptySchemaIsMain` |
 
 ### Package-level C-API helpers — [`runtime.go`](../../runtime.go)
 
@@ -66,7 +67,8 @@ Beyond `CreateModule` / `CreateEponymousModule` / `CreateModuleSplit` / `Declare
 |---|---|---|---|
 | `(*Conn).WALCheckpoint` | `sqlite3_wal_checkpoint_v2` | mode (PASSIVE/FULL/RESTART/TRUNCATE) + returned log/checkpointed frame counts | `TestWALCheckpoint` |
 | `(*Conn).WALAutoCheckpoint` | `sqlite3_wal_autocheckpoint` | auto-checkpoint frame threshold | `TestWALCheckpoint` |
-| `(*Conn).RegisterWALHook` | `sqlite3_wal_hook` | post-commit callback; non-nil error fails the commit; replaces auto-checkpoint | `TestWALHook`, `TestWALHook_Error` |
+| `(*Conn).RegisterWALHook` | `sqlite3_wal_hook` | post-commit callback; a non-nil error fails the statement but the commit stands (see the next row); replaces auto-checkpoint | `TestWALHook`, `TestWALHook_Error` |
+| `RegisterWALHook` error after the commit | `sqlite3_wal_hook` | the hook runs after the commit: its error fails the statement with SQLITE_ERROR (without the hook's message) but the change stays, so a retry duplicates it | `TestWALHook_ErrorAfterDurableCommit` |
 
 ## Snapshot (WAL point-in-time) — [`snapshot.go`](../../snapshot.go)
 
@@ -85,6 +87,7 @@ Beyond `CreateModule` / `CreateEponymousModule` / `CreateModuleSplit` / `Declare
 | `(*Conn).SetProgressHandler` | `sqlite3_progress_handler` | periodic VM-instruction callback; return true to interrupt. Shares the connection's single slot with the driver's context-cancellation check (see "Context cancellation" below) | `TestProgressHandler`, `TestUserProgressHandlerSharesSlot` |
 | `(*Conn).RegisterBusyHandler` | `sqlite3_busy_handler` | programmable lock-contention retry (adaptive/jittered back-off); the callback alternative to a fixed busy_timeout. A user handler replaces the driver's context-aware busy callback, so its waits do not end with the context | `TestRegisterBusyHandler` |
 | `(*Conn).SetDBConfig` / `QueryDBConfig` | `sqlite3_db_config` | boolean flags incl. security-only DEFENSIVE / TRUSTED_SCHEMA / WRITABLE_SCHEMA (no PRAGMA equivalent), via `libc.VaList` | `TestDBConfig`, `TestDBConfig_Effect` |
+| `SetDBConfig` / `QueryDBConfig` with a non-boolean op | `sqlite3_db_config` | refused before the call: every boolean `SQLITE_DBCONFIG_*` op is passed through (exported constant or not); MAINDBNAME / LOOKASIDE (SQLite would read the on/off int as a pointer and crash), FP_DIGITS and unknown ops are refused | `TestDBConfig_RejectsNonBooleanOps` |
 
 ## Context cancellation — [`ctxwait.go`](../../ctxwait.go), [`tx.go`](../../tx.go), [`rows.go`](../../rows.go)
 
@@ -195,5 +198,12 @@ All per-connection callbacks (WAL hook, progress handler, busy handler, rtree ge
 |---|---|---|
 | `Save` / `ImmediateTransaction` / `Migrate` clean up after a cancel | ROLLBACK TO / RELEASE / ROLLBACK / COMMIT run under `context.WithoutCancel`, so a canceled operation never leaves its savepoint or transaction (and its aborted work) open on the connection; a cancel that lands after the work still rolls back (as `Transaction` does); a failed COMMIT is rolled back; cleanup failures are joined to the returned error, which is otherwise returned unchanged; a RELEASE that finds the savepoint gone when the work was to be kept is reported | `TestSave_RollsBackAfterCancel`, `TestImmediateTransaction_RollsBackAfterCancel`, `TestImmediateTransaction_RollsBackAfterLateCancel`, `TestMigrate_RollsBackAfterCancel`, `TestSaveAndImmediateTransaction_ReturnErrorUnchanged`, `TestSave_ReportsLostWork` |
 | `LoadMigrations` / `Migrate` reject version 0 | a fresh database's `user_version` is 0, so a `0000_` file would be skipped silently; versions start at 1 | `TestLoadMigrations_RejectsVersionZero` |
+
+## Online backup and callback ids — [`backup.go`](../../backup.go), [`callback_table.go`](../../callback_table.go)
+
+| Behavior | C symbol | Notes | Test |
+|---|---|---|---|
+| `(*Backup).Step` / `Finish` / `Commit` / `Close` error text | `sqlite3_backup_step` / `_finish` | the error is built from the result code alone; SQLite sets no message for a step, so reading the source connection's last message gave a stale or "not an error" text | `TestBackup_StepErrorHasNoStaleMessage` |
+| callback ids are not reused right after a drop | — | ids come from a counter that skips 0 and live ids, so a stale `drop` of a released id cannot remove a newer registration that got the same id | `TestCallbackTable_StaleDropKeepsLiveEntry` |
 
 Last reviewed against the transpiled SQLite conn-method surface on 2026-11-29.

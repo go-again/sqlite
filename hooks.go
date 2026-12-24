@@ -65,8 +65,9 @@ type TraceInfo struct {
 	Duration time.Duration
 }
 
-// TraceFn is the signature of a trace callback. Return non-zero from a
-// row-callback to abort the running query (SQLite contract).
+// TraceFn is the signature of a trace callback. SQLite ignores its return
+// value, so return 0: a trace callback cannot stop a query. To abort a running
+// query, use [Conn.SetProgressHandler] or cancel the statement's context.
 type TraceFn = func(TraceInfo) int
 
 // TraceConfig configures Conn.SetTrace.
