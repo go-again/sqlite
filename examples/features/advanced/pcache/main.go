@@ -14,6 +14,8 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 
 	_ "gosqlite.org"
 	"gosqlite.org/pcache"
@@ -28,9 +30,13 @@ func main() {
 
 	// A file-backed database has purgeable pages — the cache the LRU
 	// actually bounds. (An in-memory DB never evicts: its pages aren't
-	// purgeable.) Written to the working directory; `just example` runs
-	// in a throwaway sandbox.
-	db, err := sql.Open("sqlite", "file:pcache_demo.db?_pragma=page_size(512)")
+	// purgeable.) Written to a temporary directory, removed on exit.
+	dir, err := os.MkdirTemp("", "pcache-demo-")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "pcache_demo.db")+"?_pragma=page_size(512)")
 	if err != nil {
 		log.Fatal(err)
 	}
