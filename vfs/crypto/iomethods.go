@@ -188,12 +188,21 @@ func xFileControlTrampoline(tls *libc.TLS, pFile uintptr, op int32, pArg uintptr
 	return cabi.CallXFileControl(tls, defaultMethodsFor(pFile).FxFileControl, pFile, op, pArg)
 }
 
-// xSectorSizeTrampoline reports at least auxCryptUnit. SQLite starts a
-// journal header after a sync, and pads a synced WAL commit, at sector
-// boundaries; a sector that is a whole number of cipher units keeps
-// what it writes next out of the units that hold what it has synced.
+// xSectorSizeTrampoline reports at least the file's cipher unit:
+// auxCryptUnit, or [Options.PageSize] for the main database. SQLite starts
+// a journal header after a sync, and pads a synced WAL commit, at sector
+// boundaries; a sector that is a whole number of cipher units keeps what
+// it writes next out of the units that hold what it has synced. And when
+// the sector is larger than the page, SQLite journals every page of a
+// sector it writes, so a database whose page_size is smaller than
+// Options.PageSize has every page of a unit in the journal, and a write a
+// crash tears can damage no page the rollback cannot restore.
 func xSectorSizeTrampoline(tls *libc.TLS, pFile uintptr) int32 {
-	return max(cabi.CallXSectorSize(tls, defaultMethodsFor(pFile).FxSectorSize, pFile), auxCryptUnit)
+	n := max(cabi.CallXSectorSize(tls, defaultMethodsFor(pFile).FxSectorSize, pFile), auxCryptUnit)
+	if fs := fsForFile(pFile); fs != nil {
+		n = max(n, int32(fs.perFileStateOf(pFile).unit))
+	}
+	return n
 }
 
 // xDeviceCharacteristicsTrampoline clears SQLITE_IOCAP_POWERSAFE_OVERWRITE

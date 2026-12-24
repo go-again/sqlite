@@ -116,7 +116,7 @@
 //     [Options.PageSize] than the database was written with scrambles
 //     every read — SQLite reports "file is not a database" on the first
 //     query. Keep the database's page_size equal to PageSize: a smaller
-//     one is not crash-safe (see [Options.PageSize]). [Open] creates new
+//     one is slower (see [Options.PageSize]). [Open] creates new
 //     databases with page_size = PageSize and refuses a cfg that sets
 //     another.
 //

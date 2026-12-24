@@ -61,10 +61,13 @@ type Options struct {
 	// database; with [New], put _pragma=page_size(N) in the DSN.
 	//
 	// Keep the two equal. A larger page_size works: each page spans
-	// several units. A smaller one works too, more slowly, but is not
-	// crash-safe: every page write rewrites the whole unit, neighbor pages
-	// included, and a write torn by a crash can damage neighbors the
-	// rollback journal does not hold.
+	// several units. A smaller one works too, more slowly: every page
+	// write rewrites the whole unit, neighbor pages included. The VFS
+	// reports the unit as the sector size, so SQLite treats every page of
+	// a unit as written whenever one is: it journals them all in a
+	// rollback journal mode, which the crash tests cover, and writes them
+	// all to the WAL in WAL mode, which multiplies WAL writes by
+	// PageSize/page_size.
 	PageSize int
 
 	// Recorder, if non-nil, receives one OnRead / OnWrite event per

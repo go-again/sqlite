@@ -333,6 +333,10 @@ func TestCrashAtEveryPoint(t *testing.T) {
 		// while a layer below that reports safe append would let it append to
 		// the unit that holds those records.
 		{name: "spill-safe-append", extra: "&_pragma=cache_size(2)", run: boundaryTxns, state: boundaryState, devFlags: vfs.IOCapSafeAppend},
+		// A page_size below Options.PageSize puts several pages in one unit, so
+		// a torn write of one page damages its neighbors; the sector size makes
+		// SQLite journal them all.
+		{name: "small-page", extra: "&_pragma=page_size(1024)", run: counterTxns(false, 300), state: counterState(false)},
 	}
 	ciphers := []struct {
 		name string
