@@ -191,8 +191,22 @@ func (t *table) BestIndex(info *sqlite.IndexInfo) error {
 	var matchIdx = -1
 	var scopeIdx = -1
 	var topIdx = -1
+	// A MATCH, scope or top constraint in the query that this plan cannot
+	// feed yet (its value comes from a table later in the join order) sends
+	// the planner to another plan: MATCH is required, and scope and top read
+	// back as the values the search used, so SQLite could not apply the
+	// constraint itself.
+	var matchUnusable, scopeUnusable, topUnusable bool
 	for i, cst := range info.Constraints {
 		if !cst.Usable {
+			switch {
+			case cst.Column == colWord && cst.Op == sqlite.OpMATCH:
+				matchUnusable = true
+			case cst.Column == colScope && cst.Op == sqlite.OpEQ:
+				scopeUnusable = true
+			case cst.Column == colTop && cst.Op == sqlite.OpEQ:
+				topUnusable = true
+			}
 			continue
 		}
 		switch cst.Column {
@@ -209,6 +223,9 @@ func (t *table) BestIndex(info *sqlite.IndexInfo) error {
 				topIdx = i
 			}
 		}
+	}
+	if (matchIdx < 0 && matchUnusable) || (scopeIdx < 0 && scopeUnusable) || (topIdx < 0 && topUnusable) {
+		return sqlite.ErrVTabConstraint
 	}
 	if matchIdx < 0 {
 		return errors.New("spellfix1: WHERE word MATCH ? constraint required")

@@ -207,17 +207,27 @@ func (t *table) Destroy() error {
 }
 
 // BestIndex routes `word = ?` constraints into Filter as argv[0].
-// Anything else gets a CONSTRAINT — there's no other useful index over
-// a Bloom filter.
+// There's no other useful index over a Bloom filter: a query without the
+// constraint is an error, and a plan that cannot feed it yet (the word comes
+// from a table later in the join order) is refused with
+// [sqlite.ErrVTabConstraint] so the planner tries another.
 func (t *table) BestIndex(info *sqlite.IndexInfo) error {
+	unusable := false
 	for i, c := range info.Constraints {
-		if c.Column == 1 && c.Op == sqlite.OpEQ && c.Usable {
+		if c.Column == 1 && c.Op == sqlite.OpEQ {
+			if !c.Usable {
+				unusable = true
+				continue
+			}
 			info.Constraints[i].ArgIndex = 0
 			info.Constraints[i].Omit = true
 			info.EstimatedRows = 1
 			info.EstimatedCost = float64(t.hashes)
 			return nil
 		}
+	}
+	if unusable {
+		return sqlite.ErrVTabConstraint
 	}
 	return errors.New(`bloom: WHERE word = ? constraint required`)
 }

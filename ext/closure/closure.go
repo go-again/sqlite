@@ -132,9 +132,25 @@ func (t *table) BestIndex(info *sqlite.IndexInfo) error {
 	var plan int
 	pos := 0 // next argv slot to assign
 	cost := 1e7
+	// unusable has a constraint's plan bits set when an `=` constraint on that
+	// column is in the query but this plan cannot feed it yet (its value comes
+	// from a table later in the join order).
+	var unusable int
 
 	for i, cst := range info.Constraints {
 		if !cst.Usable {
+			if cst.Op == sqlite.OpEQ {
+				switch cst.Column {
+				case colRoot:
+					unusable |= 1
+				case colTablename:
+					unusable |= 0xf00
+				case colIDColumn:
+					unusable |= 0xf000
+				case colParentColumn:
+					unusable |= 0xf0000
+				}
+			}
 			continue
 		}
 		switch cst.Column {
@@ -183,17 +199,34 @@ func (t *table) BestIndex(info *sqlite.IndexInfo) error {
 		}
 	}
 
+	// A required constraint missing from this plan fails the query only when
+	// the query has none; one this plan cannot feed sends the planner to
+	// another plan.
+	missing := func(bits int, msg string) error {
+		if unusable&bits != 0 {
+			return sqlite.ErrVTabConstraint
+		}
+		return errors.New(msg)
+	}
 	if plan&1 == 0 {
-		return errors.New("transitive_closure: root = ? constraint required")
+		return missing(1, "transitive_closure: root = ? constraint required")
+	}
+	// An `=` on tablename, idcolumn or parentcolumn overrides the create-time
+	// value, so a plan that cannot feed it yet would walk the wrong table even
+	// when the create-time value lets it run.
+	for _, bits := range []int{0xf00, 0xf000, 0xf0000} {
+		if unusable&bits != 0 && plan&bits == 0 {
+			return sqlite.ErrVTabConstraint
+		}
 	}
 	if t.table == "" && plan&0xf00 == 0 {
-		return errors.New("transitive_closure: tablename must be set at create or query time")
+		return missing(0xf00, "transitive_closure: tablename must be set at create or query time")
 	}
 	if t.idCol == "" && plan&0xf000 == 0 {
-		return errors.New("transitive_closure: idcolumn must be set at create or query time")
+		return missing(0xf000, "transitive_closure: idcolumn must be set at create or query time")
 	}
 	if t.parentCol == "" && plan&0xf0000 == 0 {
-		return errors.New("transitive_closure: parentcolumn must be set at create or query time")
+		return missing(0xf0000, "transitive_closure: parentcolumn must be set at create or query time")
 	}
 
 	info.IdxNum = int64(plan)

@@ -158,7 +158,12 @@ func (t *table) BestIndex(info *sqlite.IndexInfo) error {
 		if cst.Column < t.out {
 			continue
 		}
-		if !cst.Usable || cst.Op != sqlite.OpEQ {
+		if !cst.Usable {
+			// This plan cannot feed the parameter yet (its value comes from
+			// a table later in the join order); let the planner try another.
+			return sqlite.ErrVTabConstraint
+		}
+		if cst.Op != sqlite.OpEQ {
 			return errors.New("statement: only `=` constraints on bound parameters are usable")
 		}
 		// HIDDEN columns appear after t.out output columns; the k-th HIDDEN

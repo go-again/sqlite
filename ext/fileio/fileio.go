@@ -170,8 +170,21 @@ const (
 func (t *fsdirTable) BestIndex(info *sqlite.IndexInfo) error {
 	var pathIdx = -1
 	var depthIdx = -1
+	// An `=` constraint on path or depth that this plan cannot feed yet (its
+	// value comes from a table later in the join order). The planner must
+	// then try another plan: path is required, and depth reads as NULL, so
+	// SQLite could not apply that constraint itself.
+	var pathUnusable, depthUnusable bool
 	for i, cst := range info.Constraints {
 		if !cst.Usable {
+			if cst.Op == sqlite.OpEQ {
+				switch cst.Column {
+				case colPath:
+					pathUnusable = true
+				case colDepth:
+					depthUnusable = true
+				}
+			}
 			continue
 		}
 		switch cst.Column {
@@ -186,7 +199,13 @@ func (t *fsdirTable) BestIndex(info *sqlite.IndexInfo) error {
 		}
 	}
 	if pathIdx < 0 {
+		if pathUnusable {
+			return sqlite.ErrVTabConstraint
+		}
 		return errors.New("fsdir: missing required path=? constraint")
+	}
+	if depthIdx < 0 && depthUnusable {
+		return sqlite.ErrVTabConstraint
 	}
 	info.Constraints[pathIdx].ArgIndex = 0
 	info.Constraints[pathIdx].Omit = true

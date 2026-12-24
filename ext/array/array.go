@@ -123,13 +123,20 @@ type arrayTable struct{}
 
 // BestIndex consumes the hidden "array" column constraint when it appears
 // as `array = ?` so SQLite routes the bound token into [arrayCursor.Filter]
-// as argv[0]. Without a usable constraint we return SQLITE_CONSTRAINT so
-// the planner reports a clear error to the caller instead of an empty
-// table — matches the SQLite-bundled carray semantics.
+// as argv[0]. A plan that cannot feed the constraint yet (its value comes
+// from a table later in the join order) is refused with
+// [sqlite.ErrVTabConstraint], which SQLite sees as SQLITE_CONSTRAINT, so the
+// planner tries another — the SQLite-bundled carray semantics. A query with
+// no such constraint at all gets a clear error instead of an empty table.
 func (arrayTable) BestIndex(info *sqlite.IndexInfo) error {
+	unusable := false
 	for i, cst := range info.Constraints {
 		// Column index 1 is "array HIDDEN" (0 is "value").
-		if cst.Column == 1 && cst.Op == sqlite.OpEQ && cst.Usable {
+		if cst.Column == 1 && cst.Op == sqlite.OpEQ {
+			if !cst.Usable {
+				unusable = true
+				continue
+			}
 			info.Constraints[i].ArgIndex = 0
 			info.Constraints[i].Omit = true
 			info.EstimatedCost = 1
@@ -137,9 +144,9 @@ func (arrayTable) BestIndex(info *sqlite.IndexInfo) error {
 			return nil
 		}
 	}
-	// Returning a plain error pins the failure mode; SQLite surfaces it
-	// to the caller. (modernc/sqlite/vtab does not export a typed
-	// CONSTRAINT sentinel today.)
+	if unusable {
+		return sqlite.ErrVTabConstraint
+	}
 	return errors.New("array: missing required `array = ?` constraint")
 }
 
