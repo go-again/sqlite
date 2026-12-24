@@ -97,6 +97,23 @@ func TestAuthenticatedWALNeedsFullSync(t *testing.T) {
 	mustExec(t, db, `CREATE TABLE t(v)`)
 	_, err = db.Exec(`PRAGMA journal_mode = WAL`)
 	refused(t, "PRAGMA journal_mode = WAL at NORMAL", err)
+	// SQLite refuses a change of level inside a transaction, after the VFS has
+	// seen it, so a request for FULL while the connection holds a lock is no
+	// proof of the level.
+	if _, err := db.Exec(`BEGIN; SELECT count(*) FROM t; PRAGMA synchronous = FULL`); err == nil {
+		t.Fatal("SQLite changed the level inside a transaction; the test needs it refused")
+	}
+	mustExec(t, db, `COMMIT`)
+	_, err = db.Exec(`PRAGMA journal_mode = WAL`)
+	refused(t, "PRAGMA journal_mode = WAL after FULL was refused in a transaction", err)
+	var level int
+	if err := db.QueryRow(`PRAGMA synchronous`).Scan(&level); err != nil || level != 1 {
+		t.Fatalf("level %d, %v; want NORMAL still", level, err)
+	}
+	// Set back to FULL outside a transaction, it switches: a bulk load at OFF,
+	// then WAL.
+	mustExec(t, db, `PRAGMA synchronous = OFF`)
+	mustExec(t, db, `INSERT INTO t VALUES (1)`)
 	mustExec(t, db, `PRAGMA synchronous = FULL`)
 	mustExec(t, db, `PRAGMA journal_mode = WAL`)
 	_ = db.Close()

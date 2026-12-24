@@ -199,7 +199,7 @@ type container struct {
 	// an xSync with nothing new to commit must still flush the file.
 	unsynced bool
 
-	// syncBelowFull counts the handles whose synchronous level is below FULL
+	// syncBelowFull counts the handles whose synchronous level may be below FULL
 	// (see [mainFile.pragma]).
 	syncBelowFull int
 
@@ -238,9 +238,10 @@ type mainFile struct {
 	// end of its transaction is made durable with fsync.
 	synced bool
 
-	// syncBelowFull says that this connection's pragmas set its synchronous
-	// level below FULL, SQLite's default (see [mainFile.pragma]); the
-	// container counts its handles that do. Guarded by c.mu.
+	// syncBelowFull says that this connection's pragmas have set its synchronous
+	// level below FULL, SQLite's default, and not provably back (see
+	// [mainFile.pragma]); the container counts its handles that have. Guarded by
+	// c.mu.
 	syncBelowFull bool
 }
 

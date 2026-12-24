@@ -270,7 +270,9 @@
 // through sqlite.Config Pragmas.Synchronous, Pragmas.Extra or URIParams, fails
 // the open, and a PRAGMA synchronous to either fails (the level is read as SQLite
 // reads it: "on", "yes" and "true" are NORMAL). Switching the database to WAL
-// while any connection on it is at one fails too. Rollback mode, and a database
+// fails too while a connection open on it is at one; one that asked for FULL
+// again inside a transaction, where SQLite may have refused it, counts as still
+// below FULL until it asks outside one or closes. Rollback mode, and a database
 // that is not authenticated, take any level.
 //
 // A rollback journal, a temp file or a statement journal is checked against

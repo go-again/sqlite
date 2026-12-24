@@ -19,7 +19,11 @@ const syncLevelFull = 3
 // authenticated container in WAL mode.
 const errSyncBelowFull = "vault: an authenticated database in WAL mode needs synchronous=FULL or EXTRA: a WAL commit is sealed into the container at its sync, and one NORMAL or OFF leaves unsealed is lost in a crash"
 
-var errSyncBelowFullErr = errors.New(errSyncBelowFull)
+// errWALBelowFull is the refusal of a switch to WAL of an authenticated
+// container with a connection that has been below FULL.
+const errWALBelowFull = "vault: an authenticated database in WAL mode needs synchronous=FULL or EXTRA, and a connection open on this one is below FULL: set it to FULL outside a transaction, or close it"
+
+var errWALBelowFullErr = errors.New(errWALBelowFull)
 
 // pragma sees each PRAGMA on this database before SQLite runs it
 // (SQLITE_FCNTL_PRAGMA). In an authenticated container it refuses the ones that
@@ -27,14 +31,17 @@ var errSyncBelowFullErr = errors.New(errSyncBelowFull)
 // level of NORMAL or OFF while it is in WAL mode, and a switch to WAL while any
 // connection on it is at one. Every other pragma is SQLite's to run.
 //
-// A switch this does not see — an unqualified journal_mode, which SQLite applies
-// to every ATTACHed database but reports only to the main one — is refused when
-// it writes the database header (see [container.refuseWALSwitch]). The level
-// this records is the one asked for, and SQLite refuses a change of level inside
-// a transaction only after this has seen it. A refused change down still counts
-// here, which only refuses a switch to WAL that would have been safe; a refused
-// change up to FULL counts as made, so the connection, still below FULL, no
-// longer holds a switch to WAL back. That takes a statement that failed.
+// A connection that went below FULL counts until it asks for FULL again with no
+// lock on the file. SQLite refuses a change of level inside a transaction, after
+// this has seen the request, so a request made while the connection holds a lock
+// — inside a transaction that has read or written, or beside a statement still
+// running — is no proof of the level, and the connection keeps counting until it
+// closes. A transaction that has not touched the file yet holds no lock, so a
+// request for FULL there, which SQLite refuses with an error, still counts as
+// made. A switch this does not see — an unqualified journal_mode, which
+// SQLite applies to every ATTACHed database but reports only to the main one —
+// is refused when it writes the database header (see
+// [container.refuseWALSwitch]).
 //
 // arg is SQLite's char*[3]: an error message to fill in, the pragma's name and
 // its value (NULL when it has none).
@@ -54,21 +61,23 @@ func (f *mainFile) pragma(arg uintptr) error {
 	defer c.mu.Unlock()
 	switch name {
 	case "synchronous":
-		below := sqliteSyncLevel(value) < syncLevelFull
-		if below && c.walModeLocked() {
-			return pragmaRefused(arg, errSyncBelowFull)
-		}
-		if below != f.syncBelowFull {
-			f.syncBelowFull = below
-			if below {
-				c.syncBelowFull++
-			} else {
+		if sqliteSyncLevel(value) >= syncLevelFull {
+			if f.syncBelowFull && f.lock == vfs.LockNone {
+				f.syncBelowFull = false
 				c.syncBelowFull--
 			}
+			break
+		}
+		if c.walModeLocked() {
+			return pragmaRefused(arg, errSyncBelowFull)
+		}
+		if !f.syncBelowFull {
+			f.syncBelowFull = true
+			c.syncBelowFull++
 		}
 	case "journal_mode":
 		if isWALMode(value) && c.syncBelowFull > 0 {
-			return pragmaRefused(arg, errSyncBelowFull)
+			return pragmaRefused(arg, errWALBelowFull)
 		}
 	}
 	return vfs.ErrNotFound
@@ -223,5 +232,5 @@ func (c *container) refuseWALSwitch(p []byte, off int64) error {
 	if !switches || c.walModeLocked() {
 		return nil
 	}
-	return &vfs.VFSError{Code: sqlite3.SQLITE_IOERR_WRITE, Err: errSyncBelowFullErr}
+	return &vfs.VFSError{Code: sqlite3.SQLITE_IOERR_WRITE, Err: errWALBelowFullErr}
 }
