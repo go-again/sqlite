@@ -41,9 +41,11 @@ func (c *Conn) GetSnapshot(schema string) (*Snapshot, error) {
 	return &Snapshot{c: c, ptr: *(*uintptr)(unsafe.Pointer(bp))}, nil
 }
 
-// OpenSnapshot starts the next read transaction on schema reading the database
-// as it was when snap was captured. Call it on a connection with no open
-// transaction, immediately before the BEGIN that starts the read. WAL only.
+// OpenSnapshot makes the read transaction about to start on schema read the
+// database as it was when snap was captured. Call it inside a deferred
+// transaction that has not read schema yet: after BEGIN, before the first
+// SELECT. snap may come from another connection to the same database, open or
+// closed. WAL only.
 //
 // https://sqlite.org/c3ref/snapshot_open.html
 func (c *Conn) OpenSnapshot(schema string, snap *Snapshot) error {
@@ -94,13 +96,23 @@ func (s *Snapshot) Cmp(other *Snapshot) int {
 	if s == nil || s.ptr == 0 || other == nil || other.ptr == 0 {
 		return 0
 	}
-	return int(sqlite3.Xsqlite3_snapshot_cmp(s.c.tls, s.ptr, other.ptr))
+	tls := libc.NewTLS()
+	defer tls.Close()
+	return int(sqlite3.Xsqlite3_snapshot_cmp(tls, s.ptr, other.ptr))
 }
 
 // Close frees the snapshot handle. Subsequent calls are no-ops.
+//
+// A snapshot does not depend on the connection that captured it (it can be
+// opened on another connection of the same database), so it may be closed,
+// and compared, after that connection closed.
 func (s *Snapshot) Close() {
 	if s.ptr != 0 {
-		sqlite3.Xsqlite3_snapshot_free(s.c.tls, s.ptr)
+		// Not s.c.tls: database/sql may close the capturing connection on
+		// another goroutine at any time, releasing its TLS.
+		tls := libc.NewTLS()
+		defer tls.Close()
+		sqlite3.Xsqlite3_snapshot_free(tls, s.ptr)
 		s.ptr = 0
 	}
 }

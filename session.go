@@ -23,11 +23,22 @@ import (
 
 // Session records changes to one or more tables on the connection it was
 // created from. It is not safe for concurrent use; serialize access. Close it
-// when done.
+// when done, and before closing its connection: closing the connection marks
+// a session still open closed without freeing it (SQLite cannot delete a
+// session once its connection is gone), and its methods then return
+// [ErrSessionClosed].
+//
+// A connection's sessions and its [Conn.RegisterPreUpdateHook] hook can be
+// used together: SQLite drives both through the one preupdate hook, and the
+// driver chains them.
 type Session struct {
 	c        *conn
 	pSession uintptr
 }
+
+// ErrSessionClosed is returned by the methods of a [Session] that was closed,
+// directly or by closing its connection.
+var ErrSessionClosed = errors.New("sqlite: session is closed")
 
 // CreateSession starts a new change-recording session on the given schema
 // (database) of the connection. Pass schema="" for "main". Attach tables with
@@ -46,16 +57,23 @@ func (c *Conn) CreateSession(schema string) (*Session, error) {
 
 	bp := c.tls.Alloc(int(ptrSize))
 	defer c.tls.Free(int(ptrSize))
-	rc := sqlite3.Xsqlite3session_create(c.tls, c.db, zDb, bp)
+	*(*uintptr)(unsafe.Pointer(bp)) = 0
+	var rc int32
+	c.withSessionSlot(func() { rc = sqlite3.Xsqlite3session_create(c.tls, c.db, zDb, bp) })
 	if rc != sqlite3.SQLITE_OK {
 		return nil, fmt.Errorf("sqlite: CreateSession: %w", c.errstr(rc))
 	}
-	return &Session{c: c, pSession: *(*uintptr)(unsafe.Pointer(bp))}, nil
+	s := &Session{c: c, pSession: *(*uintptr)(unsafe.Pointer(bp))}
+	trackHandle(c, sessionSet, s)
+	return s, nil
 }
 
 // Attach starts recording changes to a table. Pass table="" to record changes
 // to every table that has a PRIMARY KEY. Call before the changes are made.
 func (s *Session) Attach(table string) error {
+	if s.pSession == 0 {
+		return ErrSessionClosed
+	}
 	var zTab uintptr
 	if table != "" {
 		z, err := libc.CString(table)
@@ -72,19 +90,31 @@ func (s *Session) Attach(table string) error {
 }
 
 // Enable turns change recording on or off. Sessions start enabled; disabling
-// lets a caller make changes that should not be captured.
+// lets a caller make changes that should not be captured. It does nothing on a
+// closed session.
 func (s *Session) Enable(on bool) {
+	if s.pSession == 0 {
+		return
+	}
 	sqlite3.Xsqlite3session_enable(s.c.tls, s.pSession, libc.Bool32(on))
 }
 
-// IsEnabled reports whether change recording is currently on.
+// IsEnabled reports whether change recording is currently on. A closed session
+// reports false.
 func (s *Session) IsEnabled() bool {
+	if s.pSession == 0 {
+		return false
+	}
 	// A negative argument queries the state without changing it.
 	return sqlite3.Xsqlite3session_enable(s.c.tls, s.pSession, -1) != 0
 }
 
-// IsEmpty reports whether the session has recorded no changes yet.
+// IsEmpty reports whether the session has recorded no changes yet. A closed
+// session reports true.
 func (s *Session) IsEmpty() bool {
+	if s.pSession == 0 {
+		return true
+	}
 	return sqlite3.Xsqlite3session_isempty(s.c.tls, s.pSession) != 0
 }
 
@@ -105,6 +135,9 @@ func (s *Session) Patchset() ([]byte, error) {
 // extract runs a (pSession, *pn, **pp) serializer through the shared
 // changeset-buffer copy-out helper.
 func (s *Session) extract(fn func(*libc.TLS, uintptr, uintptr, uintptr) int32, name string) ([]byte, error) {
+	if s.pSession == 0 {
+		return nil, ErrSessionClosed
+	}
 	return s.c.transformChangeset("Session."+name, func(pn, pp uintptr) int32 {
 		return fn(s.c.tls, s.pSession, pn, pp)
 	})
@@ -117,6 +150,9 @@ func (s *Session) extract(fn func(*libc.TLS, uintptr, uintptr, uintptr) int32, n
 //
 // https://sqlite.org/session/sqlite3session_diff.html
 func (s *Session) Diff(fromSchema, table string) error {
+	if s.pSession == 0 {
+		return ErrSessionClosed
+	}
 	zFrom, err := libc.CString(fromSchema)
 	if err != nil {
 		return err
@@ -145,13 +181,17 @@ func (s *Session) Diff(fromSchema, table string) error {
 	return nil
 }
 
-// Close releases the session. Subsequent calls are no-ops. Closing does not
-// affect already-serialized changesets.
+// Close releases the session. Subsequent calls are no-ops, as is Close after
+// the connection closed (see [Session]). Closing does not affect
+// already-serialized changesets.
 func (s *Session) Close() error {
-	if s.pSession != 0 {
-		sqlite3.Xsqlite3session_delete(s.c.tls, s.pSession)
-		s.pSession = 0
+	if s.pSession == 0 {
+		return nil
 	}
+	untrackHandle(s.c, sessionSet, s)
+	p := s.pSession
+	s.c.withSessionSlot(func() { sqlite3.Xsqlite3session_delete(s.c.tls, p) })
+	s.pSession = 0
 	return nil
 }
 

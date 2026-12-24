@@ -3,9 +3,11 @@ package sqlite
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 	"unsafe"
 
+	"gosqlite.org/internal/cabi"
 	"modernc.org/libc"
 	"modernc.org/libc/sys/types"
 	sqlite3 "modernc.org/sqlite/lib"
@@ -14,9 +16,9 @@ import (
 var (
 	xPreUpdateHandlers = struct {
 		mu sync.RWMutex
-		m  map[uintptr]func(SQLitePreUpdateData)
+		m  map[uintptr]*preUpdateState
 	}{
-		m: make(map[uintptr]func(SQLitePreUpdateData)),
+		m: make(map[uintptr]*preUpdateState),
 	}
 	xCommitHandlers = struct {
 		mu sync.RWMutex
@@ -32,21 +34,81 @@ var (
 	}
 )
 
+// preUpdateState is a connection's Go preupdate hook, together with what the
+// session extension would have in SQLite's one preupdate-hook slot if the Go
+// hook did not hold it.
+//
+// SQLite's sessions run on the preupdate hook too. sqlite3session_create
+// installs the session code's own callback with the new session as its
+// context, chaining the previous context as the next session, and
+// sqlite3session_delete walks that chain from whatever context the slot holds.
+// A Go hook taking the slot would make sessions walk the conn handle as a
+// session (and crash), or would unhook every session (which then record
+// nothing). So while a Go hook is registered, the slot holds
+// preUpdateHookTrampoline, which runs the session callback (sessFn with
+// sessArg, the head of the session chain) and then the Go hook; and
+// [Conn.CreateSession] and [Session.Close] put the session chain back in the
+// slot around their call into SQLite (see withSessionSlot).
+type preUpdateState struct {
+	fn      PreUpdateHookFn
+	sessFn  uintptr
+	sessArg uintptr
+}
+
 type PreUpdateHookFn func(SQLitePreUpdateData)
 
+// RegisterPreUpdateHook installs callback to run before each row change on
+// the connection; nil removes it. A connection has one preupdate hook. It
+// coexists with the [Session]s on the connection, which SQLite drives through
+// the same hook.
 func (c *conn) RegisterPreUpdateHook(callback PreUpdateHookFn) {
-
+	xPreUpdateHandlers.mu.Lock()
+	defer xPreUpdateHandlers.mu.Unlock()
+	st := xPreUpdateHandlers.m[c.db]
 	if callback == nil {
-		xPreUpdateHandlers.mu.Lock()
+		if st == nil {
+			return // nothing of ours in the slot; leave any sessions hooked
+		}
 		delete(xPreUpdateHandlers.m, c.db)
-		xPreUpdateHandlers.mu.Unlock()
-		sqlite3.Xsqlite3_preupdate_hook(c.tls, c.db, uintptr(unsafe.Pointer(nil)), uintptr(unsafe.Pointer(nil)))
+		c.installSessionSlot(st)
 		return
 	}
-	xPreUpdateHandlers.mu.Lock()
-	xPreUpdateHandlers.m[c.db] = callback
-	xPreUpdateHandlers.mu.Unlock()
+	if st != nil {
+		st.fn = callback
+		return
+	}
+	db := (*sqlite3.Tsqlite3)(unsafe.Pointer(c.db))
+	st = &preUpdateState{fn: callback, sessFn: db.FxPreUpdateCallback, sessArg: db.FpPreUpdateArg}
+	xPreUpdateHandlers.m[c.db] = st
+	sqlite3.Xsqlite3_preupdate_hook(c.tls, c.db, cFuncPointer(preUpdateHookTrampoline), c.db)
+}
 
+// installSessionSlot puts the session chain recorded in st back in the
+// preupdate-hook slot, or empties the slot when no session is left.
+func (c *conn) installSessionSlot(st *preUpdateState) {
+	if st.sessArg == 0 {
+		sqlite3.Xsqlite3_preupdate_hook(c.tls, c.db, 0, 0)
+		return
+	}
+	sqlite3.Xsqlite3_preupdate_hook(c.tls, c.db, st.sessFn, st.sessArg)
+}
+
+// withSessionSlot runs fn, a call into the session extension, with the
+// session chain in the preupdate-hook slot instead of the Go hook, then
+// records the chain fn left there and puts the Go hook back. Without a Go
+// hook the slot holds the chain already, and fn just runs.
+func (c *conn) withSessionSlot(fn func()) {
+	xPreUpdateHandlers.mu.Lock()
+	defer xPreUpdateHandlers.mu.Unlock()
+	st := xPreUpdateHandlers.m[c.db]
+	if st == nil {
+		fn()
+		return
+	}
+	c.installSessionSlot(st)
+	fn()
+	db := (*sqlite3.Tsqlite3)(unsafe.Pointer(c.db))
+	st.sessFn, st.sessArg = db.FxPreUpdateCallback, db.FpPreUpdateArg
 	sqlite3.Xsqlite3_preupdate_hook(c.tls, c.db, cFuncPointer(preUpdateHookTrampoline), c.db)
 }
 
@@ -115,16 +177,22 @@ func (d *SQLitePreUpdateData) row(dest []any, new bool) error {
 		if err != nil {
 			return err
 		}
-		err = convertAssign(&dest[i], val)
-		if err != nil {
-			return err
+		if dest[i] != nil && reflect.TypeOf(dest[i]).Kind() == reflect.Pointer {
+			if err := convertAssign(dest[i], val); err != nil {
+				return fmt.Errorf("sqlite: preupdate column %d: %w", i, err)
+			}
+			continue
 		}
+		dest[i] = val
 	}
 	return nil
 }
 
-// Old populates dest with the row data to be replaced. This works similar to
-// database/sql's Rows.Scan()
+// Old populates dest with the row data to be replaced. Each element of dest
+// that is a pointer is filled the way database/sql's Rows.Scan fills it
+// (d.Old(&id, &name)); any other element, typically nil, is replaced by the
+// column's value, so vals := make([]any, d.Count()); d.Old(vals...) collects
+// the row. Columns past len(dest) are skipped.
 func (d *SQLitePreUpdateData) Old(dest ...any) error {
 	if d.Op == sqlite3.SQLITE_INSERT {
 		return errors.New("there is no old row for INSERT operations")
@@ -132,8 +200,7 @@ func (d *SQLitePreUpdateData) Old(dest ...any) error {
 	return d.row(dest, false)
 }
 
-// New populates dest with the replacement row data. This works similar to
-// database/sql's Rows.Scan()
+// New populates dest with the replacement row data, the same way [SQLitePreUpdateData.Old] does.
 func (d *SQLitePreUpdateData) New(dest ...any) error {
 	if d.Op == sqlite3.SQLITE_DELETE {
 		return errors.New("there is no new row for DELETE operations")
@@ -211,9 +278,16 @@ func (d *SQLitePreUpdateData) value(ppValue uintptr, i int, new bool) (any, erro
 
 func preUpdateHookTrampoline(tls *libc.TLS, handle uintptr, pCsr uintptr, op int32, zDb uintptr, pTab uintptr, iKey1 int64, iKey2 int64) {
 	xPreUpdateHandlers.mu.RLock()
-	xPreUpdateHandler := xPreUpdateHandlers.m[handle]
+	var st preUpdateState
+	if p := xPreUpdateHandlers.m[handle]; p != nil {
+		st = *p
+	}
 	xPreUpdateHandlers.mu.RUnlock()
 
+	if st.sessArg != 0 && st.sessFn != 0 {
+		cabi.AsFunc[func(*libc.TLS, uintptr, uintptr, int32, uintptr, uintptr, int64, int64)](st.sessFn)(tls, st.sessArg, pCsr, op, zDb, pTab, iKey1, iKey2)
+	}
+	xPreUpdateHandler := st.fn
 	if xPreUpdateHandler == nil {
 		return
 	}

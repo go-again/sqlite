@@ -117,6 +117,9 @@ type traceState struct {
 // recycled the uintptr handle for a new connection. Every new per-conn
 // registry MUST be drained here.
 func (c *conn) dropHookHandlers() {
+	// Before the registries go: closing the open blobs can complete the
+	// zombie close, which runs the destructors of this conn's registrations.
+	c.closeOpenHandles()
 	h := c.db
 	waitConns.Delete(h) // context-aware busy / progress callbacks (ctxwait.go)
 	xUpdateHandlers.mu.Lock()

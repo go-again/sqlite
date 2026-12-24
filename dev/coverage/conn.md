@@ -72,6 +72,7 @@ Beyond `CreateModule` / `CreateEponymousModule` / `CreateModuleSplit` / `Declare
 | `(*Conn).OpenSnapshot` | `sqlite3_snapshot_open` | `TestSnapshot_OpenAndRecover`, `TestSnapshot_CmpAndGuards` (closed/nil guards) |
 | `(*Conn).SnapshotRecover` | `sqlite3_snapshot_recover` | `TestSnapshot_OpenAndRecover` |
 | `(*Snapshot).Cmp` / `Close` | `sqlite3_snapshot_cmp` / `_free` | `TestSnapshot_CmpAndGuards` |
+| outlives the connection that captured it: `Cmp` / `Close` use a TLS of their own | `sqlite3_snapshot_cmp` / `_free` | `TestSnapshot_OutlivesItsConnection` |
 
 ## Progress & config — [`control.go`](../../control.go)
 
@@ -175,5 +176,13 @@ All per-connection callbacks (WAL hook, progress handler, busy handler, rtree ge
 | `(*Driver).OpenConnector(dsn)` | `driver.DriverContext` — a caller-constructed (mattn-style) Driver gets a Connector, `ConnectHook` / `Extensions` included. `sql.Open` goes through it, so a malformed DSN query string or conflicting `vfs` parameters fail at `sql.Open` (nil `*sql.DB`) rather than at first use | `TestDriverOpenConnector` |
 | `AsConn(driverConn)` | the `*Conn` behind `(*sql.Conn).Raw`'s value, following `Unwrap() driver.Conn` (bounded depth); every in-module per-conn helper (`Limit`, `Serialize`, `Deserialize`, `PinConn`, blobstore) uses it, so they work behind a wrapper | `TestAsConnThroughWrapper`, `TestAsConnRejects` |
 | `RegisterRemoteScheme(scheme, opener)` — [`remote.go`](../../remote.go) | hands DSNs that start with `scheme://` to a network driver; every other DSN is local, including a path with `://` further in. Panics on a scheme no DSN can dispatch to | `TestDSNScheme`, `TestLocalPathContainingSchemeSeparator`, `TestRegisterRemoteSchemeDispatch`, `TestRegisterRemoteSchemePanics` |
+
+## Incremental BLOB I/O and the preupdate hook — [`blob.go`](../../blob.go), [`pre_update_hook.go`](../../pre_update_hook.go)
+
+| Behavior | C symbol | Notes | Test |
+|---|---|---|---|
+| `(*Blob).ReadAt` / `WriteAt` into a buffer on the caller's stack | `sqlite3_blob_read` / `_write` | the buffer is pinned (so it escapes to the heap) for the call; a stack move inside the transpiled C can no longer leave the copy in freed memory | `TestBlob_StackBufferSurvivesStackGrowth` |
+| a `Blob` open when its connection closes | `sqlite3_blob_close` | the connection's Close closes it, finishing the zombie close (file and locks released); the Blob's later Close is a no-op and its I/O reports a closed handle | `TestConnClose_ReleasesOpenHandles` |
+| `SQLitePreUpdateData.Old` / `New` | `sqlite3_preupdate_old` / `_new` | a pointer element is scanned into like `Rows.Scan`; any other element (the mattn `make([]any, n)` idiom) is replaced by the value | `TestPreUpdate_OldNewScanIntoPointers` |
 
 Last reviewed against the transpiled SQLite conn-method surface on 2026-11-29.

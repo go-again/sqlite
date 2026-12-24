@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"runtime"
 	"sync"
 	"unsafe"
 
@@ -18,8 +19,8 @@ import (
 // another row in the same table via Reopen.
 //
 // A Blob is bound to the connection that opened it and is not safe for
-// concurrent use; callers must serialize access. Like the connection it is
-// drawn from, the Blob must be closed explicitly via Close.
+// concurrent use; callers must serialize access. Close it explicitly via
+// Close; closing its connection also closes it.
 type Blob struct {
 	c      *conn
 	pBlob  uintptr // *sqlite3_blob
@@ -111,29 +112,43 @@ func (c *Conn) OpenBlob(schema, table, column string, rowid int64, write bool) (
 		sqlite3.Xsqlite3_blob_close(c.tls, pBlob)
 		return nil, fmt.Errorf("sqlite: blob size %d overflows int32; use streaming reads", uint32(n))
 	}
-	return &Blob{
+	b := &Blob{
 		c:     c,
 		pBlob: pBlob,
 		size:  int64(n),
 		write: write,
-	}, nil
+	}
+	trackHandle(c, blobSet, b)
+	return b, nil
 }
 
 // Close releases the underlying sqlite3_blob handle. Subsequent calls are
 // no-ops and return nil.
+//
+// Closing the connection closes a Blob still open on it; the Blob's Close is
+// then a no-op, and its other methods report a closed handle.
 func (b *Blob) Close() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.closed {
 		return nil
 	}
-	b.closed = true
-	rc := sqlite3.Xsqlite3_blob_close(b.c.tls, b.pBlob)
-	b.pBlob = 0
-	if rc != sqlite3.SQLITE_OK {
+	untrackHandle(b.c, blobSet, b)
+	if rc := b.release(); rc != sqlite3.SQLITE_OK {
 		return b.c.errstr(rc)
 	}
 	return nil
+}
+
+// release closes the sqlite3_blob and marks b closed. The caller holds b.mu.
+func (b *Blob) release() int32 {
+	if b.closed {
+		return sqlite3.SQLITE_OK
+	}
+	b.closed = true
+	rc := sqlite3.Xsqlite3_blob_close(b.c.tls, b.pBlob)
+	b.pBlob = 0
+	return rc
 }
 
 // Size reports the length in bytes of the bound BLOB or TEXT value at the
@@ -202,9 +217,11 @@ func (b *Blob) ReadAt(p []byte, off int64) (int, error) {
 	if off > math.MaxInt32 || n > math.MaxInt32 {
 		return 0, errors.New("sqlite: Blob.ReadAt: offset or length exceeds int32")
 	}
+	var pin runtime.Pinner
+	defer pin.Unpin()
 	rc := sqlite3.Xsqlite3_blob_read(
 		b.c.tls, b.pBlob,
-		uintptr(unsafe.Pointer(unsafe.SliceData(p))),
+		pinnedAddr(&pin, p),
 		int32(n), int32(off),
 	)
 	if rc != sqlite3.SQLITE_OK {
@@ -248,9 +265,11 @@ func (b *Blob) WriteAt(p []byte, off int64) (int, error) {
 	if off > math.MaxInt32 || len(p) > math.MaxInt32 {
 		return 0, errors.New("sqlite: Blob.WriteAt: offset or length exceeds int32")
 	}
+	var pin runtime.Pinner
+	defer pin.Unpin()
 	rc := sqlite3.Xsqlite3_blob_write(
 		b.c.tls, b.pBlob,
-		uintptr(unsafe.Pointer(unsafe.SliceData(p))),
+		pinnedAddr(&pin, p),
 		int32(len(p)), int32(off),
 	)
 	if rc != sqlite3.SQLITE_OK {
@@ -302,4 +321,20 @@ func (b *Blob) Seek(offset int64, whence int) (int64, error) {
 	}
 	b.offset = abs
 	return abs, nil
+}
+
+// pinnedAddr returns the address of p's first byte for a C call that reads or
+// writes through it, with the backing array pinned until pin is released.
+//
+// The C side only sees a uintptr, which the garbage collector does not track,
+// so the buffer must not move while the call runs. Escape analysis would leave
+// a caller's local array (var buf [32]byte; b.ReadAt(buf[:], 0)) on the
+// caller's goroutine stack, and the transpiled C is ordinary Go that can grow,
+// and so copy, that stack mid-call: a read would land in the freed old stack
+// and a write would copy from it. Pinning makes p escape, and heap objects
+// never move.
+func pinnedAddr(pin *runtime.Pinner, p []byte) uintptr {
+	ptr := unsafe.SliceData(p)
+	pin.Pin(ptr)
+	return uintptr(unsafe.Pointer(ptr))
 }
