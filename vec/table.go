@@ -3,6 +3,7 @@ package vec
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"iter"
@@ -400,18 +401,35 @@ func (t *Table) reinsert(ctx context.Context, rowid int64, embedding []float32) 
 // column values come from the row itself (SELECT *), not from the handle's
 // declared columns, so a handle opened without listing them doesn't drop
 // them. A missing row is a no-op.
+//
+// The transaction begins IMMEDIATE: it reads the row before it writes, and a
+// deferred one would fail with SQLITE_BUSY, without waiting out the busy
+// timeout, when another connection wrote in between.
 func reinsertRow(ctx context.Context, db *sql.DB, table, keyCol, embCol string, key any, enc Encoding, embedding []float32) (err error) {
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := db.Conn(ctx)
 	if err != nil {
+		return fmt.Errorf("vec.Update: %w", err)
+	}
+	defer tx.Close()
+	if _, err := tx.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return fmt.Errorf("vec.Update: %w", err)
 	}
 	finished := false
 	defer func() {
-		if !finished {
-			rerr := tx.Rollback()
-			if err != nil {
-				err = errors.Join(fmt.Errorf("vec.Update: %w", err), rerr)
-			}
+		if finished {
+			return
+		}
+		_, rerr := tx.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+		if rerr != nil {
+			// The transaction may still be open: discard the connection
+			// rather than return it to the pool with one.
+			_ = tx.Raw(func(any) error { return driver.ErrBadConn })
+		}
+		switch {
+		case err != nil:
+			err = errors.Join(fmt.Errorf("vec.Update: %w", err), rerr)
+		case rerr != nil:
+			err = fmt.Errorf("vec.Update: %w", rerr)
 		}
 	}()
 	where := " WHERE " + quote(keyCol) + " = ?"
@@ -469,10 +487,12 @@ func reinsertRow(ctx context.Context, db *sql.DB, table, keyCol, embCol string, 
 	if _, err = tx.ExecContext(ctx, insert, args...); err != nil {
 		return err
 	}
-	finished = true
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("vec.Update: %w", err)
+	// COMMIT must not be interrupted: a cancel landing after SQLite commits
+	// would report the committed change as failed.
+	if _, err = tx.ExecContext(context.WithoutCancel(ctx), "COMMIT"); err != nil {
+		return err
 	}
+	finished = true
 	return nil
 }
 
@@ -578,9 +598,8 @@ func (t *Table) KNNSlice(ctx context.Context, query []float32, k int, opts ...Qu
 // [WithJoin]) and scan rows into a custom struct.
 //
 // The returned SQL is parameterized: the query embedding is bound as
-// the first argument (after any [WithRanking]-style positional args
-// upstream of MATCH — there are none today, but the contract is
-// "args in the order they appear in the SQL"). The vector encoding
+// the first argument; the contract is "args in the order they appear in
+// the SQL". The vector encoding
 // matches the Table's configured Encoding.
 //
 // Example with [WithJoin] + [WithSelect], for a table created with a
