@@ -98,6 +98,12 @@
 //   - Reflective RegisterFunc / RegisterAggregator with the same
 //     call shape mattn exposes — variadic args, (T, error) returns,
 //     pure-vs-deterministic UDF flag.
+//   - A multi-statement Exec or Query ("INSERT …; INSERT …") takes its
+//     positional arguments in order across the statements, as mattn
+//     does for a script without named parameters; a named argument is
+//     found by name in each statement. Unlike mattn, a positional
+//     argument no parameter takes is an error, reported before the
+//     statement (or a script's last statement) runs.
 //   - DSN flag translation: every `_*` flag mattn supports
 //     (_foreign_keys, _busy_timeout, _journal_mode, …) lands as the
 //     equivalent PRAGMA, or as a connection setting (_txlock,

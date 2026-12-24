@@ -638,9 +638,23 @@ type cBinding struct {
 	idx int32
 }
 
-// bind binds args to the n parameters of pstmt and returns the C buffers it
-// allocated, appended to buf[:0]. On error it frees them and returns nil.
+// bind binds args to the n parameters of pstmt, a single statement, and
+// returns the C buffers it allocated, appended to buf[:0]. A positional
+// argument (one without a name) that no parameter takes is an error: a
+// mistake such as an argument meant for a parameter the SQL lacks. A named
+// argument no parameter uses is allowed. On error it frees the buffers and
+// returns nil.
 func (c *conn) bind(pstmt uintptr, n int, args []driver.NamedValue, buf []cBinding) (allocs []cBinding, err error) {
+	f := newArgFinder(args)
+	f.track = true
+	allocs, _, err = c.bindWith(pstmt, n, &f, buf)
+	return allocs, err
+}
+
+// bindWith binds the arguments f finds to the n parameters of pstmt (see
+// bind). For a script's statement (f.script set) used is the number of
+// positional arguments it consumed.
+func (c *conn) bindWith(pstmt uintptr, n int, f *argFinder, buf []cBinding) (allocs []cBinding, used int, err error) {
 	allocs = buf[:0]
 	defer func() {
 		if err == nil {
@@ -653,31 +667,36 @@ func (c *conn) bind(pstmt uintptr, n int, args []driver.NamedValue, buf []cBindi
 		allocs = nil
 	}()
 
-	f := newArgFinder(args)
 	for i := 1; i <= n; i++ {
 		name, err := c.bindParameterName(pstmt, i)
 		if err != nil {
-			return allocs, err
+			return allocs, used, err
 		}
 
 		v, found := f.find(name, i)
 		if !found {
+			if _, numbered := paramNumber(name); numbered {
+				return allocs, used, fmt.Errorf("missing argument for parameter %s", name)
+			}
 			if name != "" {
-				return allocs, fmt.Errorf("missing named argument %q", name[1:])
+				return allocs, used, fmt.Errorf("missing named argument %q", name[1:])
 			}
 
-			return allocs, fmt.Errorf("missing argument with index %d", i)
+			return allocs, used, fmt.Errorf("missing argument with index %d", i)
+		}
+		if f.track {
+			f.bound(v)
 		}
 
 		var p uintptr
 		switch x := v.Value.(type) {
 		case int64:
 			if err := c.bindInt64(pstmt, i, x); err != nil {
-				return allocs, err
+				return allocs, used, err
 			}
 		case float64:
 			if err := c.bindDouble(pstmt, i, x); err != nil {
-				return allocs, err
+				return allocs, used, err
 			}
 		case bool:
 			v := 0
@@ -685,60 +704,68 @@ func (c *conn) bind(pstmt uintptr, n int, args []driver.NamedValue, buf []cBindi
 				v = 1
 			}
 			if err := c.bindInt(pstmt, i, v); err != nil {
-				return allocs, err
+				return allocs, used, err
 			}
 		case []byte:
 			if p, err = c.bindBlob(pstmt, i, x); err != nil {
-				return allocs, err
+				return allocs, used, err
 			}
 		case string:
 			if p, err = c.bindText(pstmt, i, x); err != nil {
-				return allocs, err
+				return allocs, used, err
 			}
 		case time.Time:
 			switch c.integerTimeFormat {
 			case "unix":
 				if err := c.bindInt64(pstmt, i, x.Unix()); err != nil {
-					return allocs, err
+					return allocs, used, err
 				}
 			case "unix_milli":
 				if err := c.bindInt64(pstmt, i, x.UnixMilli()); err != nil {
-					return allocs, err
+					return allocs, used, err
 				}
 			case "unix_micro":
 				if err := c.bindInt64(pstmt, i, x.UnixMicro()); err != nil {
-					return allocs, err
+					return allocs, used, err
 				}
 			case "unix_nano":
 				if err := c.bindInt64(pstmt, i, x.UnixNano()); err != nil {
-					return allocs, err
+					return allocs, used, err
 				}
 			default:
 				if p, err = c.bindText(pstmt, i, c.formatTime(x)); err != nil {
-					return allocs, err
+					return allocs, used, err
 				}
 			}
 
 		case nil:
 			if p, err = c.bindNull(pstmt, i); err != nil {
-				return allocs, err
+				return allocs, used, err
 			}
 		case *pointerArg:
 			if err := c.bindPointerValue(pstmt, i, x); err != nil {
-				return allocs, err
+				return allocs, used, err
 			}
 			// No buffer to free, but unbind it after the run so SQLite's
 			// destructor releases the Go value promptly rather than when a
 			// cached statement is next reused or finalized.
 			allocs = append(allocs, cBinding{idx: int32(i)})
 		default:
-			return allocs, fmt.Errorf("sqlite: invalid driver.Value type %T", x)
+			return allocs, used, fmt.Errorf("sqlite: invalid driver.Value type %T", x)
 		}
 		if p != 0 {
 			allocs = append(allocs, cBinding{p: p, idx: int32(i)})
 		}
 	}
-	return allocs, nil
+	if f.script != nil {
+		used = f.script.used
+	}
+	if f.track {
+		if err := f.unbound(); err != nil {
+			return allocs, used, err
+		}
+	}
+	return allocs, used, nil
 }
 
 // argFinder finds the argument bound to a statement parameter in O(1) per
@@ -751,6 +778,127 @@ type argFinder struct {
 	byName  map[string]int // index of the first argument with a name, built on first use
 	ordered bool           // args[j].Ordinal == j+1 for every j
 	named   bool           // some argument has a name
+
+	script *scriptArgs // set for a statement of a multi-statement script
+
+	// track has bind record the positional arguments it binds, in mask for
+	// ordinals 1 to 64 and in more beyond, to report one it did not.
+	track bool
+	mask  uint64
+	more  map[int]bool
+}
+
+// bound records that the argument v was bound.
+func (f *argFinder) bound(v driver.NamedValue) {
+	switch o := v.Ordinal; {
+	case v.Name != "" || o < 1:
+	case o <= 64:
+		f.mask |= 1 << (o - 1)
+	default:
+		if f.more == nil {
+			f.more = map[int]bool{}
+		}
+		f.more[o] = true
+	}
+}
+
+// unbound reports the first positional argument bound did not record. One
+// with an ordinal below 1, which no parameter can take, is not judged.
+func (f *argFinder) unbound() error {
+	for _, a := range f.args {
+		if a.Name != "" || a.Ordinal < 1 {
+			continue
+		}
+		if a.Ordinal <= 64 && f.mask&(1<<(a.Ordinal-1)) != 0 || f.more[a.Ordinal] {
+			continue
+		}
+		return fmt.Errorf("sqlite: argument %d has no parameter to bind to", a.Ordinal)
+	}
+	return nil
+}
+
+// scriptArgs is how a statement of a multi-statement script finds its
+// arguments: its positional parameters (?, ?NNN, $NNN) number the arguments
+// without a name from the first one the statements before it left unused, and
+// a named parameter finds its argument by name, in every statement. So
+// "INSERT INTO t VALUES (?); INSERT INTO t VALUES (?)" with arguments 1, 2
+// inserts 1 and 2, as mattn/go-sqlite3 does. A statement consumes the
+// positional arguments up to the last one it binds.
+//
+// Named arguments take no positional place here, unlike in a single
+// statement, where the ordinal of an argument is its place among all of them
+// (named ones included) and ?NNN takes the NNNth argument: "SELECT :a, ?2"
+// alone with (a, 5) binds 5, and as a script's statement asks for a second
+// positional argument. Don't mix ?NNN with named arguments in a script.
+type scriptArgs struct {
+	unnamed []int // indices in args of the arguments without a name, in order
+	start   int   // the positional arguments the statements before consumed
+	named   int   // named parameters of the statement found so far
+	used    int   // the statement's last positional argument, from start
+}
+
+// newScriptArgs returns the scriptArgs of a script's first statement.
+func newScriptArgs(args []driver.NamedValue) *scriptArgs {
+	s := &scriptArgs{}
+	for j := range args {
+		// An ordinal below 1 is no argument database/sql passes; as in a
+		// single statement no parameter takes it, and it is not reported.
+		if args[j].Name == "" && args[j].Ordinal >= 1 {
+			s.unnamed = append(s.unnamed, j)
+		}
+	}
+	return s
+}
+
+// next readies s for the script's next statement.
+func (s *scriptArgs) next() {
+	s.start += s.used
+	s.named, s.used = 0, 0
+}
+
+// unused reports the first positional argument no statement of the script
+// took (see bind).
+func (s *scriptArgs) unused(args []driver.NamedValue) error {
+	if s.start < len(s.unnamed) {
+		return fmt.Errorf("sqlite: argument %d has no parameter to bind to (%d positional arguments, %d used)",
+			args[s.unnamed[s.start]].Ordinal, len(s.unnamed), s.start)
+	}
+	return nil
+}
+
+// find is argFinder.find for a script's statement; bind asks for the
+// parameters in index order, which the count of named ones relies on.
+func (s *scriptArgs) find(f *argFinder, name string, i int) (driver.NamedValue, bool) {
+	k := i - s.named // an anonymous parameter's place among the positional ones
+	if name != "" {
+		num, ok := paramNumber(name)
+		if !ok {
+			s.named++
+			if f.named {
+				if j, ok := f.nameIndex(name[1:]); ok {
+					return f.args[j], true
+				}
+			}
+			return driver.NamedValue{}, false
+		}
+		k = num
+	}
+	s.used = max(s.used, k)
+	if j := s.start + k - 1; k >= 1 && j < len(s.unnamed) {
+		return f.args[s.unnamed[j]], true
+	}
+	return driver.NamedValue{}, false
+}
+
+// paramNumber returns NNN of a ?NNN or $NNN parameter name — scanArgs's rule:
+// NNN matches strconv.Itoa of an ordinal >= 1, so no sign and no leading zero.
+func paramNumber(name string) (int, bool) {
+	if len(name) > 1 && (name[0] == '?' || name[0] == '$') && name[1] >= '1' && name[1] <= '9' {
+		if k, err := strconv.Atoi(name[1:]); err == nil {
+			return k, true
+		}
+	}
+	return 0, false
 }
 
 func newArgFinder(args []driver.NamedValue) argFinder {
@@ -766,20 +914,17 @@ func newArgFinder(args []driver.NamedValue) argFinder {
 // passes args ordered by Ordinal from 1, so the argument with ordinal k is
 // args[k-1]; out-of-order args fall back to the linear scan.
 func (f *argFinder) find(name string, i int) (driver.NamedValue, bool) {
+	if f.script != nil {
+		return f.script.find(f, name, i)
+	}
 	if !f.ordered {
 		return scanArgs(f.args, name, i)
 	}
 
 	ord := i
 	if name != "" {
-		// scanArgs matches ?NNN and $NNN if NNN == strconv.Itoa(v.Ordinal),
-		// which for an ordinal >= 1 has no sign and no leading zero.
-		ord = 0
-		if (name[0] == '?' || name[0] == '$') && len(name) > 1 && name[1] >= '1' && name[1] <= '9' {
-			if k, err := strconv.Atoi(name[1:]); err == nil {
-				ord = k
-			}
-		}
+		// scanArgs matches ?NNN and $NNN if NNN == strconv.Itoa(v.Ordinal).
+		ord, _ = paramNumber(name)
 	}
 	j := -1 // index of the first matching argument
 	if ord >= 1 && ord <= len(f.args) {
@@ -1443,8 +1588,8 @@ func (c *conn) Query(query string, args []driver.Value) (dr driver.Rows, err err
 }
 
 func (c *conn) query(ctx context.Context, query string, args []driver.NamedValue) (r driver.Rows, err error) {
-	// Use newStmtContext directly, not c.prepare: we need the concrete *stmt type
-	// to manipulate the handle ownership below. The prepare's lock waits end
+	// Use newStmtContext directly, not c.prepare: the statement is closed
+	// below with its rows open, which hands them its handle. The prepare's lock waits end
 	// with ctx, as ExecContext's do. The rows finalize the statement when
 	// they close, so it is not persistent (see newStmt).
 	s, err := c.newStmtContext(ctx, query, false)
@@ -1458,23 +1603,9 @@ func (c *conn) query(ctx context.Context, query string, args []driver.NamedValue
 		return nil, err
 	}
 
-	// Fix for TestIssue118 / One-Shot Query Crash:
-	// If the statement was cached (optimized path in newStmt), s.pstmt is valid.
-	// s.query() sets r.reuseStmt = true by default for cached statements.
-	//
-	// However, since this is a transient statement created just for this query (db.Query),
-	// s.Close() will be called immediately below. We must transfer ownership of the
-	// sqlite statement handle to the rows object so it isn't finalized yet.
-	if s.pstmt != 0 {
-		// Steal the handle from the statement so s.Close() doesn't finalize it.
-		s.pstmt = 0
-
-		// Instruct rows to finalize the statement when done, rather than resetting it.
-		r.(*rows).reuseStmt = false
-	}
-
-	// s.Close() now only frees the C-string allocation (psql), skipping the pstmt finalize
-	// because we set s.pstmt to 0.
+	// The statement is closed now, with the rows still open: they take its
+	// prepared-statement handle over and finalize it when they close (see
+	// stmt.Close), so a one-shot query's statement is not kept.
 	if err := s.Close(); err != nil {
 		r.Close()
 		return nil, err

@@ -29,6 +29,13 @@ type stmt struct {
 	// bindBuf is reused by exec for the bindings of pstmt it frees after
 	// each run.
 	bindBuf []cBinding
+
+	// rows are the open rows whose cursor pstmt is. database/sql locks a
+	// statement only for the length of a call, so a statement bound to one
+	// connection (tx.Prepare, (*sql.Conn).PrepareContext) can run again, or
+	// be closed, while rows of an earlier run are still being read; pstmt
+	// stays theirs until they close (see exec, query and Close).
+	rows *rows
 }
 
 // newStmt prepares sql. With persistent set its statement is prepared with
@@ -111,8 +118,16 @@ func newStmt(c *conn, sql string, persistent bool) (*stmt, error) {
 // instead of being finalized; the next Prepare with the same SQL will
 // pull it back out cheaply.
 //
-// As of Go 1.1, a Stmt will not be closed if it's in use by any queries.
+// database/sql closes the driver statement of a *sql.Conn or *sql.Tx
+// statement at once, even while rows of it are open; those rows then take the
+// prepared-statement handle over and finalize it when they close.
 func (s *stmt) Close() (err error) {
+	if s.rows != nil {
+		s.rows.reuseStmt = false
+		s.rows.owner = nil
+		s.rows = nil
+		s.pstmt = 0
+	}
 	if s.c.closed() {
 		// Close finalized the statement with the connection; only the SQL
 		// text is left to free, and free does not need the connection.
@@ -175,6 +190,11 @@ func (s *stmt) exec(ctx context.Context, args []driver.NamedValue) (r driver.Res
 	if s.c.closed() {
 		return nil, driver.ErrBadConn
 	}
+	if s.rows != nil {
+		// pstmt is the cursor of rows still open: run the SQL as a statement
+		// of its own rather than step and reset that cursor under them.
+		return s.c.exec(ctx, libc.GoString(s.psql), args)
+	}
 	var pstmt uintptr
 	var done int32
 	if ctx != nil {
@@ -216,10 +236,9 @@ func (s *stmt) exec(ctx context.Context, args []driver.NamedValue) (r driver.Res
 			if err != nil {
 				return err
 			}
-			if n != 0 {
-				if allocs, err = s.c.bind(s.pstmt, n, args, s.bindBuf); err != nil {
-					return err
-				}
+			// Bound even with no parameters, to report an argument none takes.
+			if allocs, err = s.c.bind(s.pstmt, n, args, s.bindBuf); err != nil {
+				return err
 			}
 
 			// Step
@@ -267,6 +286,7 @@ func (s *stmt) exec(ctx context.Context, args []driver.NamedValue) (r driver.Res
 	}
 
 	// FALLBACK PATH: Multi-statement script
+	sa := newScriptArgs(args)
 	for psql := s.psql; *(*byte)(unsafe.Pointer(psql)) != 0; {
 		if pstmt, err = s.c.prepareV3(&psql, 0); err != nil {
 			return nil, err
@@ -285,15 +305,8 @@ func (s *stmt) exec(ctx context.Context, args []driver.NamedValue) (r driver.Res
 		// then), so they are freed only after that.
 		var allocs []cBinding
 		err = func() error {
-			n, err := s.c.bindParameterCount(pstmt)
-			if err != nil {
+			if err := s.bindScript(pstmt, args, sa, &allocs, psql); err != nil {
 				return err
-			}
-
-			if n != 0 {
-				if allocs, err = s.c.bind(pstmt, n, args, nil); err != nil {
-					return err
-				}
 			}
 
 			rc, err := s.c.step(pstmt)
@@ -339,7 +352,64 @@ func (s *stmt) exec(ctx context.Context, args []driver.NamedValue) (r driver.Res
 			return nil, err
 		}
 	}
+	if err := sa.unused(args); err != nil {
+		// Fails only for a script with no statement at all: bindScript
+		// reports one before the last statement runs.
+		return nil, err
+	}
 	return r, err
+}
+
+// bindScript binds the arguments of pstmt, a statement of a script that
+// ends at tail, as sa finds them, and readies sa for the next statement.
+// Before the script's last statement runs it reports an argument no statement
+// took.
+func (s *stmt) bindScript(pstmt uintptr, args []driver.NamedValue, sa *scriptArgs, allocs *[]cBinding, tail uintptr) error {
+	n, err := s.c.bindParameterCount(pstmt)
+	if err != nil {
+		return err
+	}
+	if n != 0 {
+		f := newArgFinder(args)
+		f.script = sa
+		if *allocs, _, err = s.c.bindWith(pstmt, n, &f, nil); err != nil {
+			return err
+		}
+	}
+	sa.next()
+	if lastStatement(tail) {
+		return sa.unused(args)
+	}
+	return nil
+}
+
+// lastStatement reports whether tail, the SQL a script has left after a
+// statement, holds no other statement: only white space, comments and
+// semicolons. SQLite's tail starts right after the statement's semicolon, so
+// a script ending in "; -- done\n" has a tail that is not empty.
+func lastStatement(tail uintptr) bool {
+	p := tail
+	at := func(i uintptr) byte { return *(*byte)(unsafe.Pointer(p + i)) }
+	for {
+		switch c := at(0); {
+		case c == 0:
+			return true
+		case c == ';' || c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f':
+			p++
+		case c == '-' && at(1) == '-':
+			for p += 2; at(0) != 0 && at(0) != '\n'; p++ {
+			}
+		case c == '/' && at(1) == '*':
+			for p += 2; at(0) != 0 && (at(0) != '*' || at(1) != '/'); p++ {
+			}
+			if at(0) == 0 {
+				return true // an unterminated comment runs to the end
+			}
+			p += 2
+		default:
+			return false
+		}
+	}
 }
 
 // NumInput returns the number of placeholder parameters.
@@ -351,6 +421,10 @@ func (s *stmt) exec(ctx context.Context, args []driver.NamedValue) (r driver.Res
 // NumInput may also return -1, if the driver doesn't know its number of
 // placeholders. In that case, the sql package will not sanity check Exec or
 // Query argument counts.
+//
+// It returns -1: the driver checks the arguments itself as it binds them, so a
+// named argument no parameter uses is allowed, and a positional one is an
+// error (see bind).
 func (s *stmt) NumInput() (n int) {
 	return -1
 }
@@ -375,6 +449,10 @@ func (s *stmt) Query(args []driver.Value) (driver.Rows, error) { //TODO StmtQuer
 func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Rows, err error) {
 	if s.c.closed() {
 		return nil, driver.ErrBadConn
+	}
+	if s.rows != nil {
+		// pstmt is the cursor of rows still open (see exec).
+		return s.c.query(ctx, libc.GoString(s.psql), args)
 	}
 	// Registered first so it runs last, once the deferred cleanup below has
 	// settled r: the rows keep the query's context, so a lock wait while
@@ -431,10 +509,9 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 		if err != nil {
 			return nil, err
 		}
-		if n != 0 {
-			if allocs, err = s.c.bind(s.pstmt, n, args, nil); err != nil {
-				return nil, err
-			}
+		// Bound even with no parameters (see exec).
+		if allocs, err = s.c.bind(s.pstmt, n, args, nil); err != nil {
+			return nil, err
 		}
 
 		// Step
@@ -454,7 +531,7 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 				_ = s.c.releaseBindings(s.pstmt, allocs)
 				return nil, err
 			}
-			r.(*rows).reuseStmt = true
+			s.lend(r.(*rows))
 			return r, nil
 
 		case sqlite3.SQLITE_DONE:
@@ -471,7 +548,7 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 				_ = s.c.releaseBindings(s.pstmt, allocs)
 				return nil, err
 			}
-			r.(*rows).reuseStmt = true
+			s.lend(r.(*rows))
 			return r, nil
 
 		default:
@@ -482,6 +559,7 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 	}
 
 	// FALLBACK PATH: Multi-statement script
+	sa := newScriptArgs(args)
 	for psql := s.psql; *(*byte)(unsafe.Pointer(psql)) != 0; {
 		if pstmt, err = s.c.prepareV3(&psql, 0); err != nil {
 			if r != nil {
@@ -522,15 +600,8 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 			return nil
 		}
 		err = func() (err error) {
-			n, err := s.c.bindParameterCount(pstmt)
-			if err != nil {
+			if err := s.bindScript(pstmt, args, sa, &allocs, psql); err != nil {
 				return err
-			}
-
-			if n != 0 {
-				if allocs, err = s.c.bind(pstmt, n, args, nil); err != nil {
-					return err
-				}
 			}
 
 			rc, err := s.c.step(pstmt)
@@ -575,7 +646,22 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 			return nil, err
 		}
 	}
+	if err := sa.unused(args); err != nil {
+		// A script with no statement (see exec).
+		if r != nil {
+			r.Close()
+		}
+		return nil, err
+	}
 	return r, err
+}
+
+// lend makes pstmt the cursor of r, which resets it when it closes rather
+// than finalize it, and records that r holds it until then.
+func (s *stmt) lend(r *rows) {
+	r.reuseStmt = true
+	r.owner = s
+	s.rows = r
 }
 
 // live reports whether s has a statement that is not finalized: a script has

@@ -31,6 +31,10 @@ type rows struct {
 	doStep    bool
 	empty     bool
 	reuseStmt bool // If true, Close() resets instead of finalizing
+
+	// owner is the statement whose prepared-statement handle pstmt is, while
+	// the rows hold it (see stmt.rows).
+	owner *stmt
 }
 
 // newRows wraps pstmt, which has just been stepped, in a rows iterator. It
@@ -64,6 +68,12 @@ func newRows(c *conn, pstmt uintptr, allocs *[]cBinding, empty bool) (r *rows, e
 // leaving the other bindings in place (see clearBindings); any other
 // statement is finalized, which releases its bindings.
 func (r *rows) Close() (err error) {
+	if r.owner != nil {
+		if r.owner.rows == r {
+			r.owner.rows = nil
+		}
+		r.owner = nil
+	}
 	allocs := r.allocs
 	r.allocs = nil
 
