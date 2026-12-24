@@ -19,7 +19,7 @@
 //
 //	id            INTEGER  -- the descendant rowid
 //	depth         INTEGER  -- 0 for root, 1 for direct children, etc.
-//	root          HIDDEN   -- the start node, required in every WHERE
+//	root          HIDDEN   -- the start node, required in every WHERE; reads back as given
 //	tablename     HIDDEN   -- override the configured parent table at query time
 //	idcolumn      HIDDEN   -- override the id column at query time
 //	parentcolumn  HIDDEN   -- override the parent column at query time
@@ -240,6 +240,7 @@ func (t *table) Open() (sqlite.VTabCursor, error) {
 
 type cursor struct {
 	table     *table
+	root      int64
 	nodes     []node
 	tableName string
 	idCol     string
@@ -263,17 +264,9 @@ func (c *cursor) Filter(idxNumInt int, _ string, args []driver.Value) error {
 	}
 	maxDepth := math.MaxInt
 	if idxNum&0xf0 != 0 {
-		depthArg := args[(idxNum>>4)&0xf-1]
-		switch v := depthArg.(type) {
-		case int64:
-			maxDepth = int(v)
-		case float64:
-			maxDepth = int(v)
-		}
-		if idxNum&2 != 0 {
-			maxDepth--
-		}
+		maxDepth = depthBound(args[(idxNum>>4)&0xf-1], idxNum&2 != 0)
 	}
+	c.root = root
 
 	c.tableName = c.table.table
 	if idxNum&0xf00 != 0 {
@@ -353,6 +346,8 @@ func (c *cursor) Column(col int) (sqlite.Value, error) {
 		return c.nodes[c.idx].id, nil
 	case colDepth:
 		return int64(c.nodes[c.idx].depth), nil
+	case colRoot:
+		return c.root, nil
 	case colTablename:
 		return c.tableName, nil
 	case colIDColumn:
@@ -365,6 +360,51 @@ func (c *cursor) Column(col int) (sqlite.Value, error) {
 
 func (c *cursor) Rowid() (int64, error) { return c.nodes[c.idx].id, nil }
 func (c *cursor) Close() error          { return nil }
+
+// depthBound turns the value of a depth <= v, depth = v or (lt) depth < v
+// constraint into the deepest whole depth the walk must reach. The walk
+// only needs to stop early; SQLite rechecks the constraint on every row,
+// since BestIndex doesn't omit it, so a bound that admits too much is
+// safe and one that admits too little drops rows. For a REAL bound,
+// depth < 2.5 admits depth 2: the bound is ceil(v)-1, not int(v)-1.
+func depthBound(v driver.Value, lt bool) int {
+	var f float64
+	switch x := v.(type) {
+	case int64:
+		if lt {
+			if x <= 0 {
+				return -1
+			}
+			x--
+		}
+		switch {
+		case x < 0:
+			return -1
+		case x > math.MaxInt:
+			return math.MaxInt
+		}
+		return int(x)
+	case float64:
+		f = x
+	default:
+		return math.MaxInt
+	}
+	if math.IsNaN(f) {
+		return math.MaxInt
+	}
+	if lt {
+		f = math.Ceil(f) - 1
+	} else {
+		f = math.Floor(f)
+	}
+	switch {
+	case f < 0:
+		return -1
+	case f >= math.MaxInt:
+		return math.MaxInt
+	}
+	return int(f)
+}
 
 func quote(ident string) string { return sqlid.QuoteIdent(ident) }
 

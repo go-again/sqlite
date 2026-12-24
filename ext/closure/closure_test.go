@@ -217,3 +217,40 @@ func TestClosure_HandlesCycles(t *testing.T) {
 		t.Errorf("node 4 should not appear; got %d visits", seen[4])
 	}
 }
+
+// A fractional depth bound must keep every whole depth it admits, and the
+// HIDDEN root column must read back the root the walk started from.
+func TestClosure_FractionalDepthAndRootColumn(t *testing.T) {
+	_, sc := openDB(t)
+	ctx := context.Background()
+	if _, err := sc.ExecContext(ctx,
+		`CREATE VIRTUAL TABLE temp.tc USING transitive_closure(
+			tablename=org, idcolumn=id, parentcolumn=manager)`); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		where string
+		want  []int64
+	}{
+		{"depth < 2.5", []int64{1, 2, 3, 4, 5}},
+		{"depth <= 2.5", []int64{1, 2, 3, 4, 5}},
+		{"depth < 2.0", []int64{1, 2, 3}},
+		{"depth < 0.5", []int64{1}},
+		{"depth <= 1.9", []int64{1, 2, 3}},
+		{"depth < 3", []int64{1, 2, 3, 4, 5}},
+	}
+	for _, tc := range cases {
+		ids, _ := collect(t, sc, `SELECT id, depth FROM temp.tc WHERE root = 1 AND `+tc.where)
+		slices.Sort(ids)
+		if !slices.Equal(ids, tc.want) {
+			t.Errorf("%s: ids = %v, want %v", tc.where, ids, tc.want)
+		}
+	}
+	var root sql.NullInt64
+	if err := sc.QueryRowContext(ctx, `SELECT root FROM temp.tc WHERE root = 2 LIMIT 1`).Scan(&root); err != nil {
+		t.Fatal(err)
+	}
+	if !root.Valid || root.Int64 != 2 {
+		t.Errorf("root column = %v, want 2", root)
+	}
+}

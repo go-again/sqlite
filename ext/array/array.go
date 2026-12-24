@@ -31,15 +31,18 @@
 //
 //	token, release := array.Bind(conn, []int{10, 20, 30})
 //	defer release()
-//	rows, _ := db.QueryContext(ctx,
+//	rows, _ := sc.QueryContext(ctx, // sc: the *sql.Conn behind conn
 //	    `SELECT value FROM array(?) ORDER BY value`, token)
+//
+// A token resolves only on the connection it was bound on; see [Bind].
 //
 // # Supported element types
 //
 // Bind accepts any of:
 //
 //   - []int, []int8, []int16, []int32, []int64
-//   - []uint8 (treated as a single BLOB), []uint16, []uint32, []uint64
+//   - []byte (a single row holding the whole BLOB), []uint16, []uint32,
+//     []uint64
 //   - []float32, []float64
 //   - []bool
 //   - []string
@@ -58,11 +61,12 @@
 package array
 
 import (
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"reflect"
 	"sync"
-	"sync/atomic"
 
 	sqlite "gosqlite.org"
 )
@@ -83,25 +87,29 @@ func Register(c *sqlite.Conn) error {
 	return c.CreateEponymousModule(ModuleName, ctor)
 }
 
-// Bind registers slice for use with the array vtab and returns a token plus
-// a release function. The token must be passed as the array() argument in
-// the SQL:
+// Bind registers slice for use with the array vtab on c and returns a token
+// plus a release function. The token must be passed as the array() argument
+// in SQL that runs on c; under database/sql, pin c with [database/sql.DB.Conn]
+// and run the query on that [database/sql.Conn]:
 //
-//	token, release := array.Bind(conn, my[]int{...})
+//	token, release := array.Bind(conn, []int{...})
 //	defer release()
-//	rows, _ := db.Query(`SELECT value FROM array(?)`, token)
+//	rows, _ := sc.QueryContext(ctx, `SELECT value FROM array(?)`, token)
+//
+// Tokens are random, so SQL can't guess another binding's token, and a
+// binding is visible only on c: a token used on any other connection
+// fails with [ErrUnknownToken], as does one already released.
 //
 // release frees the binding; calling it more than once is a no-op. Failing
-// to release leaks the entry until process exit (the binding is held in a
-// process-global map keyed by token). For long-running services, ALWAYS
+// to release leaks the entry, and keeps c reachable, until process exit
+// (the binding is held in a process-global map keyed by token). For long-running services, ALWAYS
 // defer release immediately after Bind.
 //
 // slice must be a slice / array / pointer-to-array of one of the supported
 // element types listed in the package doc. Bind itself does not validate
 // — invalid kinds surface as a MISMATCH error from the cursor's Column.
 func Bind(c *sqlite.Conn, slice any) (token int64, release func()) {
-	id := bindings.Next()
-	bindings.store(id, slice)
+	id := bindings.add(binding{conn: c, slice: slice})
 	var once sync.Once
 	return id, func() {
 		once.Do(func() { bindings.delete(id) })
@@ -116,10 +124,12 @@ func ctor(c *sqlite.Conn, _, _, _ string, _ []string) (sqlite.VTab, error) {
 	if err := c.DeclareVTab(`CREATE TABLE x(value, array HIDDEN)`); err != nil {
 		return nil, err
 	}
-	return arrayTable{}, nil
+	return arrayTable{conn: c}, nil
 }
 
-type arrayTable struct{}
+// arrayTable is one connection's instance of the eponymous table. conn is
+// the connection it runs on; [Bind] tokens resolve only there.
+type arrayTable struct{ conn *sqlite.Conn }
 
 // BestIndex consumes the hidden "array" column constraint when it appears
 // as `array = ?` so SQLite routes the bound token into [arrayCursor.Filter]
@@ -150,12 +160,13 @@ func (arrayTable) BestIndex(info *sqlite.IndexInfo) error {
 	return errors.New("array: missing required `array = ?` constraint")
 }
 
-func (arrayTable) Open() (sqlite.VTabCursor, error) { return &arrayCursor{}, nil }
-func (arrayTable) Disconnect() error                { return nil }
-func (arrayTable) Destroy() error                   { return nil }
+func (t arrayTable) Open() (sqlite.VTabCursor, error) { return &arrayCursor{conn: t.conn}, nil }
+func (arrayTable) Disconnect() error                  { return nil }
+func (arrayTable) Destroy() error                     { return nil }
 
 // arrayCursor walks the slice the Filter call resolved from its token.
 type arrayCursor struct {
+	conn   *sqlite.Conn  // the connection running the query
 	value  reflect.Value // the bound slice / array, indexable
 	rawAny any           // the original argument, retained for typed fast paths
 	rowID  int           // 0-based position
@@ -172,11 +183,11 @@ func (c *arrayCursor) Filter(_ int, _ string, args []sqlite.Value) error {
 	case int64:
 		// Explicit Bind / Release path: the argument is a token into
 		// the per-package registry.
-		v, ok := bindings.load(x)
-		if !ok {
+		b, ok := bindings.load(x)
+		if !ok || b.conn != c.conn {
 			return ErrUnknownToken
 		}
-		slice = v
+		slice = b.slice
 	case nil:
 		return errors.New("array: array(NULL) is not a valid binding")
 	default:
@@ -185,6 +196,13 @@ func (c *arrayCursor) Filter(_ int, _ string, args []sqlite.Value) error {
 		slice = x
 	}
 	rv := reflect.ValueOf(slice)
+	if rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() == reflect.Uint8 {
+		// A byte slice is one BLOB value, not a list of small integers.
+		// That also covers array(x'0102'): SQL hands a BLOB over as
+		// []byte too.
+		slice = []any{rv.Bytes()}
+		rv = reflect.ValueOf(slice)
+	}
 	indexable, err := makeIndexable(rv)
 	if err != nil {
 		return err
@@ -265,22 +283,43 @@ func makeIndexable(v reflect.Value) (reflect.Value, error) {
 	return reflect.Value{}, fmt.Errorf("array: bind: unsupported argument kind %s (need slice / array / *array)", v.Kind())
 }
 
-// bindings is the process-global token registry. Tokens are atomic and
-// monotonically increasing; entries are inserted by [Bind] and removed by
-// the release closure it returns.
-var bindings = newRegistry()
+// bindings is the process-global token registry. Entries are inserted
+// by [Bind] and removed by the release closure it returns.
+var bindings = &registry{}
+
+// binding is one [Bind] entry: the slice and the connection it belongs to.
+type binding struct {
+	conn  *sqlite.Conn
+	slice any
+}
 
 type registry struct {
-	next atomic.Int64
-	m    sync.Map // map[int64]any
+	m sync.Map // map[int64]binding
 }
 
-func newRegistry() *registry { return &registry{} }
+// add stores b under a fresh random positive token. Random rather than
+// sequential so SQL on the owning connection can't walk the token space
+// to find bindings made for other queries.
+func (r *registry) add(b binding) int64 {
+	for {
+		var buf [8]byte
+		_, _ = rand.Read(buf[:]) // crypto/rand.Read never fails
+		id := int64(binary.BigEndian.Uint64(buf[:]) >> 1)
+		if id == 0 {
+			continue
+		}
+		if _, taken := r.m.LoadOrStore(id, b); !taken {
+			return id
+		}
+	}
+}
 
-func (r *registry) Next() int64           { return r.next.Add(1) }
-func (r *registry) store(id int64, v any) { r.m.Store(id, v) }
-func (r *registry) load(id int64) (any, bool) {
+func (r *registry) load(id int64) (binding, bool) {
 	v, ok := r.m.Load(id)
-	return v, ok
+	if !ok {
+		return binding{}, false
+	}
+	return v.(binding), true
 }
+
 func (r *registry) delete(id int64) { r.m.Delete(id) }

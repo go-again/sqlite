@@ -221,3 +221,55 @@ func TestVocab_Drop(t *testing.T) {
 		t.Errorf("Create after Drop: %v", err)
 	}
 }
+
+// Correct returns every match within the distance bound unless WithLimit
+// caps it; the vtab's own default cap of 20 rows must not apply.
+func TestVocab_CorrectNotCappedAt20(t *testing.T) {
+	ctx := context.Background()
+	db := openVocabDB(t)
+	v, err := spellfix1.Create(ctx, db, "cats")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var words []string
+	for c := 'a'; c <= 'z'; c++ {
+		words = append(words, "cat"+string(c), "cat"+string(c)+string(c))
+	}
+	if err := v.AddMany(ctx, words); err != nil {
+		t.Fatal(err)
+	}
+	all, err := v.Correct(ctx, "cat", spellfix1.WithMaxDistance(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != len(words) {
+		t.Errorf("Correct without a limit = %d matches, want %d", len(all), len(words))
+	}
+	some, err := v.Correct(ctx, "cat", spellfix1.WithMaxDistance(2), spellfix1.WithLimit(30))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(some) != 30 {
+		t.Errorf("Correct WithLimit(30) = %d matches, want 30", len(some))
+	}
+
+	// Raw SQL keeps upstream spellfix1's default of 20 rows; top raises it.
+	count := func(q string) int64 {
+		t.Helper()
+		var n int64
+		if err := db.QueryRowContext(ctx, q).Scan(&n); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		return n
+	}
+	if n := count(`SELECT count(*) FROM (SELECT word FROM cats WHERE word MATCH 'cat' AND scope = 2)`); n != 20 {
+		t.Errorf("raw SQL default = %d rows, want 20", n)
+	}
+	if n := count(`SELECT count(*) FROM (SELECT word FROM cats WHERE word MATCH 'cat' AND scope = 2 AND top = 100)`); n != int64(len(words)) {
+		t.Errorf("raw SQL top=100 = %d rows, want %d", n, len(words))
+	}
+	// srchcnt counts the candidates examined, not the rows returned.
+	if n := count(`SELECT srchcnt FROM cats WHERE word MATCH 'cat' AND scope = 2 LIMIT 1`); n < int64(len(words)) {
+		t.Errorf("srchcnt = %d, want at least the %d candidates scored", n, len(words))
+	}
+}

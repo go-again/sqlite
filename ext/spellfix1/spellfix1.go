@@ -22,10 +22,15 @@
 //	score     INTEGER  -- distance*1024 - rank (lower is better)
 //	matchlen  INTEGER  -- length of the query prefix consumed
 //	phonetic  HIDDEN   -- the Soundex key (4-char A-Z)
-//	top       HIDDEN   -- caller-supplied LIMIT override
+//	top       HIDDEN   -- most rows to return (default 20)
 //	scope     HIDDEN   -- max distance bound (default 4)
-//	srchcnt   HIDDEN   -- how many candidates the planner examined
+//	srchcnt   HIDDEN   -- how many candidate words were scored
 //	soundslike HIDDEN  -- alternative search-spelling (rarely used)
+//
+// As in upstream spellfix1, a MATCH query returns at most 20 rows, the
+// best-scored first, unless it sets `top`: `WHERE word MATCH ? AND
+// top = 100`. A SQL LIMIT does not raise that cap; it can only cut the
+// result further. [Vocab.Correct] sets top for you.
 //
 // # What's NOT included from upstream spellfix1
 //
@@ -51,11 +56,13 @@
 package spellfix1
 
 import (
+	"cmp"
 	"context"
 	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 
@@ -309,6 +316,7 @@ type cursor struct {
 	top     int
 	results []matchRow
 	row     int
+	scored  int // candidates scored, reported as srchcnt
 }
 
 func (c *cursor) Filter(idxNumInt int, idxStr string, args []driver.Value) error {
@@ -355,6 +363,7 @@ func (c *cursor) Filter(idxNumInt int, idxStr string, args []driver.Value) error
 	}
 	row := make([]driver.Value, 2)
 	c.results = c.results[:0]
+	c.scored = 0
 	scanned := 0
 	for {
 		// Poll the conn's interrupt flag every 256 candidates so a
@@ -374,6 +383,7 @@ func (c *cursor) Filter(idxNumInt int, idxStr string, args []driver.Value) error
 		}
 		w := sqlid.AsString(row[0])
 		r := int64Of(row[1])
+		c.scored++
 		d := damerauLevenshtein(c.query, strings.ToLower(w), c.scope)
 		if d > c.scope {
 			continue
@@ -419,7 +429,7 @@ func (c *cursor) Column(col int) (sqlite.Value, error) {
 	case colScope:
 		return int64(c.scope), nil
 	case colSrchCnt:
-		return int64(len(c.results)), nil
+		return int64(c.scored), nil
 	case colSoundsLike:
 		return nil, nil
 	}
@@ -563,17 +573,11 @@ func damerauLevenshtein(a, b string, cap int) int {
 	return prev1[lb]
 }
 
+// sortByScore orders every match before the top cap applies, so the list
+// can be as long as the candidate set; a stable sort keeps insertion
+// order among equal scores.
 func sortByScore(rs []matchRow) {
-	// Simple insertion sort — typical len is small (< top, default 20).
-	for i := 1; i < len(rs); i++ {
-		for j := i; j > 0; j-- {
-			if score(rs[j]) < score(rs[j-1]) {
-				rs[j-1], rs[j] = rs[j], rs[j-1]
-			} else {
-				break
-			}
-		}
-	}
+	slices.SortStableFunc(rs, func(a, b matchRow) int { return cmp.Compare(score(a), score(b)) })
 }
 
 func score(r matchRow) int64 {

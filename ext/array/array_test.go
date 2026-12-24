@@ -334,3 +334,55 @@ func TestArray_ErrUnknownTokenSentinel(t *testing.T) {
 		t.Errorf("got %v, want error containing %q", err, array.ErrUnknownToken)
 	}
 }
+
+// A byte slice is one BLOB, as the package doc says, not a row per byte.
+func TestArray_ByteSliceIsOneBlob(t *testing.T) {
+	_, sc, conn := openDB(t)
+	ctx := context.Background()
+	var n int64
+	var b []byte
+	if err := sc.QueryRowContext(ctx, `SELECT count(*), value FROM array(?)`, sqlite.Pointer([]byte{1, 2, 3})).Scan(&n, &b); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 || string(b) != "\x01\x02\x03" {
+		t.Errorf("array(Pointer([]byte{1,2,3})) = %d rows, value %x; want 1 row, 010203", n, b)
+	}
+	if err := sc.QueryRowContext(ctx, `SELECT count(*), value FROM array(x'0a0b')`).Scan(&n, &b); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 || string(b) != "\x0a\x0b" {
+		t.Errorf("array(x'0a0b') = %d rows, value %x; want 1 row, 0a0b", n, b)
+	}
+	token, release := array.Bind(conn, []byte("xyz"))
+	defer release()
+	if err := sc.QueryRowContext(ctx, `SELECT count(*), value FROM array(?)`, token).Scan(&n, &b); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 || string(b) != "xyz" {
+		t.Errorf("Bind([]byte) = %d rows, value %q; want 1 row, xyz", n, b)
+	}
+}
+
+// A Bind token resolves only on the connection it was bound on, and tokens
+// aren't sequential, so SQL on another connection can't read the binding.
+func TestArray_BindTokenScopedToConn(t *testing.T) {
+	_, _, connA := openDB(t)
+	_, scB, _ := openDB(t)
+	token, release := array.Bind(connA, []string{"secret"})
+	defer release()
+	var v string
+	err := scB.QueryRowContext(context.Background(), `SELECT value FROM array(?)`, token).Scan(&v)
+	if err == nil || !strings.Contains(err.Error(), "unknown token") {
+		t.Fatalf("token from another connection: value %q, err %v; want an unknown-token error", v, err)
+	}
+	for _, guess := range []int64{1, 2, 3, token + 1} {
+		if err := scB.QueryRowContext(context.Background(), `SELECT value FROM array(?)`, guess).Scan(&v); err == nil {
+			t.Errorf("guessed token %d read %q", guess, v)
+		}
+	}
+	t2, release2 := array.Bind(connA, []string{"other"})
+	defer release2()
+	if t2 == token+1 || t2 <= 0 {
+		t.Errorf("tokens %d then %d: want random positive tokens", token, t2)
+	}
+}

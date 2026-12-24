@@ -32,6 +32,13 @@ Status legend:
 | bloom | on reconnect, a shadow row with an empty or NULL bit array (which divided by zero), no hash functions (every word looked present) or no row at all makes queries and inserts fail with an error, while `DROP TABLE` still works; `k`, given or default, is bounded to 1..1024 | `TestBloom_CorruptStorageRefused`, `TestBloom_HashCountBounded`, `TestBloom_DefaultHashCountBounded` |
 | csv | a header cell that is an SQL keyword (`order`, `group`, `check`, …) makes a valid quoted column (the DDL failed) | `TestCSV_KeywordHeaders` |
 | csv | `schema=` affinity comes from the declared type alone, never the column name; no type is BLOB affinity (text kept); only SQLite's numeric syntax converts, so `nan`, `Infinity`, `0x1p3` stay text; checked cell by cell against a real table with the same declaration | `TestCSV_AffinityMatchesSQLite` |
+| array | a `[]byte` (bound, `Pointer`-wrapped, or a BLOB literal) is one row holding the BLOB, not a row per byte | `TestArray_ByteSliceIsOneBlob` |
+| array | `Bind` tokens are random and resolve only on the connection passed to `Bind`; elsewhere they fail with `ErrUnknownToken` (they were sequential and readable from any connection) | `TestArray_BindTokenScopedToConn` |
+| closure | a REAL depth bound keeps every whole depth it admits (`depth < 2.5` reaches depth 2); the HIDDEN `root` column reads back the root (it was NULL) | `TestClosure_FractionalDepthAndRootColumn` |
+| fileio | `fsdir` names are relative to the root without eating a leading `.` (`.hidden` under root `.`), in both modes | `TestFsdir_RelativeNames` |
+| fileio | `fsdir` reads a file's contents only when `data` is selected (every file was loaded into memory during the walk) | `TestFsdir_DataReadLazily` |
+| fileio | `fsdir` on a root that can't be read is an error, not one row naming the root | `TestFsdir_MissingRootErrors` |
+| spellfix1 | `Vocab.Correct` returns every match within the distance bound, or `WithLimit` of them, by binding `top` (the vtab capped it at 20); raw SQL keeps the default of 20 unless `top` is set; `srchcnt` counts the candidates scored | `TestVocab_CorrectNotCappedAt20` |
 | bloom, spellfix1 | dropping the virtual table succeeds when its `<name>_storage` shadow table is already gone, on a fresh connection too (`Destroy` uses `DROP TABLE IF EXISTS`; bloom's reconnect no longer fails) | `TestDestroyWithoutStorage` (both packages), `TestBloom_DropWithoutStorage` |
 
 `array` supports two binding styles: transparent via `sqlite.Pointer(slice)` (preferred — the binding lasts one execution and is released when it ends, no caller cleanup needed) and explicit `array.Bind(c, slice) → token, release()` for long-lived bindings or int64-sentinel use cases.

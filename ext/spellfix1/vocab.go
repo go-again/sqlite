@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"gosqlite.org/internal/sqlid"
@@ -162,9 +163,11 @@ func WithMaxDistance(n int) CorrectOption {
 	return func(c *correctConfig) { c.maxDistance = n }
 }
 
-// WithLimit caps the number of returned matches (SQL LIMIT). Unset, the
-// query returns every match within the distance bound, ascending by
-// distance.
+// WithLimit caps the number of returned matches to the n best by score
+// (distance*1024 - rank), returned ascending by distance. Unset, the
+// query returns every match within the distance bound.
+// It binds the spellfix1 HIDDEN top column, which caps the vtab's own
+// result (20 rows when unset) where a SQL LIMIT can't raise it.
 func WithLimit(n int) CorrectOption {
 	return func(c *correctConfig) { c.limit = n }
 }
@@ -185,11 +188,15 @@ func (v *Vocab) CorrectSQL(term string, opts ...CorrectOption) (string, []any, e
 		b.WriteString(" AND scope = ?")
 		args = append(args, cfg.maxDistance)
 	}
-	b.WriteString(" ORDER BY distance ASC")
+	// top, not a SQL LIMIT, decides how many rows the vtab produces;
+	// without it the vtab stops at 20.
+	top := math.MaxInt32
 	if cfg.limit > 0 {
-		b.WriteString(" LIMIT ?")
-		args = append(args, cfg.limit)
+		top = cfg.limit
 	}
+	b.WriteString(" AND top = ?")
+	args = append(args, top)
+	b.WriteString(" ORDER BY distance ASC")
 	return b.String(), args, nil
 }
 

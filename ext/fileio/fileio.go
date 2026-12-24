@@ -15,14 +15,15 @@
 //   - lsmode(mode_int) → TEXT: the 10-character ls(1)-style rendering of
 //     a [io/fs.FileMode] integer (e.g. "drwxr-xr-x" for 0o20000000755).
 //
-//   - fsdir(root [, depth]) virtual table: recursively walks root.
-//     Columns:
+//   - fsdir(root [, depth]) virtual table: recursively walks root. A
+//     root that can't be read is an error. Columns:
 //
 //     name   TEXT     – path relative to root
 //     mode   INTEGER  – io/fs.FileMode bits
 //     mtime  INTEGER  – modification time, Unix nanoseconds
-//     data   BLOB     – file contents for regular files; symlink target
-//     for symlinks (os-backed only); NULL otherwise
+//     data   BLOB     – file contents for regular files, read only when
+//     the column is selected; symlink target for symlinks (os-backed
+//     only); NULL otherwise
 //     level  INTEGER  – walk depth (1 for direct children of root)
 //     path   HIDDEN   – initial-root constraint (required)
 //     depth  HIDDEN   – optional max depth constraint
@@ -89,8 +90,8 @@ func register(c *sqlite.Conn, fsys fs.FS) error {
 	errs := []error{
 		c.RegisterFunc(FuncReadFile, makeReadfile(fsys), false),
 		c.RegisterFunc(FuncLSMode, lsmode, true),
-		c.CreateEponymousModule(FSDirModuleName, func(_ *sqlite.Conn, _, _, _ string, _ []string) (sqlite.VTab, error) {
-			if err := c.DeclareVTab(`CREATE TABLE x(name TEXT, mode INTEGER, mtime INTEGER, data BLOB, level INTEGER, path HIDDEN, depth HIDDEN)`); err != nil {
+		c.CreateEponymousModule(FSDirModuleName, func(conn *sqlite.Conn, _, _, _ string, _ []string) (sqlite.VTab, error) {
+			if err := conn.DeclareVTab(`CREATE TABLE x(name TEXT, mode INTEGER, mtime INTEGER, data BLOB, level INTEGER, path HIDDEN, depth HIDDEN)`); err != nil {
 				return nil, err
 			}
 			return &fsdirTable{fsys: fsys}, nil
@@ -227,10 +228,10 @@ func (*fsdirTable) Disconnect() error { return nil }
 func (*fsdirTable) Destroy() error    { return nil }
 
 type fsdirEntry struct {
+	path    string // as walked, for reading the contents on demand
 	relName string
 	mode    fs.FileMode
 	mtime   int64
-	data    []byte
 	level   int
 	realErr error
 }
@@ -269,20 +270,24 @@ func (c *fsdirCursor) Filter(idxNum int, _ string, args []sqlite.Value) error {
 	c.row = 0
 	c.eof = false
 
+	// fs.FS paths use '/' regardless of OS; filepath.WalkDir uses
+	// the host separator. Pick the right one — counting both
+	// double-counts on POSIX where the two are identical.
+	sep := "/"
+	if c.fsys == nil {
+		sep = string(filepath.Separator)
+	}
 	walk := func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
-			c.entries = append(c.entries, fsdirEntry{relName: p, realErr: walkErr})
+			if p == root {
+				// Nothing to list: say so rather than return one row
+				// named after the root.
+				return fmt.Errorf("fsdir: %w", walkErr)
+			}
+			c.entries = append(c.entries, fsdirEntry{relName: relPath(root, p, sep), realErr: walkErr})
 			return nil
 		}
-		rel := strings.TrimPrefix(p, root)
-		// fs.FS paths use '/' regardless of OS; filepath.WalkDir uses
-		// the host separator. Pick the right one — counting both
-		// double-counts on POSIX where the two are identical.
-		sep := "/"
-		if c.fsys == nil {
-			sep = string(filepath.Separator)
-		}
-		rel = strings.TrimPrefix(rel, sep)
+		rel := relPath(root, p, sep)
 		level := 1 + strings.Count(rel, sep)
 		if rel == "" {
 			level = 0
@@ -293,29 +298,11 @@ func (c *fsdirCursor) Filter(idxNum int, _ string, args []sqlite.Value) error {
 			}
 			return nil
 		}
-		ent := fsdirEntry{relName: rel, level: level}
+		ent := fsdirEntry{path: p, relName: rel, level: level}
 		if d != nil {
-			info, ierr := d.Info()
-			if ierr == nil {
+			if info, ierr := d.Info(); ierr == nil {
 				ent.mode = info.Mode()
 				ent.mtime = info.ModTime().UnixNano()
-				if info.Mode().IsRegular() {
-					if c.fsys != nil {
-						b, rerr := fs.ReadFile(c.fsys, p)
-						if rerr == nil {
-							ent.data = b
-						}
-					} else {
-						b, rerr := os.ReadFile(p)
-						if rerr == nil {
-							ent.data = b
-						}
-					}
-				} else if info.Mode()&fs.ModeSymlink != 0 && c.fsys == nil {
-					if target, rerr := os.Readlink(p); rerr == nil {
-						ent.data = []byte(target)
-					}
-				}
 			}
 		}
 		c.entries = append(c.entries, ent)
@@ -356,16 +343,52 @@ func (c *fsdirCursor) Column(n int) (sqlite.Value, error) {
 	case colMtime:
 		return e.mtime, nil
 	case colData:
-		if e.data == nil {
-			return nil, nil
-		}
-		return e.data, nil
+		return c.data(e), nil
 	case colLevel:
 		return int64(e.level), nil
 	case colPath, colDepth:
 		return nil, nil
 	}
 	return nil, fmt.Errorf("fsdir: bad column index %d", n)
+}
+
+// data reads an entry's contents when the data column is asked for, not
+// during the walk, so listing a large tree doesn't load every file into
+// memory. A file that can't be read gives NULL, as does anything that is
+// neither a regular file nor, in the os-backed mode, a symlink.
+func (c *fsdirCursor) data(e *fsdirEntry) []byte {
+	switch {
+	case e.mode.IsRegular() && c.fsys != nil:
+		if b, err := fs.ReadFile(c.fsys, e.path); err == nil {
+			return b
+		}
+	case e.mode.IsRegular():
+		if b, err := os.ReadFile(e.path); err == nil {
+			return b
+		}
+	case e.mode&fs.ModeSymlink != 0 && c.fsys == nil:
+		if target, err := os.Readlink(e.path); err == nil {
+			return []byte(target)
+		}
+	}
+	return nil
+}
+
+// relPath returns walked path p relative to root, "" for the root itself.
+// Walked paths below root are root+sep+rest, except that a walk of "."
+// yields bare names; cutting root as a plain string prefix took the dot
+// off ".hidden".
+func relPath(root, p, sep string) string {
+	switch {
+	case p == root:
+		return ""
+	case root == ".":
+		return p
+	case strings.HasSuffix(root, sep):
+		// A filesystem root ("/") already ends in the separator.
+		return strings.TrimPrefix(p, root)
+	}
+	return strings.TrimPrefix(p, root+sep)
 }
 
 func (c *fsdirCursor) Rowid() (int64, error) { return int64(c.row), nil }
