@@ -141,7 +141,8 @@ func goToDriverValue(v reflect.Value) driver.Value {
 		return goToDriverValue(v.Elem())
 	case reflect.Struct:
 		if v.Type() == timeType {
-			return v.Interface().(time.Time).Unix()
+			// Stored as a bound time.Time is (see functionReturnValue).
+			return v.Interface().(time.Time)
 		}
 	}
 	return v.Interface()

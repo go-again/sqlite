@@ -126,6 +126,16 @@ A call's context ends not just a running statement (via `sqlite3_interrupt`) but
 | `(*Conn).CollationNeeded` | `sqlite3_collation_needed` | fires when a statement references an undefined collation; handler defines it on demand (typically via `RegisterCollation`) | `TestCollationNeeded_Custom` |
 | `(*Conn).AnyCollationNeeded` | (built on the above) | defines every unknown collation as byte-wise/BINARY so foreign schemas open/ATTACH/restore without "no such collation sequence" | `TestCollationNeeded_AnyFakesBinary`, `TestCollationNeeded_DrainOnClose` |
 
+## Reflective UDF registration — [`compat_register.go`](../../compat_register.go), [`windows.go`](../../windows.go)
+
+| Behavior | Mechanism | Test |
+|---|---|---|
+| An error a `RegisterAggregator` `Step` returns | fails the query; a Step returning anything but nothing or an error is refused at registration | `TestRegisterAggregator_StepError`, `TestRegisterAggregator_StepSignature` |
+| `RegisterAggregator` constructor returning an interface, or `(State, error)` | methods are called bound to the instance, so an interface's receiver-less method types work; the constructor's error fails the query, a nil state is an error | `TestRegisterAggregator_InterfaceAndErrorConstructors` |
+| `RegisterAggregator` aggregate over a window | frames starting at UNBOUNDED PRECEDING, and frames of an OVER clause with EXCLUDE (which SQLite steps afresh), work; any other sliding frame fails with an error naming `RegisterWindowFunction` (SQLite refuses an aggregate without an inverse in any OVER clause, and never recomputes a frame for an inverse that fails) | `TestRegisterAggregator_SlidingWindow`, `TestRegisterAggregator_WindowUnboundedStart` |
+| The C copy of a function or collation name | freed once SQLite has copied it (`withCName`), not kept per registration per connection | `TestReflectiveRegistrationFreesName` |
+| A `time.Time` a function returns (`RegisterFunc`, `RegisterFunction`, a vtab column) | stored as a bound `time.Time` is: an integer under `_time_integer_format`, otherwise text in `_time_format` | `TestFunctionTimeResult` |
+
 ## UDF function-context substrate — [`function_context.go`](../../function_context.go)
 
 Methods on `*FunctionContext` (the value passed to scalar / aggregate / window callbacks).

@@ -847,21 +847,26 @@ func functionReturnValue(tls *libc.TLS, ctx uintptr, res driver.Value) error {
 	case bool:
 		sqlite3.Xsqlite3_result_int(tls, ctx, libc.Bool32(resTyped))
 	case time.Time:
-		// Honor the owning conn's integer time format if one is set; the
-		// UDF return path otherwise defaults to Unix() seconds, matching
-		// the bind-side default at conn.bind(time.Time).
-		v := resTyped.Unix()
-		if c := connForDB(sqlite3.Xsqlite3_context_db_handle(tls, ctx)); c != nil {
-			switch c.integerTimeFormat {
-			case "unix_milli":
-				v = resTyped.UnixMilli()
-			case "unix_micro":
-				v = resTyped.UnixMicro()
-			case "unix_nano":
-				v = resTyped.UnixNano()
-			}
+		// Stored as conn.bind stores a bound time.Time, so a function's
+		// result reads back as a bound value does: an integer under the
+		// connection's _time_integer_format, otherwise text in its
+		// _time_format.
+		c := connForDB(sqlite3.Xsqlite3_context_db_handle(tls, ctx))
+		if c == nil {
+			c = &conn{} // the default format
 		}
-		sqlite3.Xsqlite3_result_int64(tls, ctx, v)
+		switch c.integerTimeFormat {
+		case "unix":
+			sqlite3.Xsqlite3_result_int64(tls, ctx, resTyped.Unix())
+		case "unix_milli":
+			sqlite3.Xsqlite3_result_int64(tls, ctx, resTyped.UnixMilli())
+		case "unix_micro":
+			sqlite3.Xsqlite3_result_int64(tls, ctx, resTyped.UnixMicro())
+		case "unix_nano":
+			sqlite3.Xsqlite3_result_int64(tls, ctx, resTyped.UnixNano())
+		default:
+			return functionReturnValue(tls, ctx, c.formatTime(resTyped))
+		}
 	case string:
 		// A result longer than int32 max wraps negative when cast for
 		// sqlite3_result_text; report it as too-big rather than corrupt.

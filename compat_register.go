@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"reflect"
 	"sync"
@@ -18,7 +19,9 @@ import (
 // int*, uint*, float64, bool, string, []byte, time.Time, and any (which
 // receives the value as the corresponding Go type from the SQLite value).
 // The function may return a single value, or (value, error). The last
-// argument may be variadic.
+// argument may be variadic. A time.Time result is stored as a bound
+// time.Time is: an integer under the connection's _time_integer_format,
+// otherwise text in its _time_format.
 //
 // Setting pure=true marks the function as deterministic (SQLITE_DETERMINISTIC),
 // allowing SQLite to use it inside indexes and to fold its result for repeated
@@ -38,10 +41,20 @@ func (c *Conn) RegisterFunc(name string, impl any, pure bool) error {
 // aggregate function for this connection only.
 //
 // Mattn-compatibility API: the impl argument must be a function that returns a
-// new instance of an aggregate type. Each invocation of the aggregate at SQL
-// query time creates one instance via impl(), then calls its Step(...) for each
-// row and its Done() at the end. Step's argument types follow the same rules
-// as RegisterFunc; Done returns the aggregate value, optionally with an error.
+// new instance of an aggregate type — a concrete type or an interface — and
+// optionally an error, which fails the query. Each invocation of the aggregate
+// at SQL query time creates one instance via impl(), then calls its Step(...)
+// for each row and its Done() at the end. Step's argument types follow the
+// same rules as RegisterFunc; it returns nothing or an error, which fails the
+// query. Done returns the aggregate value, optionally with an error.
+//
+// The aggregate also works as a window function (with an OVER clause) whose
+// frame starts at UNBOUNDED PRECEDING, the default frame included, and in any
+// frame of an OVER clause with an EXCLUDE clause, which SQLite evaluates by
+// stepping each frame afresh. Any other frame whose start moves (ROWS BETWEEN
+// 1 PRECEDING AND CURRENT ROW, say) needs a row's contribution removed, which
+// Step and Done cannot express, so such a query fails; use
+// [Conn.RegisterWindowFunction] for those.
 //
 // Setting pure=true marks the aggregate as deterministic.
 func (c *Conn) RegisterAggregator(name string, impl any, pure bool) error {
@@ -58,37 +71,56 @@ func (c *Conn) RegisterAggregator(name string, impl any, pure bool) error {
 //
 // Mattn-compatibility API equivalent to SQLiteConn.RegisterCollation.
 func (c *Conn) RegisterCollation(name string, cmp func(a, b string) int) error {
+	return c.withCName(name, func(cName uintptr) error {
+		xCollations.mu.Lock()
+		id := xCollations.ids.next()
+		xCollations.m[id] = cmp
+		xCollations.mu.Unlock()
+
+		coll := &collation{
+			zName: cName,
+			pApp:  id,
+			enc:   sqlite3.SQLITE_UTF8,
+		}
+		if err := c.createCollationInternal(coll); err != nil {
+			xCollations.mu.Lock()
+			delete(xCollations.m, id)
+			xCollations.ids.reclaim(id)
+			xCollations.mu.Unlock()
+			return err
+		}
+		c.collIDs = append(c.collIDs, id)
+		return nil
+	})
+}
+
+// cNameFreed, set by a test, is called each time withCName frees a name.
+var cNameFreed func()
+
+// withCName calls register with a C copy of name, which it frees when
+// register returns: SQLite copies the name of a function or collation it
+// creates, so the copy is needed only for the call.
+func (c *conn) withCName(name string, register func(cName uintptr) error) error {
 	cName, err := libc.CString(name)
 	if err != nil {
 		return err
 	}
-	xCollations.mu.Lock()
-	id := xCollations.ids.next()
-	xCollations.m[id] = cmp
-	xCollations.mu.Unlock()
-
-	coll := &collation{
-		zName: cName,
-		pApp:  id,
-		enc:   sqlite3.SQLITE_UTF8,
-	}
-	if err := c.createCollationInternal(coll); err != nil {
+	defer func() {
 		libc.Xfree(c.tls, cName)
-		xCollations.mu.Lock()
-		delete(xCollations.m, id)
-		xCollations.ids.reclaim(id)
-		xCollations.mu.Unlock()
-		return err
-	}
-	c.collIDs = append(c.collIDs, id)
-	return nil
+		if cNameFreed != nil {
+			cNameFreed()
+		}
+	}()
+	return register(cName)
 }
 
 func (c *conn) registerScalarFunction(name string, nArg int32, pure bool, fn func(*FunctionContext, []driver.Value) (driver.Value, error)) error {
-	cName, err := libc.CString(name)
-	if err != nil {
-		return err
-	}
+	return c.withCName(name, func(cName uintptr) error {
+		return c.registerScalarFunctionNamed(cName, nArg, pure, fn)
+	})
+}
+
+func (c *conn) registerScalarFunctionNamed(cName uintptr, nArg int32, pure bool, fn func(*FunctionContext, []driver.Value) (driver.Value, error)) error {
 	enc := int32(sqlite3.SQLITE_UTF8)
 	if pure {
 		enc |= sqlite3.SQLITE_DETERMINISTIC
@@ -106,7 +138,6 @@ func (c *conn) registerScalarFunction(name string, nArg int32, pure bool, fn fun
 		pApp:      id,
 	}
 	if err := c.createFunctionInternal(udf); err != nil {
-		libc.Xfree(c.tls, cName)
 		xFuncs.mu.Lock()
 		delete(xFuncs.m, id)
 		xFuncs.ids.reclaim(id)
@@ -117,11 +148,16 @@ func (c *conn) registerScalarFunction(name string, nArg int32, pure bool, fn fun
 	return nil
 }
 
+// registerAggregateFunction registers factory's aggregate as name, with an
+// inverse (xValue and xInverse): SQLite accepts an aggregate in an OVER clause
+// only then, and it moves a sliding frame by calling WindowInverse.
 func (c *conn) registerAggregateFunction(name string, nArg int32, pure bool, factory func(FunctionContext) (AggregateFunction, error)) error {
-	cName, err := libc.CString(name)
-	if err != nil {
-		return err
-	}
+	return c.withCName(name, func(cName uintptr) error {
+		return c.registerAggregateFunctionNamed(cName, nArg, pure, factory)
+	})
+}
+
+func (c *conn) registerAggregateFunctionNamed(cName uintptr, nArg int32, pure bool, factory func(FunctionContext) (AggregateFunction, error)) error {
 	enc := int32(sqlite3.SQLITE_UTF8)
 	if pure {
 		enc |= sqlite3.SQLITE_DETERMINISTIC
@@ -139,7 +175,6 @@ func (c *conn) registerAggregateFunction(name string, nArg int32, pure bool, fac
 		pApp:      id,
 	}
 	if err := c.createFunctionInternal(udf); err != nil {
-		libc.Xfree(c.tls, cName)
 		xAggregateFactories.mu.Lock()
 		delete(xAggregateFactories.m, id)
 		xAggregateFactories.ids.reclaim(id)
@@ -250,8 +285,10 @@ func reflectScalar(impl any) (func(*FunctionContext, []driver.Value) (driver.Val
 			}
 		}
 		out := v.Call(callArgs)
-		if nout == 2 && !out[1].IsNil() {
-			return nil, out[1].Interface().(error)
+		if nout == 2 {
+			if err := resultErr(out[1]); err != nil {
+				return nil, err
+			}
 		}
 		return goToDriverValue(out[0]), nil
 	}
@@ -259,16 +296,17 @@ func reflectScalar(impl any) (func(*FunctionContext, []driver.Value) (driver.Val
 	return scalar, nArg, nil
 }
 
-// reflectAggregator validates that impl is `func() X` where X has a Step and
-// Done method. It returns an AggregateFunction factory that wraps each instance.
+// reflectAggregator validates that impl is `func() X` or `func() (X, error)`
+// where X — a concrete type or an interface — has a Step and a Done method.
+// It returns an AggregateFunction factory that wraps each instance.
 func reflectAggregator(impl any) (func(FunctionContext) (AggregateFunction, error), int32, error) {
 	v := reflect.ValueOf(impl)
-	t := v.Type()
-	if t.Kind() != reflect.Func {
+	if !v.IsValid() || v.Kind() != reflect.Func || v.IsNil() {
 		return nil, 0, fmt.Errorf("impl must be a function returning the aggregate state, got %T", impl)
 	}
-	if t.NumIn() != 0 || t.NumOut() != 1 {
-		return nil, 0, fmt.Errorf("aggregate factory must be func() State")
+	t := v.Type()
+	if t.NumIn() != 0 || t.NumOut() < 1 || t.NumOut() > 2 || (t.NumOut() == 2 && !t.Out(1).Implements(errType)) {
+		return nil, 0, fmt.Errorf("aggregate factory must be func() State or func() (State, error)")
 	}
 	stateT := t.Out(0)
 	stepM, ok := stateT.MethodByName("Step")
@@ -279,10 +317,15 @@ func reflectAggregator(impl any) (func(FunctionContext) (AggregateFunction, erro
 	if !ok {
 		return nil, 0, fmt.Errorf("aggregate state type %v has no Done method", stateT)
 	}
+	// A method of a concrete type has the receiver as its first In; one of
+	// an interface has none.
+	recv := 1
+	if stateT.Kind() == reflect.Interface {
+		recv = 0
+	}
 
-	// Step: func(state, args...) — receiver counts as first In.
 	stepT := stepM.Type
-	stepIn := stepT.NumIn() - 1 // exclude receiver
+	stepIn := stepT.NumIn() - recv
 	stepVariadic := stepT.IsVariadic()
 	nArg := int32(stepIn)
 	if stepVariadic {
@@ -290,7 +333,7 @@ func reflectAggregator(impl any) (func(FunctionContext) (AggregateFunction, erro
 	}
 	stepConv := make([]func(driver.Value) (reflect.Value, error), stepIn)
 	for i := range stepIn {
-		argT := stepT.In(i + 1) // skip receiver
+		argT := stepT.In(i + recv)
 		if stepVariadic && i == stepIn-1 {
 			argT = argT.Elem()
 		}
@@ -300,10 +343,15 @@ func reflectAggregator(impl any) (func(FunctionContext) (AggregateFunction, erro
 		}
 		stepConv[i] = conv
 	}
+	// Step returns nothing or an error, as with mattn/go-sqlite3.
+	stepOut := stepT.NumOut()
+	if stepOut > 1 || (stepOut == 1 && !stepT.Out(0).Implements(errType)) {
+		return nil, 0, fmt.Errorf("aggregate Step must return nothing or error")
+	}
 
 	// Done: must return (T) or (T, error).
 	doneT := doneM.Type
-	if doneT.NumIn() != 1 { // receiver only
+	if doneT.NumIn() != recv {
 		return nil, 0, fmt.Errorf("aggregate Done method must take no arguments")
 	}
 	doneOut := doneT.NumOut()
@@ -315,33 +363,42 @@ func reflectAggregator(impl any) (func(FunctionContext) (AggregateFunction, erro
 	}
 
 	factory := func(_ FunctionContext) (AggregateFunction, error) {
-		state := v.Call(nil)[0]
+		out := v.Call(nil)
+		if len(out) == 2 {
+			if err := resultErr(out[1]); err != nil {
+				return nil, err
+			}
+		}
+		state := out[0]
+		if (state.Kind() == reflect.Interface || state.Kind() == reflect.Pointer) && state.IsNil() {
+			return nil, fmt.Errorf("aggregate factory returned a nil %v", stateT)
+		}
 		return &reflectAggregate{
-			state:        state,
-			stepM:        stepM.Func,
-			doneM:        doneM.Func,
+			stepFn:       state.Method(stepM.Index),
+			doneFn:       state.Method(doneM.Index),
 			stepConv:     stepConv,
 			stepVariadic: stepVariadic,
 			stepFixed:    stepIn,
+			stepErr:      stepOut == 1,
 			doneOut:      doneOut,
 		}, nil
 	}
 	return factory, nArg, nil
 }
 
+// reflectAggregate is an instance of a RegisterAggregator aggregate.
 type reflectAggregate struct {
-	state        reflect.Value
-	stepM        reflect.Value
-	doneM        reflect.Value
+	stepFn       reflect.Value // the state's Step, bound to it
+	doneFn       reflect.Value // the state's Done, bound to it
 	stepConv     []func(driver.Value) (reflect.Value, error)
 	stepVariadic bool
 	stepFixed    int
+	stepErr      bool // Step returns an error
 	doneOut      int
 }
 
 func (r *reflectAggregate) Step(ctx *FunctionContext, rowArgs []driver.Value) error {
-	args := make([]reflect.Value, 0, 1+len(rowArgs))
-	args = append(args, r.state)
+	args := make([]reflect.Value, 0, len(rowArgs))
 	if r.stepVariadic {
 		fixed := r.stepFixed - 1
 		if len(rowArgs) < fixed {
@@ -374,20 +431,27 @@ func (r *reflectAggregate) Step(ctx *FunctionContext, rowArgs []driver.Value) er
 			args = append(args, rv)
 		}
 	}
-	r.stepM.Call(args)
+	out := r.stepFn.Call(args)
+	if r.stepErr {
+		return resultErr(out[0])
+	}
 	return nil
 }
 
+// WindowInverse fails: a Step/Done aggregate cannot remove a row. SQLite calls
+// it only when a window frame's start moves (and the OVER clause has no
+// EXCLUDE clause), and an aggregate registered without an inverse could not
+// be used in an OVER clause at all.
 func (r *reflectAggregate) WindowInverse(ctx *FunctionContext, rowArgs []driver.Value) error {
-	// Default reflective aggregates don't support window inverse; SQLite will
-	// fall back to recomputation.
-	return fmt.Errorf("aggregate does not support window inverse")
+	return errors.New("sqlite: a RegisterAggregator aggregate cannot remove a row, so it supports only window frames that start at UNBOUNDED PRECEDING; use RegisterWindowFunction for a sliding frame")
 }
 
 func (r *reflectAggregate) WindowValue(ctx *FunctionContext) (driver.Value, error) {
-	out := r.doneM.Call([]reflect.Value{r.state})
-	if r.doneOut == 2 && !out[1].IsNil() {
-		return nil, out[1].Interface().(error)
+	out := r.doneFn.Call(nil)
+	if r.doneOut == 2 {
+		if err := resultErr(out[1]); err != nil {
+			return nil, err
+		}
 	}
 	return goToDriverValue(out[0]), nil
 }
@@ -396,4 +460,17 @@ func (r *reflectAggregate) Final(ctx *FunctionContext) {
 	// No-op: WindowValue is responsible for returning the result. SQLite calls
 	// Final after WindowValue to release per-aggregate resources; reflective
 	// aggregates have nothing to release.
+}
+
+// resultErr returns v, a result of a type that implements error, as an error:
+// nil only for a nil value of a nillable result type (a nil error, or a nil
+// *E declared as *E); a struct or string error type is always an error.
+func resultErr(v reflect.Value) error {
+	switch v.Kind() {
+	case reflect.Interface, reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		if v.IsNil() {
+			return nil
+		}
+	}
+	return v.Interface().(error)
 }

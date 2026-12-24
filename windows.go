@@ -22,9 +22,13 @@ import (
 // Final when present. Implementations without resources to release
 // can omit it.
 //
-// For a non-window aggregate, implement Inverse as a no-op (or return
-// an error if the function is genuinely non-invertible — SQLite will
-// then fall back to whole-frame recomputation in some plans).
+// SQLite calls Inverse whenever a frame's start moves forward (any frame
+// other than one starting at UNBOUNDED PRECEDING) unless the OVER clause has
+// an EXCLUDE clause, for which it steps each frame afresh and never calls
+// Inverse. An error Inverse returns fails the query: SQLite does not fall
+// back to recomputing the frame. An accumulator that cannot remove a row's
+// contribution works only in frames starting at UNBOUNDED PRECEDING, in
+// EXCLUDE frames, and outside OVER.
 type WindowAccumulator interface {
 	// Step incorporates one row's args into the accumulator.
 	Step(ctx *FunctionContext, args []driver.Value) error
