@@ -70,8 +70,11 @@
 // [WithFilter] AND's a custom WHERE conjunct onto the MATCH clause.
 // Same trust contract as [gorm.DB.Where] — the fragment is interpolated
 // as-is; pass literals through args. Use it for per-tenant gating,
-// rowid sub-selection, or any other column-level filter on the vec0
-// table.
+// rowid sub-selection, or any other filter on the vec0 table's metadata
+// and partition columns. vec0 applies it during the search, so the k
+// results are the k nearest rows that pass; a predicate it can't apply
+// there makes the query fail rather than filter afterwards. WithFilter
+// lists what it accepts.
 //
 // # Custom projection / JOIN
 //
@@ -84,12 +87,19 @@
 //	sql, args, _ := tbl.KNNSQL(query, 10,
 //	    vec.WithSelect("items.id, items.title"),
 //	    vec.WithJoin("JOIN items ON items.id = items_vec.rowid"),
-//	    vec.WithFilter("items.tenant = ?", "acme"),
+//	    vec.WithFilter("items_vec.tenant = ?", "acme"), // a vec0 partition column
 //	)
 //	rows, _ := db.QueryContext(ctx, sql, args...)
 //
 // [Table.KNN] / [Table.KNNSlice] reject WithSelect / WithJoin because
-// they change the row shape the typed scanner expects.
+// they change the row shape the typed scanner expects, and WithOrderBy
+// because vec0 orders a direct scan by distance only.
+//
+// vec0 picks its k nearest rows before the join. A filter on a vec0
+// metadata or partition column, like tenant above, is part of that pick;
+// a filter on the joined table (items.tenant) only narrows the k rows
+// picked, so it can return fewer than k, or none. Keep the values you
+// filter on in vec0 columns.
 //
 // Note: when a JOIN is in play, KNNSQL emits `k = N` as a literal
 // alongside the MATCH conjunct rather than relying on `LIMIT N`.

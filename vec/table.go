@@ -411,7 +411,8 @@ type Neighbor struct {
 //
 // Optional QueryOptions filter the result set. WithFilter appends a
 // custom WHERE conjunct (e.g. "rowid IN (1, 2, 3)" to restrict to known
-// IDs); see [WithFilter] for details.
+// IDs); see [WithFilter] for details. WithSelect, WithJoin and WithOrderBy
+// are refused: they need [Table.KNNSQL].
 //
 // The yielded error is always nil except for the final iteration after a
 // row-scan failure, where it carries the scan error and the Neighbor is
@@ -423,10 +424,8 @@ func (t *Table) KNN(ctx context.Context, query []float32, k int, opts ...QueryOp
 		opt(cfg)
 	}
 	return func(yield func(Neighbor, error) bool) {
-		if cfg.selectExtra != "" || cfg.joinClause != "" {
-			yield(Neighbor{}, errors.New(
-				"vec.KNN: WithSelect / WithJoin change the row shape; use Table.KNNSQL "+
-					"with db.QueryContext (or gorm db.Raw(...).Scan) to consume custom projections"))
+		if err := cfg.checkDirect("vec.KNN", "Table.KNNSQL"); err != nil {
+			yield(Neighbor{}, err)
 			return
 		}
 		sql, args, err := t.buildKNNSQL(query, k, cfg)
@@ -462,7 +461,7 @@ func (t *Table) KNN(ctx context.Context, query []float32, k int, opts ...QueryOp
 
 // KNNSlice is a convenience wrapper that collects the first k matches into a
 // slice. Use it when you don't need streaming behavior. Accepts the same
-// QueryOptions as KNN; WithSelect / WithJoin are not honored (use
+// QueryOptions as KNN; WithSelect / WithJoin / WithOrderBy are refused (use
 // [Table.KNNSQL] instead).
 func (t *Table) KNNSlice(ctx context.Context, query []float32, k int, opts ...QueryOption) ([]Neighbor, error) {
 	// Cap the initial slice capacity so a caller passing a pathological
@@ -492,15 +491,24 @@ func (t *Table) KNNSlice(ctx context.Context, query []float32, k int, opts ...Qu
 // "args in the order they appear in the SQL"). The vector encoding
 // matches the Table's configured Encoding.
 //
-// Example with [WithJoin] + [WithSelect]:
+// Example with [WithJoin] + [WithSelect], for a table created with a
+// tenant partition column:
 //
 //	sql, args, err := tbl.KNNSQL(query, 10,
 //	    vec.WithSelect("items.id, items.title"),
 //	    vec.WithJoin("JOIN items ON items.id = items_vec.rowid"),
-//	    vec.WithFilter("items.tenant = ?", "acme"),
+//	    vec.WithFilter("items_vec.tenant = ?", "acme"),
 //	)
 //	if err != nil { return err }
 //	rows, _ := db.QueryContext(ctx, sql, args...)
+//
+// With a join, vec0 first picks the k rows nearest the query, and only those
+// are joined. A filter on a vec0 metadata or partition column, like tenant
+// above, is part of that pick, so the result is the k nearest acme rows. A
+// filter on the joined table, such as "items.tenant = ?", is applied
+// afterwards, to those k rows: if acme's rows aren't among the nearest k
+// overall, it returns fewer rows, or none. Keep the values you filter on in
+// metadata or partition columns (see [Column]).
 //
 // k=0 returns an empty SQL string and no args; callers should
 // short-circuit. Negative k is treated the same.

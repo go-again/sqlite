@@ -90,3 +90,48 @@ func TestQuery_WithFilter_InvalidSQLSurfaces(t *testing.T) {
 		t.Errorf("expected error from malformed WithFilter SQL")
 	}
 }
+
+// TestQuery_WithFilterAcceptedPredicates pins the list in the WithFilter doc:
+// the predicates vec0 applies during the search run, and the rest fail with an
+// error rather than filtering after the top-k. The doc's old example, a range
+// on rowid, is among the refused ones.
+func TestQuery_WithFilterAcceptedPredicates(t *testing.T) {
+	ctx := context.Background()
+	db := openDB(t)
+	tbl, err := vec.Create(ctx, db, "docs", 2, vec.Options{Columns: []vec.Column{
+		{Name: "tenant", Type: "text", Kind: vec.Metadata},
+		{Name: "n", Type: "integer", Kind: vec.Metadata},
+		{Name: "flag", Type: "boolean", Kind: vec.Metadata},
+		{Name: "cat", Type: "integer", Kind: vec.Partition},
+		{Name: "note", Type: "text", Kind: vec.Auxiliary},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 6 {
+		row := vec.Row{Rowid: int64(i + 1), Embedding: []float32{float32(i), 0},
+			Values: map[string]any{"tenant": []string{"x", "y"}[i%2], "n": i, "flag": i % 2, "cat": i % 3, "note": "p"}}
+		if err := tbl.InsertRow(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{
+		"tenant = 'y'", "tenant != 'x'", "n < 3", "n <= 3", "n > 1", "n >= 1",
+		"tenant IN ('x', 'y')", "n IN (1, 2)",
+		"cat = 1", "cat != 1", "cat < 2", "cat <= 1", "cat > 0", "cat >= 1",
+		"flag = 1", "flag != 1", "n BETWEEN 1 AND 3", "tenant = 'x' OR tenant = 'y'",
+		"rowid IN (2, 5)", "tenant = 'x' AND cat = 0",
+	} {
+		got, err := tbl.KNNSlice(ctx, []float32{0, 0}, 2, vec.WithFilter(f))
+		if err != nil {
+			t.Errorf("accepted predicate %q: %v", f, err)
+		} else if len(got) == 0 {
+			t.Errorf("accepted predicate %q: no rows", f)
+		}
+	}
+	for _, f := range []string{"rowid > 1", "rowid = 2", "rowid IN (2)", "tenant LIKE 'x'", "tenant IS NULL", "note = 'p'", "cat IN (0, 1)", "flag < 1", "flag > 0"} {
+		if got, err := tbl.KNNSlice(ctx, []float32{0, 0}, 2, vec.WithFilter(f)); err == nil {
+			t.Errorf("refused predicate %q: got %v, want an error", f, got)
+		}
+	}
+}

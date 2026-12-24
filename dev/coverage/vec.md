@@ -55,15 +55,17 @@ The core construct. `CREATE VIRTUAL TABLE name USING vec0(...)`.
 
 ### KNN query
 
-| Form | Status | Test |
-|---|---|---|
+| Form | Status | Test | Notes |
+|---|---|---|---|
 | `... WHERE embedding MATCH ? ORDER BY distance LIMIT N` | ✓ typed | `TestTyped_CreateInsertKNN_JSON` (asserts exact rowids + distances against the upstream sample fixture) |
 | `... WHERE k = ?` (alternate cap syntax) | ✓ raw | `TestRaw_KNN_KEqualsForm` | sqlite-vec accepts both forms. We always emit `LIMIT N` inlined as a literal. |
 | Streaming iterator (`iter.Seq2[Neighbor, error]`) | ✓ typed | `TestTyped_KNN_StreamingIteratorBreak` (asserts early-break cleanup) |
 | Slice form (`KNNSlice`) | ✓ typed | `TestTyped_CreateInsertKNN_JSON` |
-| Filtered KNN via `WithFilter(sql, args...)` | ✓ typed | `TestQuery_WithFilter_RestrictsToRowidSubset`, `TestQuery_WithFilter_EmptyResult`, `TestQuery_WithFilter_InvalidSQLSurfaces` |
-| Filter on aux / metadata / partition columns | ✓ raw | `TestRaw_AuxColumn`, `TestRaw_MetadataColumn_FilteredKNN`, `TestRaw_PartitionKey` | Each variant exercised via raw SQL. Reachable through `WithFilter(...)` once you declare the columns. |
-| Custom projection / JOIN via `WithSelect` / `WithJoin` / `WithOrderBy` | ✓ typed | `TestKNNSQL_WithSelectJoinFilter`, `TestKNNSQL_WithOrderBy`, `TestKNN_RejectsWithSelect`, `TestKNN_RejectsWithJoin` | `KNN` / `KNNSlice` reject these (row-shape mismatch); use `KNNSQL`. |
+| Filtered KNN via `WithFilter(sql, args...)` | ✓ typed | `TestQuery_WithFilter_RestrictsToRowidSubset`, `TestQuery_WithFilter_EmptyResult`, `TestQuery_WithFilter_InvalidSQLSurfaces`, `TestQuery_WithFilterAcceptedPredicates` | vec0 applies the filter during the search: comparisons on integer/float/text metadata and on partition columns, only `=`/`!=` on boolean metadata, IN on text/integer metadata, rowid IN with two or more values. Anything else fails with an error; it is never applied after the top-k on a direct scan. |
+| Filter on a `KeyedTable` key column | ✓ typed | `TestKeyed_FilterAppliedBeforeTopK`, `TestKeyed_CustomColumnFilterAndExists` | Emitted with LIMIT, not `k =`, so it narrows the search (it used to drop rows after the top-k). `id IN (a, b)` works; `id = ?` is refused. On a string key, an IN list naming a missing key matches nothing (sqlite-vec quirk). |
+| Filter on metadata / partition columns | ✓ raw | `TestRaw_MetadataColumn_FilteredKNN`, `TestRaw_PartitionKey` | Each variant exercised via raw SQL. Reachable through `WithFilter(...)` once you declare the columns. Auxiliary columns can't be filtered: vec0 refuses any predicate on them (`TestQuery_WithFilterAcceptedPredicates`). |
+| Custom projection / JOIN via `WithSelect` / `WithJoin` / `WithOrderBy` | ✓ typed | `TestKNNSQL_WithSelectJoinFilter`, `TestKNNSQL_WithOrderBy`, `TestKNN_RejectsWithSelect`, `TestKNN_RejectsWithJoin`, `TestKNN_RejectsWithOrderBy` | `KNN` / `KNNSlice` reject these (row shape; vec0 orders a direct scan by distance only); use `KNNSQL`. `WithOrderBy` works over a join. |
+| Filter under a join | ✓ typed | `TestKNNSQL_JoinFilterOnPartitionColumn` | vec0 picks its k nearest before the join: a filter on a vec0 partition/metadata column narrows the search, one on the joined table only narrows those k rows (fewer, or none). |
 | `KNNSQL` returns `(sql, args, err)` for the caller to execute | ✓ typed | `TestKNNSQL_BasicShape` |
 
 ### Wire encoding

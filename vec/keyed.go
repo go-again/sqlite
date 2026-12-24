@@ -217,17 +217,18 @@ type KeyedNeighbor[K Key] struct {
 }
 
 // KNN issues a k-nearest-neighbor query, yielding results in ascending-distance
-// order. Accepts the same [QueryOption]s as [Table.KNN] (WithFilter, …);
-// WithSelect / WithJoin require [KeyedTable.KNNSQL].
+// order. Accepts the same [QueryOption]s as [Table.KNN]: a [WithFilter]
+// predicate on the key column must be one vec0 applies during the search,
+// such as "id IN (?, ?)" with two or more keys; see WithFilter. WithSelect /
+// WithJoin / WithOrderBy require [KeyedTable.KNNSQL].
 func (t *KeyedTable[K]) KNN(ctx context.Context, query []float32, k int, opts ...QueryOption) iter.Seq2[KeyedNeighbor[K], error] {
 	cfg := &queryConfig{}
 	for _, opt := range opts {
 		opt(cfg)
 	}
 	return func(yield func(KeyedNeighbor[K], error) bool) {
-		if cfg.selectExtra != "" || cfg.joinClause != "" {
-			yield(KeyedNeighbor[K]{}, errors.New(
-				"vec.KNN: WithSelect / WithJoin change the row shape; use KeyedTable.KNNSQL with db.QueryContext"))
+		if err := cfg.checkDirect("vec.KNN", "KeyedTable.KNNSQL"); err != nil {
+			yield(KeyedNeighbor[K]{}, err)
 			return
 		}
 		q, args, err := t.buildKNNSQL(query, k, cfg)
@@ -307,13 +308,14 @@ func (t *KeyedTable[K]) buildKNNSQL(query []float32, k int, cfg *queryConfig) (s
 	b.WriteString(quote(t.embedding))
 	b.WriteString(" MATCH ")
 	b.WriteString(t.encoding.Placeholder())
-	// k = N is needed whenever there's a JOIN (LIMIT lands on the post-join
-	// result) OR an additional WHERE predicate: vec0 cannot extract a LIMIT as
-	// the KNN k through a non-MATCH constraint such as a key-column equality
-	// ("A LIMIT or 'k = ?' constraint is required"). A bare scan uses LIMIT.
+	// k = N only with a JOIN, as in Table.buildKNNSQL. A filter goes with
+	// LIMIT, never with k =: SQLite hands the LIMIT to vec0 only when vec0
+	// takes every WHERE constraint, so a predicate vec0 can't apply during the
+	// search (a key equality, say) makes it refuse the query, where k = N would
+	// run it and apply the predicate to the k nearest rows afterwards, silently
+	// dropping matches that weren't among them.
 	hasJoin := cfg.joinClause != ""
-	useK := hasJoin || cfg.whereSQL != ""
-	if useK {
+	if hasJoin {
 		fmt.Fprintf(&b, " AND k = %d", k)
 	}
 	emitWhereArgs := false
@@ -329,11 +331,9 @@ func (t *KeyedTable[K]) buildKNNSQL(query []float32, k int, cfg *queryConfig) (s
 	} else {
 		b.WriteString(" ORDER BY distance")
 	}
-	// Emit LIMIT for a bare scan, or alongside k= only for a join (where it
-	// bounds the outer result, not the vtab scan). Never both on a direct scan.
-	if !useK || hasJoin {
-		fmt.Fprintf(&b, " LIMIT %d", k)
-	}
+	// LIMIT always: on a direct scan it is vec0's k; under a join it bounds
+	// the outer result, alongside the k = N above.
+	fmt.Fprintf(&b, " LIMIT %d", k)
 
 	args := make([]any, 0, 1+len(cfg.whereArgs))
 	args = append(args, t.encoding.Encode(query))
