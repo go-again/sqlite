@@ -975,7 +975,11 @@ func (p *passFile) Sync(vfs.SyncFlags) error {
 	return syncBacking(p.f)
 }
 
-func (p *passFile) SectorSize() int                        { return defaultBlockSize }
+func (p *passFile) SectorSize() int { return defaultBlockSize }
+
+// DeviceCharacteristics claims nothing, powersafe overwrite included: a write
+// rewrites whole cipher units, so it can tear bytes around it that were already
+// synced (see [mainFile.DeviceCharacteristics]).
 func (p *passFile) DeviceCharacteristics() vfs.DeviceFlags { return 0 }
 
 // Size is the file's length; for an encrypted one, its whole cipher units. The

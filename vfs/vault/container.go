@@ -246,8 +246,16 @@ type mainFile struct {
 
 // --- vfs.File: I/O (delegates to the shared container under its RWMutex) ---
 
-func (f *mainFile) Size() (int64, error)                   { return f.c.size() }
-func (f *mainFile) SectorSize() int                        { return int(f.c.blockSize) }
+func (f *mainFile) Size() (int64, error) { return f.c.size() }
+func (f *mainFile) SectorSize() int      { return int(f.c.blockSize) }
+
+// DeviceCharacteristics claims nothing, and in particular not
+// SQLITE_IOCAP_POWERSAFE_OVERWRITE, which SQLite reads from the main database
+// for its -wal too. An encrypted sidecar is written in whole cipher units, so a
+// write next to bytes already synced rewrites them, and a crash can tear them.
+// Without the flag SQLite pads each WAL commit past a sector boundary of the
+// -wal before its sync, and the next commit starts in that padding, never in a
+// unit that holds a frame recovery needs.
 func (f *mainFile) DeviceCharacteristics() vfs.DeviceFlags { return 0 }
 
 func (f *mainFile) ReadAt(p []byte, off int64) (int, error)  { return f.c.readAt(p, off) }
