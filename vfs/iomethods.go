@@ -33,10 +33,10 @@ func baseIoMethods() sqlite3.Tsqlite3_io_methods {
 	}
 }
 
-// initIoMethods builds the single, shared io-methods table every file
-// opened through any user VFS points at. FiVersion 1 omits the
-// shared-memory (xShm*) slots — WAL is Phase 2 — so SQLite keeps a
-// custom-VFS database in rollback-journal mode.
+// initIoMethods builds the io-methods table every file that is not a
+// [ShmFile] points at. FiVersion 1 omits the shared-memory (xShm*) slots,
+// so SQLite keeps such a database in rollback-journal mode; a ShmFile gets
+// the iVersion-2 table from initShmIoMethods instead.
 func initIoMethods() {
 	ioMethods = baseIoMethods()
 	ioMethodsPtr.Store(uintptr(unsafe.Pointer(&ioMethods)))

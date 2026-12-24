@@ -2,6 +2,7 @@ package vfs_test
 
 import (
 	"database/sql"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -10,9 +11,9 @@ import (
 )
 
 // walVFS is refMemVFS upgraded for WAL: its files additionally implement
-// vfs.ShmFile by declaring a sharing group (the file name), which is all
-// the dispatcher needs to hand them a shared WAL index. Two connections
-// that open the same name share both the page store and the shm group.
+// vfs.ShmFile by declaring a sharing group, which is all the dispatcher
+// needs to hand them a shared WAL index. Two connections that open the
+// same name share both the page store and the shm group.
 type walVFS struct{ *refMemVFS }
 
 func newWalVFS() *walVFS { return &walVFS{refMemVFS: newRefMemVFS()} }
@@ -22,17 +23,22 @@ func (v *walVFS) Open(name string, flags vfs.OpenFlags) (vfs.File, vfs.OpenFlags
 	if err != nil {
 		return nil, granted, err
 	}
-	return &walFile{File: f, name: name}, granted, nil
+	return &walFile{File: f, key: shmKey(f.(*refMemFile).d)}, granted, nil
 }
 
 type walFile struct {
 	vfs.File
-	name string
+	key string
 }
 
 // ShmGroup ties this file's WAL shared memory to sibling connections
-// opening the same name.
-func (f *walFile) ShmGroup() string { return f.name }
+// opening the same storage. The key is process-wide, so it names the
+// storage itself rather than the file name, which another walVFS instance,
+// with storage of its own, also has.
+func (f *walFile) ShmGroup() string { return f.key }
+
+// shmKey is a process-wide ShmGroup key for the storage behind d.
+func shmKey(d *refMemData) string { return fmt.Sprintf("refmem:%p", d) }
 
 var _ vfs.ShmFile = (*walFile)(nil)
 

@@ -57,13 +57,23 @@ cksm offers WAL only when the VFS it wraps does: each file gets a methods table 
 
 `vfs.Register(name, impl)` drives any implementation of the public `vfs.VFS` (Open/Delete/Access/FullPathname) and `vfs.File` (ReadAt/WriteAt/Truncate/Sync/Size/Lock/Unlock/CheckReservedLock/SectorSize/DeviceCharacteristics/Close) interfaces through one shared set of generic trampolines — the same `internal/cabi` registry + function-pointer machinery the bespoke sub-packages use, lifted to dispatch into a Go interface. Embed `vfs.NoLock` for accept-everything advisory locking (the single-process case); return a `*vfs.VFSError` to surface a specific SQLITE_* result code; implement the optional `vfs.FileControl` capability interface to handle file-control opcodes. The dispatcher copies every buffer at the C boundary, delegates clock/sleep/randomness to the platform VFS, and refuses `Unregister` while the VFS is in use (see Close safety below).
 
-`vfs.Wrap(base, recorder)` decorates any VFS so each Open/Read/Write/Sync reports latency + byte count + error to a `vfs.Recorder`; `vfs.NewSlogRecorder` is the built-in log/slog Recorder (Debug per op, Warn on a genuine fault, with the expected `io.EOF` short-read carved out). A nil Recorder returns the base unchanged. The wrapper forwards the optional `vfs.FileControl` capability so wrapping never silently drops it. Test pin: `vfs/wrap_test.go`.
+`vfs.Wrap(base, recorder)` decorates any `vfs.VFS` implementation (not memdb, mvcc, cksm or crypto, which register with SQLite directly) so each Open/Read/Write/Sync reports latency + byte count + error to a `vfs.Recorder`; `vfs.NewSlogRecorder` is the built-in log/slog Recorder (Debug per op, Warn on a genuine fault, with the expected `io.EOF` short-read carved out). A nil Recorder returns the base unchanged. The wrapper forwards the optional `vfs.FileControl` and `vfs.ShmFile` capabilities so wrapping never silently drops them. Test pin: `vfs/wrap_test.go`.
 
-WAL is supported through the optional `vfs.ShmFile` capability: a File that also implements `ShmGroup() string` advertises the `xShm*` methods, so SQLite offers it WAL mode. The dispatcher owns the shared-memory regions (stable C allocations the WAL index lives in) and the 8-slot WAL lock table — user code only declares which open files share a WAL index (same `ShmGroup` key → shared shm). Coordination is in-process: it backs multiple `database/sql` connections to one Go-managed database within a process, not cross-process WAL over a real filesystem (the platform VFS remains the tool for that). A File that does not implement `ShmFile` stays on the `iVersion 1` methods table and runs in rollback-journal mode. Test pin: `vfs/shm_test.go` (WAL round-trip, shared-reader visibility, and a 1-writer/4-reader concurrent stress under `-race`).
+WAL is supported through the optional `vfs.ShmFile` capability: a File that also implements `ShmGroup() string` advertises the `xShm*` methods, so SQLite offers it WAL mode. The dispatcher owns the shared-memory regions (stable C allocations the WAL index lives in) and the 8-slot WAL lock table — user code only declares which open files share a WAL index (same `ShmGroup` key → shared shm). Keys are process-wide, across every registered VFS, so a key names the storage, not just the file name. Coordination is in-process: it backs multiple `database/sql` connections to one Go-managed database within a process, not cross-process WAL over a real filesystem (the platform VFS remains the tool for that). A File that does not implement `ShmFile` stays on the `iVersion 1` methods table and runs in rollback-journal mode. Test pin: `vfs/shm_test.go` (WAL round-trip, shared-reader visibility, and a 1-writer/4-reader concurrent stress under `-race`).
 
 The reference `refMemVFS` in `vfs/interface_test.go` is a complete writable in-memory VFS on this interface and doubles as a copy-paste template; `examples/features/vfs/custom/` is the runnable version (with `vfs.Wrap` instrumentation).
 
 This is the from-scratch path; the wrap-and-forward sub-packages below (crypto/cksm) layer over an existing VFS instead and keep their bespoke trampolines.
+
+## Dispatcher
+
+| Case | Behavior | Test |
+|---|---|---|
+| Two VFS instances with storage of their own, a file of the same name on each, both in WAL | distinct `ShmGroup` keys (the reference `walVFS` keys by its storage, not the name) give each its own WAL index; interleaved writes on both stay intact | `vfs/dispatcher_fixes_test.go::TestShmGroupKeysAcrossVFSInstances` |
+| One storage reached through two registrations (a VFS and its `vfs.Wrap`) | one key, one WAL index: each sees the other's commits | `TestWrapKeepsShm` |
+| `vfs.Wrap` over a VFS whose File is a `ShmFile` | the wrapped File is a `ShmFile` too, with the base's key; `journal_mode=WAL` is "wal" | `TestWrapKeepsShm` |
+| `VFS.Open` returns a File along with an error | the dispatcher closes the File and reports the error | `TestOpenErrorClosesFile` |
+| A file detaches from its shm group (xShmUnmap, or xClose as a safety net) while holding WAL lock slots | its slots are released; an unlock of a slot the file does not hold changes nothing; a file's repeated shared lock counts once | `vfs/shm_lock_internal_test.go::TestShmLockOwnership` |
 
 ## Read errors
 
@@ -77,6 +87,8 @@ Only the end of a file lets SQLite see zeros past the last byte (`SQLITE_IOERR_S
 | WAL that can't be read during recovery | the query fails with `SQLITE_IOERR_READ`; the committed data is there once it can | `TestUserVFS_WALReadFailure` |
 | `vfs.New` over an empty file, whose `fs.FS` answers a read past the end with `fs.ErrInvalid` | opens as an empty database | `TestVFS_NewEmptyFile` |
 | `vfs.New` over files with only `Read` and `Seek` | a file that ends early is not a failed read; one that breaks off early is | `TestVFS_NewSeekOnlyFiles` |
+| `vfs.New` over an `archive/zip` file system, stored or deflated (files with only `Read`) | the file is read into memory in full on its first read, and the database opens | `vfs/dispatcher_fixes_test.go::TestVFS_NewFromZip` |
+| `vfs.New` over a file with only `Read` whose buffering read fails | every later read fails too, rather than buffering the rest of the file as if it began at offset 0 | `vfs/rofile_internal_test.go::TestROFileSequentialReadFailureSticks` |
 
 ## In-memory VFSes
 

@@ -32,9 +32,11 @@ type Recorder interface {
 
 // Wrap decorates base so every Open/Read/Write/Sync is timed and
 // reported to rec — the building block for latency/throughput/error
-// dashboards over any VFS, including ones registered via [Register] or
-// the built-in in-memory backends. A nil rec returns base unchanged, so
-// instrumentation can be toggled without a branch at every call site:
+// dashboards over any [VFS] implementation: yours, or a Go one such as
+// vault's. (vfs/memdb, vfs/mvcc, vfs/cksm and vfs/crypto register with
+// SQLite directly and are not VFS values, so they cannot be wrapped.) A
+// nil rec returns base unchanged, so instrumentation can be toggled
+// without a branch at every call site:
 //
 //	impl := myVFS()
 //	if *trace {
@@ -42,8 +44,10 @@ type Recorder interface {
 //	}
 //	vfs.Register("app", impl)
 //
-// Wrap observes; it does not alter behavior. A backend that wants to
-// inject faults or shape latency implements [VFS] / [File] directly.
+// Wrap observes; it does not alter behavior. A File keeps its optional
+// capabilities: [FileControl] is forwarded, and a [ShmFile] stays one, so
+// a WAL-capable VFS stays WAL-capable when wrapped. A backend that wants
+// to inject faults or shape latency implements [VFS] / [File] directly.
 func Wrap(base VFS, rec Recorder) VFS {
 	if rec == nil {
 		return base
@@ -61,9 +65,13 @@ func (w *wrappedVFS) Open(name string, flags OpenFlags) (File, OpenFlags, error)
 	f, granted, err := w.base.Open(name, flags)
 	w.rec.OnOpen(name, flags, time.Since(start), err)
 	if err != nil {
-		return nil, granted, err
+		return f, granted, err
 	}
-	return &wrappedFile{base: f, name: name, rec: w.rec}, granted, nil
+	wf := &wrappedFile{base: f, name: name, rec: w.rec}
+	if sf, ok := f.(ShmFile); ok {
+		return &wrappedShmFile{wrappedFile: wf, shm: sf}, granted, nil
+	}
+	return wf, granted, nil
 }
 
 // Delete / Access / FullPathname forward verbatim — they are not on the
@@ -119,6 +127,16 @@ func (f *wrappedFile) FileControl(op int, arg uintptr) error {
 	}
 	return ErrNotFound
 }
+
+// wrappedShmFile is a wrappedFile over a [ShmFile]. Its sharing group is
+// the base file's, so a wrapped and an unwrapped connection to one
+// database share its WAL index.
+type wrappedShmFile struct {
+	*wrappedFile
+	shm ShmFile
+}
+
+func (f *wrappedShmFile) ShmGroup() string { return f.shm.ShmGroup() }
 
 // slogRecorder is the built-in [Recorder] that logs every observed op.
 // Successful ops (and the expected short-read past EOF) log at Debug;

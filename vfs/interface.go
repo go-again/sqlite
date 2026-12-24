@@ -20,9 +20,9 @@ import (
 // connections. An implementation shared across connections MUST be safe
 // for concurrent use; the dispatcher's own bookkeeping already is.
 //
-// Phase 1 supports rollback-journal databases. WAL needs the
-// shared-memory methods (a future ShmFile capability interface); until
-// then, open a custom-VFS database in journal mode.
+// A database on a custom VFS runs in rollback-journal mode by default. A
+// File that also implements [ShmFile] gets the shared-memory methods WAL
+// mode needs.
 type VFS interface {
 	// Open opens (or creates) the named file. flags is the SQLite open
 	// bitset (MainDB / WAL / TempDB / Create / ReadOnly / …). Return the
@@ -32,6 +32,9 @@ type VFS interface {
 	//
 	// name is empty for anonymous temp files (SQLite passes a NULL
 	// path); such a file must not be shared and is never reopened.
+	//
+	// When err is non-nil the open has failed: a non-nil file returned
+	// with it is closed by the dispatcher, so Open must not close it too.
 	Open(name string, flags OpenFlags) (file File, granted OpenFlags, err error)
 
 	// Delete removes the named file. syncDir asks for the containing
@@ -69,8 +72,9 @@ type VFS interface {
 // database or an empty journal. WriteAt follows [io.WriterAt].
 //
 // Embed [NoLock] to satisfy Lock/Unlock/CheckReservedLock with
-// accept-everything semantics — correct for any single-process or
-// exclusive-access backend (what memdb effectively does).
+// accept-everything semantics — correct only when one connection at a time
+// opens the database. Several connections, from one pool or several, need
+// real arbitration in any journal mode: embed an [AdvisoryLock].
 type File interface {
 	io.ReaderAt // ReadAt(p, off): io.EOF past the end → zero-fill + SHORT_READ; any other error fails the read
 	io.WriterAt // WriteAt(p, off)
@@ -86,8 +90,9 @@ type File interface {
 
 	// Lock raises the advisory lock to at least level; Unlock lowers it.
 	// A single-connection backend can accept every transition (see NoLock);
-	// multiple connections in WAL mode require real arbitration here — embed an
-	// [AdvisoryLock] for a ready-made in-process implementation.
+	// multiple connections require real arbitration here, in rollback-journal
+	// and WAL mode alike — embed an [AdvisoryLock] for a ready-made in-process
+	// implementation.
 	Lock(level LockLevel) error
 	Unlock(level LockLevel) error
 	// CheckReservedLock reports whether some connection (possibly
@@ -127,11 +132,20 @@ type FileControl interface {
 // the shared-memory regions (allocated as stable C memory) and the
 // 8-slot WAL lock table. All a File declares is its **sharing group** —
 // an opaque key identifying which open files must see the same WAL
-// index. Every connection that opens the same logical database returns
-// the same non-empty key (the database's canonical name is the natural
-// choice); the dispatcher then routes them to one shared shm region and
-// arbitrates their locks. A unique (or empty-but-unique) key means
-// private shm — correct for an exclusive single-connection database.
+// index. The dispatcher routes every file that returns one key to one
+// shared shm region and arbitrates their locks; a key no other file
+// returns means private shm.
+//
+// Keys are process-wide: files of different registered VFSes that return
+// the same key share one WAL index. So a key must name the storage the
+// database lives in, not just the file name. Files that reach the same
+// storage — through one VFS, one registered under two names, or one
+// wrapped by [Wrap] — must return the same key; files with storage of
+// their own must not. For a database on disk the absolute path is the
+// natural key. For storage that lives in a VFS value, qualify the name
+// with something unique to that value: two instances of an in-memory VFS
+// each have their own "app.db", and keying both by "app.db" would hand
+// both one WAL index, corrupting reads on each.
 //
 // WAL coordination is in-process only: this backs multiple
 // database/sql connections to one in-memory or Go-managed database
@@ -141,8 +155,8 @@ type FileControl interface {
 type ShmFile interface {
 	File
 	// ShmGroup returns the key that ties this file's WAL shared memory
-	// to sibling connections. Same non-empty key → shared shm; distinct
-	// keys → independent shm.
+	// to sibling connections, process-wide. Same key → shared shm;
+	// distinct keys → independent shm.
 	ShmGroup() string
 }
 

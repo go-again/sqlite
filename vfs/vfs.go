@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"io/fs"
@@ -46,6 +47,12 @@ func (f *FS) Close() error {
 // io/fs paths ("seed.db", "data/seed.db"). Nothing is ever written: a journal
 // or temp file cannot be created, and a hot journal next to the database
 // fails the read with SQLITE_READONLY_ROLLBACK, as with mode=ro.
+//
+// A file is read through its io.ReaderAt if it has one, or else by seeking
+// and reading. A file that has neither — an archive/zip entry, say — is
+// read into memory in full on its first read, and served from there until
+// the database closes it: one copy per open file, so a pool of several
+// connections holds several.
 //
 // New is concurrency-safe; multiple calls register independent VFS instances.
 // It is a [Register] of an adapter over f, so [FS.Close] has the close
@@ -183,11 +190,16 @@ func (v *roVFS) Access(name string, op AccessOp) (bool, error) {
 func (v *roVFS) FullPathname(name string) (string, error) { return name, nil }
 
 // roFile is a file of a [roVFS]. Reads use the file's io.ReaderAt if it has
-// one, and otherwise seek and read under mu.
+// one, and otherwise seek and read under mu. A file that can do neither is
+// read in full into buf, under mu, on the first read; bufErr keeps a failure
+// of that read, since the file has been read past the start by then and a
+// second attempt would buffer only the rest.
 type roFile struct {
 	NoLock
-	f  fs.File
-	mu sync.Mutex
+	f      fs.File
+	mu     sync.Mutex
+	buf    *bytes.Reader
+	bufErr error
 }
 
 // ReadAt reads from the fs.FS file. Its error for a read that got everything up
@@ -207,12 +219,25 @@ func (f *roFile) readAt(p []byte, off int64) (int, error) {
 	if ra, ok := f.f.(io.ReaderAt); ok {
 		return ra.ReadAt(p, off)
 	}
-	sk, ok := f.f.(io.Seeker)
-	if !ok {
-		return 0, Errno(sqlite3.SQLITE_IOERR_READ)
-	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	sk, ok := f.f.(io.Seeker)
+	if !ok {
+		// A sequential-only file: nothing short of reading it from the
+		// start reaches off, so read it once.
+		if f.buf == nil {
+			if f.bufErr != nil {
+				return 0, f.bufErr
+			}
+			b, err := io.ReadAll(f.f)
+			if err != nil {
+				f.bufErr = err
+				return 0, err
+			}
+			f.buf = bytes.NewReader(b)
+		}
+		return f.buf.ReadAt(p, off)
+	}
 	if _, err := sk.Seek(off, io.SeekStart); err != nil {
 		return 0, err
 	}

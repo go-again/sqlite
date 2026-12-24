@@ -20,9 +20,9 @@ import (
 // protocol details.
 //
 // Scope: in-process. Connections in the same process that name the same
-// group share one shmGroup; there is no cross-process shm (that needs
-// real OS shared memory + file locks, which the platform VFS already
-// provides).
+// group share one shmGroup, whichever registered VFS opened them; there is
+// no cross-process shm (that needs real OS shared memory + file locks,
+// which the platform VFS already provides).
 
 const shmNLOCK = sqlite3.SQLITE_SHM_NLOCK // 8 WAL lock slots
 
@@ -34,11 +34,15 @@ type shmGroup struct {
 	tls     *libc.TLS // dedicated TLS for region malloc/free (always under mu)
 	regions []uintptr // C pointers, one per region index
 	sizes   []int32
-	shared  [shmNLOCK]int  // count of SHARED holders per slot
+	shared  [shmNLOCK]int  // count of files holding SHARED per slot
 	excl    [shmNLOCK]bool // EXCLUSIVE held per slot
 	refs    int            // attached files (for lifetime)
 }
 
+// shmGroups is keyed by ShmGroup alone, not by VFS: files of different
+// registered VFSes that reach the same storage (a VFS registered under two
+// names, one wrapped by Wrap, or vault's containers, which every vault VFS
+// over one path shares) must share its WAL index.
 var (
 	shmMu     sync.Mutex
 	shmGroups = map[string]*shmGroup{}
@@ -68,14 +72,28 @@ func (of *openFile) attachShm() *shmGroup {
 	return g
 }
 
-// detachShm drops of's reference to its shmGroup, freeing the group's C
-// regions when the last file detaches. Called from xShmUnmap and, as a
-// safety net, xClose.
+// detachShm releases the WAL locks of still holds and drops its reference
+// to its shmGroup, freeing the group's C regions when the last file
+// detaches. Called from xShmUnmap and, as a safety net, xClose: a file
+// that goes away holding a lock must not leave it held for the rest of the
+// group.
 func (of *openFile) detachShm() {
 	g := of.shm
 	if g == nil {
 		return
 	}
+	g.mu.Lock()
+	for i := range shmNLOCK {
+		bit := uint8(1) << i
+		if of.shmShared&bit != 0 {
+			g.shared[i]--
+		}
+		if of.shmExcl&bit != 0 {
+			g.excl[i] = false
+		}
+	}
+	of.shmShared, of.shmExcl = 0, 0
+	g.mu.Unlock()
 	of.shm = nil
 
 	shmMu.Lock()
@@ -161,6 +179,14 @@ func xShmLockTrampoline(_ *libc.TLS, id uintptr, offset, n, flags int32) int32 {
 	if of == nil {
 		return sqlite3.SQLITE_IOERR_SHMLOCK
 	}
+	return of.shmLock(offset, n, flags)
+}
+
+// shmLock is xShmLock for of. Each file records the slots it holds, as
+// SQLite's unix VFS does, so that an unlock releases only what the file
+// holds, a shared lock the file already has is not counted twice, and
+// detachShm can release whatever a departing file still holds.
+func (of *openFile) shmLock(offset, n, flags int32) int32 {
 	g := of.shm
 	if g == nil {
 		return sqlite3.SQLITE_IOERR_SHMLOCK
@@ -169,6 +195,7 @@ func xShmLockTrampoline(_ *libc.TLS, id uintptr, offset, n, flags int32) int32 {
 	if lo < 0 || hi > shmNLOCK || lo >= hi {
 		return sqlite3.SQLITE_IOERR_SHMLOCK
 	}
+	mask := uint8((1<<hi)-1) &^ uint8((1<<lo)-1)
 
 	unlock := flags&sqlite3.SQLITE_SHM_UNLOCK != 0
 	shared := flags&sqlite3.SQLITE_SHM_SHARED != 0
@@ -178,31 +205,42 @@ func xShmLockTrampoline(_ *libc.TLS, id uintptr, offset, n, flags int32) int32 {
 
 	if unlock {
 		for i := lo; i < hi; i++ {
-			if shared {
-				if g.shared[i] > 0 {
-					g.shared[i]--
-				}
-			} else {
+			bit := uint8(1) << i
+			if shared && of.shmShared&bit != 0 {
+				g.shared[i]--
+			}
+			if !shared && of.shmExcl&bit != 0 {
 				g.excl[i] = false
 			}
+		}
+		if shared {
+			of.shmShared &^= mask
+		} else {
+			of.shmExcl &^= mask
 		}
 		return sqlite3.SQLITE_OK
 	}
 
 	if shared {
 		for i := lo; i < hi; i++ {
-			if g.excl[i] {
+			if of.shmShared&(1<<i) == 0 && g.excl[i] {
 				return sqlite3.SQLITE_BUSY
 			}
 		}
 		for i := lo; i < hi; i++ {
-			g.shared[i]++
+			if bit := uint8(1) << i; of.shmShared&bit == 0 {
+				g.shared[i]++
+				of.shmShared |= bit
+			}
 		}
 		return sqlite3.SQLITE_OK
 	}
 
 	// exclusive
 	for i := lo; i < hi; i++ {
+		if of.shmExcl&(1<<i) != 0 {
+			continue
+		}
 		if g.excl[i] || g.shared[i] > 0 {
 			return sqlite3.SQLITE_BUSY
 		}
@@ -210,6 +248,7 @@ func xShmLockTrampoline(_ *libc.TLS, id uintptr, offset, n, flags int32) int32 {
 	for i := lo; i < hi; i++ {
 		g.excl[i] = true
 	}
+	of.shmExcl |= mask
 	return sqlite3.SQLITE_OK
 }
 

@@ -55,6 +55,9 @@ type openFile struct {
 	flags  OpenFlags
 	shm    *shmGroup
 	shmKey string
+	// The WAL lock slots this file holds in shm, one bit per slot;
+	// guarded by shm.mu.
+	shmShared, shmExcl uint8
 }
 
 // perFileState is the tail block appended after each Tsqlite3_file: it
@@ -282,6 +285,11 @@ func xOpenTrampoline(_ *libc.TLS, pVfs, zName, pFile uintptr, flags int32, pOutF
 
 	f, granted, err := rv.impl.Open(name, OpenFlags(flags))
 	if err != nil {
+		// SQLite never sees a file whose open failed, so nothing else
+		// would close one an Open returned along with its error.
+		if f != nil {
+			_ = f.Close()
+		}
 		return codeOf(err, sqlite3.SQLITE_CANTOPEN)
 	}
 	if f == nil {

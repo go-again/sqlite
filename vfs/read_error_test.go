@@ -39,7 +39,7 @@ type readFaultFile struct {
 }
 
 // ShmGroup makes the file WAL-capable, as walFile's does.
-func (f *readFaultFile) ShmGroup() string { return f.name }
+func (f *readFaultFile) ShmGroup() string { return shmKey(f.d) }
 
 func (f *readFaultFile) ReadAt(p []byte, off int64) (int, error) {
 	if f.v.fault != nil {
