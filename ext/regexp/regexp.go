@@ -14,9 +14,13 @@
 // [RE2 syntax]; PCRE-only features (backreferences, lookahead, etc.) are
 // not supported and surface as a "regexp: parse pattern: …" error.
 //
-// Position arguments (start, N, subexpr) are 1-based to match the
-// nalgeon/sqlean convention. start defaults to 1, N defaults to 1
-// (first match), subexpr defaults to 0 (whole match).
+// The start and N arguments are 1-based to match the nalgeon/sqlean
+// convention. start defaults to 1, N defaults to 1 (first match).
+// subexpr defaults to 0, the whole match; a positive subexpr selects that
+// capture group. A group that took no part in the match, like an optional
+// group that matched nothing, counts as no match: regexp_instr returns 0
+// and regexp_substr returns the empty string. A negative subexpr is an
+// error.
 //
 // Ported from [ncruces/ext/regexp] with the same function lineup and
 // semantics.
@@ -192,7 +196,7 @@ func regexpInstr(text, pattern string, opts ...int64) (int64, error) {
 		return 0, err
 	}
 	start, n, endOption, subexpr := defaults(opts, 1, 1, 0, 0)
-	loc, err := nthMatch(re, []byte(text), start, n, int(subexpr))
+	loc, err := nthMatch(re, []byte(text), start, n, subexpr)
 	if err != nil {
 		return 0, err
 	}
@@ -211,7 +215,7 @@ func regexpSubstr(text, pattern string, opts ...int64) (string, error) {
 		return "", err
 	}
 	start, n, subexpr, _ := defaults(opts, 1, 1, 0, 0)
-	loc, err := nthMatch(re, []byte(text), start, n, int(subexpr))
+	loc, err := nthMatch(re, []byte(text), start, n, subexpr)
 	if err != nil {
 		return "", err
 	}
@@ -302,9 +306,17 @@ func byteOffset(t []byte, start int64) int {
 
 // nthMatch finds the N-th match of re in t starting from byte offset
 // derived from start. subexpr=0 returns the full match; subexpr>0 returns
-// the corresponding capture group. Returns nil if no match. Errors only
-// on patently bad inputs (negative n).
-func nthMatch(re *gore.Regexp, t []byte, start, n int64, subexpr int) ([]int, error) {
+// the corresponding capture group. Returns nil if there is no N-th match,
+// if subexpr names no group, or if the group took no part in the match
+// (an optional group that matched nothing has no position). A negative
+// subexpr is an error.
+func nthMatch(re *gore.Regexp, t []byte, start, n, subexpr int64) ([]int, error) {
+	if subexpr < 0 {
+		return nil, fmt.Errorf("regexp: subexpr must be 0 or more, got %d", subexpr)
+	}
+	if subexpr > int64(re.NumSubexp()) {
+		return nil, nil
+	}
 	if n < 1 {
 		n = 1
 	}
@@ -326,8 +338,7 @@ func nthMatch(re *gore.Regexp, t []byte, start, n int64, subexpr int) ([]int, er
 			return nil, nil
 		}
 		hit := all[n-1]
-		// subexpr indexing: hit[2*subexpr], hit[2*subexpr+1].
-		if 2*subexpr+1 >= len(hit) {
+		if hit[2*subexpr] < 0 {
 			return nil, nil
 		}
 		loc = []int{hit[2*subexpr], hit[2*subexpr+1]}

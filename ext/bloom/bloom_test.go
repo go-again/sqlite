@@ -232,3 +232,118 @@ func TestBloom_ModuleName(t *testing.T) {
 		t.Errorf("ModuleName=%q, want %q", bloom.ModuleName, "bloom")
 	}
 }
+
+// The shadow table is writable SQL, so its parameters can't be trusted on
+// reconnect. An empty bit array made every lookup divide by zero and panic;
+// zero or NULL hash functions made every word look present.
+func TestBloom_CorruptStorageRefused(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct{ name, corrupt string }{
+		{"empty data", `UPDATE persist_storage SET data = x''`},
+		{"NULL data", `UPDATE persist_storage SET data = NULL`},
+		{"zero hashes", `UPDATE persist_storage SET k = 0`},
+		{"NULL hashes", `UPDATE persist_storage SET k = NULL`},
+		{"no params row", `DELETE FROM persist_storage`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "bloom.db")
+			{
+				db, sc := openFileSessionNoCleanup(t, path)
+				if _, err := sc.ExecContext(ctx, `CREATE VIRTUAL TABLE persist USING bloom(size=100)`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := sc.ExecContext(ctx, `INSERT INTO persist(word) VALUES ('x')`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := sc.ExecContext(ctx, tc.corrupt); err != nil {
+					t.Fatal(err)
+				}
+				sc.Close()
+				db.Close()
+			}
+			db, sc := openFileSessionNoCleanup(t, path)
+			defer db.Close()
+			defer sc.Close()
+			rows, err := sc.QueryContext(ctx, `SELECT present FROM persist WHERE word = 'x'`)
+			if err == nil {
+				for rows.Next() {
+				}
+				err = rows.Err()
+				rows.Close()
+			}
+			if err == nil || !strings.Contains(err.Error(), "bloom") {
+				t.Fatalf("query over corrupt storage: err = %v, want a bloom error", err)
+			}
+			if _, err := sc.ExecContext(ctx, `INSERT INTO persist(word) VALUES ('y')`); err == nil {
+				t.Error("insert over corrupt storage: want an error")
+			}
+			if _, err := sc.ExecContext(ctx, `DROP TABLE persist`); err != nil {
+				t.Errorf("DROP TABLE over corrupt storage: %v", err)
+			}
+		})
+	}
+}
+
+func TestBloom_HashCountBounded(t *testing.T) {
+	_, sc := openDB(t)
+	ctx := context.Background()
+	if _, err := sc.ExecContext(ctx, `CREATE VIRTUAL TABLE temp.ok USING bloom(k=1024)`); err != nil {
+		t.Fatalf("k=1024: %v", err)
+	}
+	if _, err := sc.ExecContext(ctx, `CREATE VIRTUAL TABLE temp.big USING bloom(k=1025)`); err == nil {
+		t.Fatal("k=1025: want an error")
+	}
+}
+
+// Dropping the filter after its shadow table is already gone must still
+// succeed, on a fresh connection too, where DROP TABLE first reconnects;
+// otherwise the virtual table can never be dropped.
+func TestBloom_DropWithoutStorage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bloom.db")
+	ctx := context.Background()
+	{
+		db, sc := openFileSessionNoCleanup(t, path)
+		if _, err := sc.ExecContext(ctx, `CREATE VIRTUAL TABLE f USING bloom(size=10)`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sc.ExecContext(ctx, `DROP TABLE f_storage`); err != nil {
+			t.Fatal(err)
+		}
+		sc.Close()
+		db.Close()
+	}
+	db, sc := openFileSessionNoCleanup(t, path)
+	defer db.Close()
+	defer sc.Close()
+	if _, err := sc.ExecContext(ctx, `DROP TABLE f`); err != nil {
+		t.Fatalf("DROP TABLE f without its storage: %v", err)
+	}
+}
+
+// The default k for a tiny p must stay within the bound a reconnect checks.
+func TestBloom_DefaultHashCountBounded(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bloom.db")
+	ctx := context.Background()
+	{
+		db, sc := openFileSessionNoCleanup(t, path)
+		if _, err := sc.ExecContext(ctx, `CREATE VIRTUAL TABLE f USING bloom(size=1, p=1e-320)`); err != nil {
+			t.Fatal(err)
+		}
+		sc.Close()
+		db.Close()
+	}
+	db, sc := openFileSessionNoCleanup(t, path)
+	defer db.Close()
+	defer sc.Close()
+	rows, err := sc.QueryContext(ctx, `SELECT present FROM f WHERE word = 'x'`)
+	if err != nil {
+		t.Fatalf("query after reopen: %v", err)
+	}
+	for rows.Next() {
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("query after reopen: %v", err)
+	}
+	rows.Close()
+}

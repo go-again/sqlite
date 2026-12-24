@@ -80,7 +80,10 @@ func decode(text, format string) ([]byte, error) {
 	case "base16", "hex":
 		return hex.DecodeString(text)
 	case "ascii85", "base85":
-		dst := make([]byte, len(text))
+		// Each 'z' expands one character into four zero bytes, so the
+		// result can be four times the text's length. Decode stops
+		// without an error once dst is full.
+		dst := make([]byte, 4*len(text))
 		n, _, err := ascii85.Decode(dst, []byte(text), true)
 		if err != nil {
 			return nil, err

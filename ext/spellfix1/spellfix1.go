@@ -175,7 +175,7 @@ func (t *table) qualified() string {
 
 func (t *table) Disconnect() error { return nil }
 func (t *table) Destroy() error {
-	if _, err := t.conn.ExecContext(context.Background(), `DROP TABLE `+t.qualified(), nil); err != nil {
+	if _, err := t.conn.ExecContext(context.Background(), `DROP TABLE IF EXISTS `+t.qualified(), nil); err != nil {
 		return fmt.Errorf("spellfix1: drop storage: %w", err)
 	}
 	return nil

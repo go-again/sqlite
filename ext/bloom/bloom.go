@@ -25,8 +25,8 @@
 //	  - size=N (default 100) — expected element count. Used to size the
 //	    bit array.
 //	  - p=0.01 (default 0.01) — target false-positive probability (0 < p < 1).
-//	  - k=N — number of hash functions. Default: optimal for the chosen p,
-//	    `round(-log2(p))`.
+//	  - k=N — number of hash functions, 1 to 1024. Default: optimal for
+//	    the chosen p, `round(-log2(p))`.
 //
 // # Schema
 //
@@ -88,6 +88,11 @@ var (
 // ModuleName is the name the vtab registers under: `bloom`.
 const ModuleName = "bloom"
 
+// maxHashes bounds k. Each hash costs a blob read per lookup, and past
+// a few dozen hashes the false-positive rate stops improving, so a
+// larger k is a typo or a corrupt shadow row.
+const maxHashes = 1024
+
 // Register installs the bloom module on c. xCreate (first CREATE
 // VIRTUAL TABLE) builds the shadow storage table; xConnect (every
 // subsequent open) just reads the persisted params from it.
@@ -118,8 +123,11 @@ func connectCtor(c *sqlite.Conn, _, schema, vtabName string, _ []string) (sqlite
 	); err != nil {
 		return nil, err
 	}
+	// A shadow table that is missing or fails the checks in loadParams
+	// still connects, so DROP TABLE (which reconnects first) can remove
+	// the filter; queries and inserts report the problem instead.
 	if err := t.loadParams(); err != nil {
-		return nil, fmt.Errorf("bloom: connect: load params from %s: %w", t.qualified(), err)
+		t.broken = fmt.Errorf("bloom: connect: load params from %s: %w", t.qualified(), err)
 	}
 	return t, nil
 }
@@ -146,6 +154,10 @@ type table struct {
 	bytes int64
 	prob  float64
 	nElem int64
+
+	// broken is why the parameters couldn't be loaded on connect; nil
+	// when the filter is usable.
+	broken error
 }
 
 func (t *table) qualified() string {
@@ -166,12 +178,27 @@ func (t *table) loadParams() error {
 	defer func() { _ = rs.Close() }()
 	dest := make([]driver.Value, 4)
 	if err := rs.Next(dest); err != nil {
+		if errors.Is(err, io.EOF) {
+			return errors.New("bloom: storage has no parameters row")
+		}
 		return err
 	}
-	t.bytes = sqlid.AsInt64(dest[0])
+	// The shadow table is ordinary SQL anyone with write access can
+	// change, so check what Filter and Insert divide by and loop over:
+	// an empty bit array would divide by zero, and no hash functions
+	// would report every word present.
+	bytes := sqlid.AsInt64(dest[0])
+	hashes := sqlid.AsInt64(dest[3])
+	if bytes <= 0 {
+		return fmt.Errorf("bloom: storage bit array is empty (%d bytes)", bytes)
+	}
+	if hashes <= 0 || hashes > maxHashes {
+		return fmt.Errorf("bloom: storage has %d hash functions, want 1..%d", hashes, maxHashes)
+	}
+	t.bytes = bytes
 	t.prob = sqlid.AsFloat(dest[1])
 	t.nElem = sqlid.AsInt64(dest[2])
-	t.hashes = int(sqlid.AsInt64(dest[3]))
+	t.hashes = int(hashes)
 	return nil
 }
 
@@ -200,7 +227,7 @@ func (t *table) create() error {
 func (t *table) Disconnect() error { return nil }
 
 func (t *table) Destroy() error {
-	if _, err := t.conn.ExecContext(context.Background(), `DROP TABLE `+t.qualified(), nil); err != nil {
+	if _, err := t.conn.ExecContext(context.Background(), `DROP TABLE IF EXISTS `+t.qualified(), nil); err != nil {
 		return fmt.Errorf("bloom: drop storage: %w", err)
 	}
 	return nil
@@ -241,6 +268,9 @@ func (t *table) Open() (sqlite.VTabCursor, error) {
 // blob. Update/Delete are unsupported by Bloom filters and return an
 // error.
 func (t *table) Insert(cols []driver.Value, _ *int64) error {
+	if t.broken != nil {
+		return t.broken
+	}
 	if len(cols) < 2 {
 		return fmt.Errorf("bloom: insert expects (present, word) columns")
 	}
@@ -288,6 +318,9 @@ type cursor struct {
 }
 
 func (c *cursor) Filter(_ int, _ string, args []driver.Value) error {
+	if c.table.broken != nil {
+		return c.table.broken
+	}
 	if len(args) == 0 {
 		return errors.New("bloom: Filter received no constraint argument")
 	}
@@ -377,8 +410,8 @@ func parseArgs(t *table, args []string) error {
 			p = f
 		case "k", "hashes":
 			n, err := strconv.Atoi(unquote(val))
-			if err != nil || n <= 0 {
-				return fmt.Errorf("bloom: k must be a positive integer, got %q", val)
+			if err != nil || n <= 0 || n > maxHashes {
+				return fmt.Errorf("bloom: k must be an integer in 1..%d, got %q", maxHashes, val)
 			}
 			k = n
 		default:
@@ -405,7 +438,7 @@ func optimalK(p float64) int {
 	if k < 1 {
 		return 1
 	}
-	return int(k)
+	return int(min(k, maxHashes))
 }
 
 // optimalBytes returns ceil(m/8), where m = -n*ln(p) / (ln(2))² is the

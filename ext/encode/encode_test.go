@@ -3,6 +3,7 @@ package encode_test
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 
 	sqlite "gosqlite.org"
@@ -82,3 +83,31 @@ func TestDecode_Malformed(t *testing.T) {
 }
 
 var _ func(*sqlite.Conn) error = encode.Register
+
+// Each 'z' in ascii85 stands for four zero bytes, so the decoded form can be
+// four times the text's length. A destination sized to the text truncated it
+// silently.
+func TestDecode_Ascii85ZeroGroups(t *testing.T) {
+	ctx, db := openDB(t)
+	cases := []struct{ in, wantHex string }{
+		{"zzzz", strings.Repeat("00", 16)},
+		{"z", "00000000"},
+	}
+	for _, c := range cases {
+		var got string
+		if err := db.QueryRowContext(ctx, `SELECT hex(decode(?, 'ascii85'))`, c.in).Scan(&got); err != nil {
+			t.Fatalf("decode(%q): %v", c.in, err)
+		}
+		if got != strings.ToUpper(c.wantHex) {
+			t.Errorf("decode(%q, 'ascii85') = %s, want %s", c.in, got, strings.ToUpper(c.wantHex))
+		}
+	}
+	// A long all-zero blob round-trips, whatever the encoder chose.
+	var n int64
+	if err := db.QueryRowContext(ctx, `SELECT length(decode(encode(zeroblob(1000), 'ascii85'), 'ascii85'))`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1000 {
+		t.Errorf("zeroblob(1000) round-trip length = %d, want 1000", n)
+	}
+}

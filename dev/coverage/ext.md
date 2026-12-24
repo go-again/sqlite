@@ -25,6 +25,13 @@ Status legend:
 | series | ~150 | [SQLite series.c](https://sqlite.org/series.html) | ✓ landed | `ext/series` + `ext/series/auto` | `ext/series/series_test.go` |
 | statement | ~240 | [ncruces/ext/statement](https://pkg.go.dev/github.com/ncruces/go-sqlite3/ext/statement) | ✓ landed | `ext/statement` + `ext/statement/auto` | `ext/statement/statement_test.go` |
 
+### Vtab edge cases
+
+| ext | Behavior | Test pin |
+|---|---|---|
+| bloom | on reconnect, a shadow row with an empty or NULL bit array (which divided by zero), no hash functions (every word looked present) or no row at all makes queries and inserts fail with an error, while `DROP TABLE` still works; `k`, given or default, is bounded to 1..1024 | `TestBloom_CorruptStorageRefused`, `TestBloom_HashCountBounded`, `TestBloom_DefaultHashCountBounded` |
+| bloom, spellfix1 | dropping the virtual table succeeds when its `<name>_storage` shadow table is already gone, on a fresh connection too (`Destroy` uses `DROP TABLE IF EXISTS`; bloom's reconnect no longer fails) | `TestDestroyWithoutStorage` (both packages), `TestBloom_DropWithoutStorage` |
+
 `array` supports two binding styles: transparent via `sqlite.Pointer(slice)` (preferred — the binding lasts one execution and is released when it ends, no caller cleanup needed) and explicit `array.Bind(c, slice) → token, release()` for long-lived bindings or int64-sentinel use cases.
 
 `bloom` persists the bit array to a `<vtab>_storage` shadow table via the incremental BLOB API ([`(*Conn).OpenBlob`](../../blob.go)). Filter state survives `db.Close()` / reconnect. Hashes use Kirsch–Mitzenmacher double-hashing over FNV-1a streams seeded with stable salts so bit positions match across process restarts.
@@ -62,6 +69,13 @@ Status legend:
 | ipaddr | ~150 | [ncruces/ext/ipaddr](https://pkg.go.dev/github.com/ncruces/go-sqlite3/ext/ipaddr) | ✓ landed | `ext/ipaddr` + `ext/ipaddr/auto` | `ext/ipaddr/ipaddr_test.go` |
 | zorder | ~120 | [ncruces/ext/zorder](https://pkg.go.dev/github.com/ncruces/go-sqlite3/ext/zorder) | ✓ landed | `ext/zorder` + `ext/zorder/auto` | `ext/zorder/zorder_test.go` |
 
+### Scalar edge cases
+
+| ext | Behavior | Test pin |
+|---|---|---|
+| regexp | an optional group that took no part in the match is no match (`regexp_instr` 0, `regexp_substr` ''); a negative subexpr is an error, a subexpr past the group count no match (both panicked) | `TestRegexp_UnmatchedGroupAndNegativeSubexpr` |
+| encode | `decode(…, 'ascii85')` expands each `z` to four zero bytes in full (it truncated) | `TestDecode_Ascii85ZeroGroups` |
+
 `uuid` covers every RFC 4122 / DCE version: v1, v2 (DCE Security, via `uuid(2, domain, id)` with `uuid_extract_domain` / `uuid_extract_id`), v3, v4, v5, v6, v7, plus parsing, formatting, and version/timestamp extraction. The v2 id is supplied explicitly rather than read from the process (`os.Getuid`/`Getgid`), keeping generation portable and deterministic.
 
 ## Aggregates / windows (pure Go)
@@ -70,6 +84,12 @@ Status legend:
 |---|---|---|---|---|---|
 | stats | ~960 | [ncruces/ext/stats](https://pkg.go.dev/github.com/ncruces/go-sqlite3/ext/stats) | ✓ landed | `ext/stats` + `ext/stats/auto` | `ext/stats/stats_test.go` |
 | unicode | ~280 | [ncruces/ext/unicode](https://pkg.go.dev/github.com/ncruces/go-sqlite3/ext/unicode) | ⚠ partial | `ext/unicode` + `ext/unicode/auto` | `ext/unicode/unicode_test.go` |
+
+### Aggregate edge cases
+
+| ext | Behavior | Test pin |
+|---|---|---|
+| stats | a NaN or infinite position in `percentile` / `percentile_cont` / `percentile_disc` is an out-of-range error (NaN indexed with `int(NaN)`) | `TestStats_PercentileNonFinitePosition` |
 
 `unicode` is ⚠ partial because the REGEXP override is intentionally not registered (would conflict with `ext/regexp`'s richer surface) and the `icu_load_collation` SQL-side helper isn't exposed (collations register through Go-side [unicode.RegisterLocaleCollation] instead). Auto-registration intentionally leaves SQLite's LIKE built-in alone to preserve the LIKE optimization; opt in via [unicode.RegisterLike] = true or [unicode.RegisterLikeOnly].
 

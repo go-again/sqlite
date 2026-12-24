@@ -391,3 +391,24 @@ func TestStats_ScalarHelpers(t *testing.T) {
 		t.Errorf("cot(1)=%v, want %v", cot, 1/math.Tan(1))
 	}
 }
+
+// A NaN position passed the [0, 1] range check (every comparison with NaN is
+// false) and then indexed the sorted values with int(NaN), which panics on
+// amd64.
+func TestStats_PercentileNonFinitePosition(t *testing.T) {
+	_, sc := openDB(t)
+	ctx := context.Background()
+	for _, q := range []string{
+		`SELECT percentile_cont(x, 'nan') FROM samples`,
+		`SELECT percentile_disc(x, 'NaN') FROM samples`,
+		`SELECT percentile(x, 'nan') FROM samples`,
+		`SELECT percentile_cont(x, 'inf') FROM samples`,
+		`SELECT percentile_cont(x, '-inf') FROM samples`,
+	} {
+		var got sql.NullFloat64
+		err := sc.QueryRowContext(ctx, q).Scan(&got)
+		if err == nil || !strings.Contains(err.Error(), "position") {
+			t.Errorf("%s: err = %v (value %v), want a position error", q, err, got)
+		}
+	}
+}

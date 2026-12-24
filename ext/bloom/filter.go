@@ -51,7 +51,7 @@ func WithFalsePositiveRate(p float64) CreateOption {
 }
 
 // WithHashes sets the number of hash functions probed per key (the `k`
-// argument). Default: the optimal count for the chosen p.
+// argument, 1 to 1024). Default: the optimal count for the chosen p.
 func WithHashes(k int) CreateOption { return func(c *createConfig) { c.k = k } }
 
 // WithIfNotExists makes Create idempotent: if the table already exists,

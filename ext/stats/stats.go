@@ -480,7 +480,9 @@ func (q *percentile) at(pos float64) (float64, error) {
 	if q.kind == percentile100 {
 		pos = pos / 100
 	}
-	if pos < 0 || pos > 1 {
+	// NaN fails every comparison, so test for the range rather than
+	// against it; int(NaN) below would index out of bounds.
+	if !(pos >= 0 && pos <= 1) {
 		return 0, errors.New("percentile: position out of range [0, 1]")
 	}
 	// Sort once per Value call. For the typical analytics use case

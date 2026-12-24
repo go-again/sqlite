@@ -189,3 +189,52 @@ func TestRegexp_Unicode(t *testing.T) {
 		t.Error("Unicode REGEXP failed")
 	}
 }
+
+// An optional group that took no part in the match has no position. It used
+// to be offset by start and sliced out of the text, which panicked; a negative
+// subexpr indexed before the submatch slice and panicked too.
+func TestRegexp_UnmatchedGroupAndNegativeSubexpr(t *testing.T) {
+	_, sc := openDB(t)
+	ctx := context.Background()
+
+	var sub sql.NullString
+	if err := sc.QueryRowContext(ctx, `SELECT regexp_substr('abc', 'a(x)?', 1, 1, 1)`).Scan(&sub); err != nil {
+		t.Fatalf("regexp_substr unmatched group: %v", err)
+	}
+	if sub.String != "" {
+		t.Errorf("regexp_substr unmatched group = %q, want no match", sub.String)
+	}
+
+	var pos int64
+	if err := sc.QueryRowContext(ctx, `SELECT regexp_instr('zzzabc', 'a(x)?', 2, 1, 0, 1)`).Scan(&pos); err != nil {
+		t.Fatalf("regexp_instr unmatched group: %v", err)
+	}
+	if pos != 0 {
+		t.Errorf("regexp_instr unmatched group = %d, want 0 (no match)", pos)
+	}
+
+	// The group that did take part still reports its own position.
+	if err := sc.QueryRowContext(ctx, `SELECT regexp_instr('zzzaxc', 'a(x)?', 2, 1, 0, 1)`).Scan(&pos); err != nil {
+		t.Fatalf("regexp_instr matched group: %v", err)
+	}
+	if pos != 5 {
+		t.Errorf("regexp_instr matched group = %d, want 5", pos)
+	}
+
+	for _, q := range []string{
+		`SELECT regexp_substr('abc', 'b', 1, 1, -1)`,
+		`SELECT regexp_instr('abc', 'b', 1, 1, 0, -1)`,
+	} {
+		if err := sc.QueryRowContext(ctx, q).Scan(&sub); err == nil || !strings.Contains(err.Error(), "subexpr") {
+			t.Errorf("%s: err = %v, want a subexpr error", q, err)
+		}
+	}
+
+	// A subexpr far past the group count is no match, not an overflow.
+	if err := sc.QueryRowContext(ctx, `SELECT regexp_substr('abc', 'b', 1, 1, 9223372036854775807)`).Scan(&sub); err != nil {
+		t.Fatalf("huge subexpr: %v", err)
+	}
+	if sub.String != "" {
+		t.Errorf("huge subexpr = %q, want no match", sub.String)
+	}
+}
