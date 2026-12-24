@@ -2,6 +2,9 @@ package vault
 
 import (
 	"crypto/rand"
+	"errors"
+	"fmt"
+	"os"
 	"strings"
 
 	"gosqlite.org/vfs"
@@ -33,6 +36,9 @@ func (v *VFS) sidecarCipher(name string, flags vfs.OpenFlags) (crypto.PageCipher
 		if c != nil {
 			return c.cipher, nil
 		}
+		if cph, found, err := v.closedCipher(db); found || err != nil {
+			return cph, err
+		}
 	}
 	v.cipherMu.Lock()
 	defer v.cipherMu.Unlock()
@@ -52,6 +58,34 @@ func (v *VFS) sidecarCipher(name string, flags vfs.OpenFlags) (crypto.PageCipher
 		v.ephemeral = cph
 	}
 	return v.ephemeral, nil
+}
+
+// closedCipher returns the data-key cipher of the database at db, which this
+// process does not have open, and whether there is one. Cleaning up after a
+// transaction across ATTACHed databases, SQLite reads the journal of each of
+// them, open or not, to see whether it still names the super-journal; under
+// another key, the name reads as noise, and the super-journal goes while a
+// journal still needs it. The container is read, under this VFS's keys, without
+// its lock: only its key is wanted, and the journal is read, never written.
+func (v *VFS) closedCipher(db string) (crypto.PageCipher, bool, error) {
+	f, err := os.Open(db)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	kc := v.keyCfg
+	kc.writeAs, kc.anchor, kc.authenticate, kc.ctx, kc.owner = nil, nil, false, nil, nil
+	c, err := newContainerOver(fileBacking{f}, true, defaultBlockSize, defaultPageSize, defaultSegEntries, CompressionDefault, kc)
+	if err != nil {
+		return nil, false, fmt.Errorf("vault: read the key of %q for its journal: %w", db, err)
+	}
+	cph := c.cipher
+	if err := c.back.Close(); err != nil {
+		return nil, false, err
+	}
+	return cph, true, nil
 }
 
 // openSuperJournal is SQLITE_OPEN_SUPER_JOURNAL, the flag of the file that ties

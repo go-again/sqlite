@@ -796,6 +796,9 @@ func (c *container) writeBlocks(data []byte, physOffset, blocks uint64) error {
 //     concurrency.
 func (c *container) commit() error { return c.commitWith(true) }
 
+// testHookCommitted, when set, runs after each commit of any container.
+var testHookCommitted func()
+
 // commitWith is commit, with both fsyncs skipped unless durable. A commit that
 // skips them is still atomic in memory and survives the process crashing, but a
 // power loss can leave the superblock on disk ahead of what it points to: what
@@ -878,6 +881,9 @@ func (c *container) commitWith(durable bool) error {
 	c.consistent = false
 	c.unsynced = !durable
 	c.dirtySegs = nil // every change since the last commit is now durable
+	if testHookCommitted != nil {
+		testHookCommitted()
+	}
 	// Advance the external replay floor now that newGen is durable. The store is
 	// surfaced as an error because the caller must know the anti-replay floor did
 	// NOT advance — a lagging floor leaves a window in which a rollback to a
