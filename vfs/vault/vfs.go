@@ -800,7 +800,8 @@ func (p *passFile) ReadAt(b []byte, off int64) (int, error) {
 	if rerr != nil && rerr != io.EOF {
 		return 0, rerr
 	}
-	p.cryptPages(span[:(int64(rn)/u)*u], unitStart, false) // decrypt the full units we read
+	rn = rn / int(u) * int(u) // a unit cut short is past the end (see [passFile.Size])
+	p.cryptPages(span[:rn], unitStart, false)
 	lo := off - unitStart
 	avail := int64(rn) - lo
 	if avail <= 0 {
@@ -835,7 +836,9 @@ func (p *passFile) WriteAt(b []byte, off int64) (int, error) {
 		if rerr != nil && rerr != io.EOF {
 			return 0, rerr
 		}
-		p.cryptPages(span[:(int64(rn)/u)*u], unitStart, false)
+		whole := rn / int(u) * int(u)
+		clear(span[whole:rn]) // a unit cut short is past the end: rewritten from zeros
+		p.cryptPages(span[:whole], unitStart, false)
 		copy(span[off-unitStart:], b)
 	}
 	p.cryptPages(span, unitStart, true)
@@ -844,15 +847,33 @@ func (p *passFile) WriteAt(b []byte, off int64) (int, error) {
 	}
 	return len(b), nil
 }
-func (p *passFile) Truncate(n int64) error                 { return p.f.Truncate(n) }
+
+// Truncate resizes the file. An encrypted one is cut at the next whole cipher
+// unit at or above n, never inside one, which could no longer be decrypted. The
+// few bytes kept past n are ones SQLite already ignores: frames of an earlier
+// WAL generation, or records past a journal's count.
+func (p *passFile) Truncate(n int64) error {
+	if p.cipher != nil {
+		n = (n + auxCryptUnit - 1) / auxCryptUnit * auxCryptUnit
+	}
+	return p.f.Truncate(n)
+}
+
 func (p *passFile) Sync(vfs.SyncFlags) error               { return syncBacking(p.f) } // barrier, not F_FULLFSYNC (see syncBacking)
 func (p *passFile) SectorSize() int                        { return defaultBlockSize }
 func (p *passFile) DeviceCharacteristics() vfs.DeviceFlags { return 0 }
 
+// Size is the file's length; for an encrypted one, its whole cipher units. The
+// VFS writes only whole units, so a unit cut short is the tail of a write torn
+// by a crash. It can't be decrypted, and is reported as past the end, where
+// SQLite ignores an incomplete WAL frame or journal record.
 func (p *passFile) Size() (int64, error) {
 	fi, err := p.f.Stat()
 	if err != nil {
 		return 0, err
+	}
+	if p.cipher != nil {
+		return fi.Size() / auxCryptUnit * auxCryptUnit, nil
 	}
 	return fi.Size(), nil
 }
