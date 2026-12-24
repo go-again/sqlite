@@ -33,10 +33,10 @@
 // # Composition
 //
 // memdb is a **terminal** VFS — it owns the page store directly and
-// does not expose `Options.WrapVFS`. The disk-oriented wrappers
-// [gosqlite.org/vfs/cksm] and
-// [gosqlite.org/vfs/crypto] cannot meaningfully layer
-// over an in-memory store, and there is no inner VFS to chain to.
+// does not expose `Options.WrapVFS`, so there is no inner VFS to chain
+// to. Wrappers can stack on top of it: [gosqlite.org/vfs/cksm] and
+// [gosqlite.org/vfs/crypto] run over memdb in a rollback journal mode
+// (memdb has no shared memory, so not in WAL mode).
 //
 // # Naming convention
 //

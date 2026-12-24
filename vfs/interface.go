@@ -9,9 +9,8 @@ import (
 // VFS is a user-implementable SQLite virtual file system. Register an
 // implementation with [Register]; reference it from a DSN as
 // `?vfs=<name>` (or via sqlite.Config). The dispatcher drives an
-// arbitrary VFS through the same battle-tested trampolines that back
-// the built-in vfs/memdb and vfs/mvcc backends — implementing this
-// interface is all a downstream backend (object store, fault injector,
+// arbitrary VFS through one shared set of C-ABI trampolines —
+// implementing this interface is all a downstream backend (object store, fault injector,
 // tmpfs-on-a-budget, …) needs.
 //
 // Concurrency: SQLite calls these methods on the goroutine driving the

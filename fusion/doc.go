@@ -58,11 +58,12 @@
 // lengths. Typical KNN/Search workloads pass slices in the 10–100
 // element range; the merged output is bounded by N+M. The package
 // makes no claim about scaling to millions of input elements per
-// slice — pre-truncate via WithLimit on the vec/fts side first.
+// slice — pre-truncate on the vec/fts side first (k for KNN, WithLimit
+// for fts).
 //
 // # See also
 //
-//   - [gosqlite.org/vec.KNNSlice] / [gosqlite.org/fts.SearchSlice]
+//   - [gosqlite.org/vec.Table.KNNSlice] / [gosqlite.org/fts.Index.SearchSlice]
 //     — the typical input producers.
 //   - examples/features/search/fusion-hybrid — runnable end-to-end demo that
 //     wires a vec.KNN ranking and an fts.Search ranking through RRF2.

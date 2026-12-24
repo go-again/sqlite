@@ -100,13 +100,13 @@
 // [New] errors with [ErrAlreadyExists] (wrapped) if the named table
 // already exists. Pass [WithIfNotExists] to make the call a no-op on
 // subsequent runs — useful for migrate-on-startup. The existing
-// table's schema is NOT validated; use [Open] for strict matching.
+// table's schema is NOT validated, and [Open] does not validate it
+// either: the caller asserts that the arguments match the table.
 //
 // # Observability
 //
-// Search/Insert/Delete operations can be wrapped with slog logging, an OTEL
-// trace span, or a metrics recorder by composing the optional decorators in
-// observability.go.
+// Search/Insert/Delete operations can report to slog ([WithLogger]) or to a
+// [Recorder] ([WithRecorder]), which can feed metrics or trace spans.
 //
 // # See also
 //

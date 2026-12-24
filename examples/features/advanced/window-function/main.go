@@ -17,9 +17,9 @@ import (
 )
 
 // runningSum keeps the moving sum over a numeric column. Inverse
-// undoes a row's contribution when it leaves the frame, so this
-// works for any windowed plan including sliding frames where SQLite
-// can't recompute from scratch.
+// undoes a row's contribution when it leaves the frame, which is what
+// SQLite calls to move a sliding frame (ROWS BETWEEN 1 PRECEDING AND
+// CURRENT ROW); an aggregate without an inverse can't be used there.
 type runningSum struct{ total float64 }
 
 func (s *runningSum) Step(_ *sqlite.FunctionContext, args []driver.Value) error {

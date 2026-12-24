@@ -18,11 +18,11 @@
 //
 // A NULL argument, data or size, returns NULL.
 //
-// Each SQL function is registered only when the corresponding
-// [crypto.Hash] is available — registration is gated on
-// `crypto.Hash.Available()`, which is true only when the implementing
-// package has been imported. To make a function available, side-effect-
-// import its package:
+// blake3 and xxh64 are always registered. Each other SQL function is
+// registered only when the corresponding [crypto.Hash] is available —
+// registration is gated on `crypto.Hash.Available()`, which is true only
+// when the implementing package has been imported. To make a function
+// available, side-effect-import its package:
 //
 //	import (
 //	    _ "crypto/md5"

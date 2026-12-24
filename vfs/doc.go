@@ -21,7 +21,7 @@
 // The canonical use case is shipping seed data inside the binary. A CLI
 // tool that wants to read from a pre-populated SQLite catalog embeds the
 // database file, registers it as a VFS via New, and opens it as a normal
-// *sql.DB with `?vfs=<name>&mode=ro`. The three entry points:
+// *sql.DB with `file:<path>?vfs=<name>&mode=ro`. The three entry points:
 //
 //   - New(fs.FS) (name, *FS, error) — registers fs under a fresh unique
 //     name; pass the name back via the DSN's ?vfs= parameter.
@@ -35,9 +35,9 @@
 //
 // New is a [Register] of a read-only adapter over the fs.FS, so it runs on
 // the same dispatcher, and has the same close safety ([Unregister],
-// [ErrInUse]), as any other VFS here. The VFS is
-// read-only — any write the engine attempts is rejected; append &mode=ro so
-// SQLite refuses writes at open time and you get a clear error rather than a
+// [ErrInUse]), as any other VFS here. The VFS is read-only — any write
+// the engine attempts is rejected; add mode=ro to the file: URI so SQLite
+// refuses writes at open time and you get a clear error rather than a
 // surprise mid-query.
 //
 // # User-implementable VFS

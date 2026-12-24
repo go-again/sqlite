@@ -202,7 +202,9 @@
 //     of main DB + journal + WAL + temp files).
 //   - gosqlite.org/vfs/cksm — pure-Go page-level checksum
 //     VFS (Fletcher-style 8-byte trailer per page, on-disk compatible
-//     with SQLite's cksumvfs). Composes beneath vfs/crypto.
+//     with SQLite's cksumvfs). Stacks on top of vfs/crypto
+//     (cksm.Options{WrapVFS: cryptoName}); the reverse order never
+//     checksums.
 //   - gosqlite.org/vfs/mvcc — in-memory MVCC VFS with
 //     snapshot-isolation reads + atomic publish on commit; shared
 //     (file:/name) and private (file:name) DBs.

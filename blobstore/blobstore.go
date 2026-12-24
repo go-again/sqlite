@@ -73,9 +73,10 @@ func checkChunk(id, chunk int64) error {
 	return nil
 }
 
-// Open prepares a Store backed by three tables derived from name:
+// Open prepares a Store backed by four tables derived from name:
 // "<name>_objects" (object metadata), "<name>_blocks" (the refcounted chunk
-// bytes), and "<name>_chunks" (the (obj, seq) -> block mapping). It creates them
+// bytes), "<name>_chunks" (the (obj, seq) -> block mapping), and
+// "<name>_versions" (the kept versions of each object). It creates them
 // if they do not exist, so it is safe to call on every startup. name must be a
 // valid SQL identifier (letters, digits, underscore; not starting with a digit).
 //

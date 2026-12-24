@@ -1,6 +1,6 @@
 // udf-context: the FunctionContext substrate for custom SQL functions —
 // per-argument auxiliary-data caching (compile a regexp once for a constant
-// pattern, reuse it for every row) and result/argument subtypes.
+// pattern, reuse it for every row).
 //
 // Run with:
 //

@@ -125,7 +125,9 @@ type Options struct {
 	// writer list); the writer list is administered thereafter by masters via
 	// [Rewrap]/[Rekey]. At open, Masters is the trust anchor — the authorized
 	// writers are taken from the master-signed keyslot — so a reader only pins
-	// Masters. Set at create only.
+	// Masters. It sets the writer list when a container is created (and when
+	// [Compact] rewrites one under a new key); an open takes the writers from
+	// the keyslot instead.
 	Writers []keyring.WriterRecipient
 
 	// WriteAs is the writer identity that signs commits on this connection; it

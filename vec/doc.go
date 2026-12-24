@@ -114,7 +114,8 @@
 // [Create] errors with [ErrAlreadyExists] (wrapped) if the table
 // already exists. Pass [WithIfNotExists] to make the call a no-op on
 // subsequent runs — useful for migrate-on-startup. The existing
-// table's schema is NOT validated; use [Open] for strict matching.
+// table's schema is NOT validated, and [Open] does not validate it
+// either: the caller asserts that the arguments match the table.
 //
 // # Platform coverage
 //

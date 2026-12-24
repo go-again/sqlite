@@ -72,8 +72,7 @@ func New(f fs.FS) (string, *FS, error) {
 // returning the DSN-ready VFS name and a handle. The caller MUST keep
 // r alive (and its contents immutable) for as long as any database is
 // open against the returned VFS. The reported file name within the VFS
-// is "db" — open it via `?vfs=<name>&filename=db&mode=ro`, or just
-// `file:db?vfs=<name>&mode=ro`.
+// is "db" — open it as `file:db?vfs=<name>&mode=ro`.
 //
 // Common use: you have a database baked into memory (decompressed, or
 // fetched from a network) and you want SQLite to read it without

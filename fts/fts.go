@@ -110,8 +110,7 @@ type createConfig struct {
 // ErrAlreadyExists. The existing table's schema is NOT validated
 // against the columns / tokenizer / mode you pass — if those differ
 // from what the table was created with, Insert / Search may surface
-// errors at runtime. Use Open instead when you want strict schema-
-// match semantics on an existing table.
+// errors at runtime. Open does not validate the schema either.
 //
 // Typical use is migrate-on-startup where you want the create to be a
 // no-op on subsequent runs.
@@ -534,7 +533,7 @@ func WithSnippet(column, before, after, ellipsis string, tokens int) SearchOptio
 // names. External-content FTS5 tables CAN filter on their declared
 // columns (the column list mirrors the source), but filtering on
 // columns that exist ONLY on the source table requires JOINing — use
-// [SearchSQL] together with [WithJoin] for that pattern.
+// [Index.SearchSQL] together with [WithJoin] for that pattern.
 //
 // Example:
 //

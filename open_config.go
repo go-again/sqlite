@@ -331,8 +331,7 @@ func (d *DB) SetAutoVacuum(ctx context.Context, mode AutoVacuumMode) error {
 // eagerly and bundles the [Config.VFSCloser] lifecycle. BuildDSN exists
 // for the integration case.
 //
-// VFS teardown is NOT wired here — this is pure DSN rendering. Use [Open]
-// if you set [Config.VFSCloser]; only it bundles that into db.Close().
+// VFS teardown is NOT wired here — this is pure DSN rendering.
 func BuildDSN(cfg Config) string {
 	return buildDSN(cfg, cfg.VFS)
 }

@@ -622,14 +622,12 @@ func TestGetLimit_RoundTrip(t *testing.T) {
 	}
 }
 
-// TestCoexistence_CustomNameAlongsideMattn demonstrates how to share a
-// binary with mattn/go-sqlite3 by registering this driver under a separate
-// name. Both drivers respond to sql.Open with their respective names; no
-// conflict because we don't try to take "sqlite3" away when this pattern is
-// used.
-//
-// The README's "Coexistence with mattn/go-sqlite3" section points readers
-// at this test for a working example.
+// TestCoexistence_CustomNameAlongsideMattn checks that the driver also
+// works registered under a second name. That alone does not let it share a
+// binary with mattn/go-sqlite3: both register "sqlite3" at init, and the
+// second registration panics. Rename mattn's at link time instead, with
+// -ldflags "-X 'github.com/mattn/go-sqlite3.driverName=sqlite3-cgo'"
+// (see docs/reference/driver-names.md).
 func TestCoexistence_CustomNameAlongsideMattn(t *testing.T) {
 	customName := uniqueName("gosqlite-coexist")
 
@@ -657,8 +655,8 @@ func TestCoexistence_CustomNameAlongsideMattn(t *testing.T) {
 	// The default "sqlite3" name still works too — both routes hit our
 	// driver in this test, but in production a sibling mattn import would
 	// have grabbed "sqlite3" first and our init() would have panicked.
-	// (See README for the recommended pattern: link only one side under
-	// "sqlite3" or use mattn's `tag` build flag to suppress its init.)
+	// (docs/reference/driver-names.md gives the link-time rename that
+	// avoids it.)
 	db2, err := sql.Open(DriverNameSQLite3, ":memory:")
 	if err != nil {
 		t.Fatal(err)

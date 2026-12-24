@@ -7,7 +7,7 @@
 //	CREATE VIRTUAL TABLE adults USING statement(
 //	    'SELECT id, name FROM users WHERE age >= ?');
 //
-//	-- min_age is exposed as a HIDDEN column; constrain it to bind ?1.
+//	-- ?1 is exposed as a HIDDEN column named "?1"; constrain it to bind ?1.
 //	SELECT * FROM adults WHERE "?1" = 18;
 //
 // Named parameters become correspondingly-named HIDDEN columns:

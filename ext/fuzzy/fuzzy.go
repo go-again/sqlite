@@ -16,6 +16,14 @@
 // fuzzy vocabulary): these are stateless scalars over two strings.
 // Ported in spirit from the sqlean `fuzzy` module.
 //
+// # Cost
+//
+// levenshtein and damerau_levenshtein take time proportional to the product
+// of the two lengths in runes, and jaro and jaro_winkler up to that much, with
+// no length limit: two 100,000-rune strings cost 10^10 steps. Bound the input
+// length (length(a) < N in the WHERE clause, or a CHECK constraint) before
+// calling them on text an untrusted party controls.
+//
 // # Usage
 //
 //	import (
