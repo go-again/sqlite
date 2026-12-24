@@ -240,6 +240,9 @@ func (s *stmt) exec(ctx context.Context, args []driver.NamedValue) (r driver.Res
 			if allocs, err = s.c.bind(s.pstmt, n, args, s.bindBuf); err != nil {
 				return err
 			}
+			if err := s.c.checkReadOnly(s.pstmt); err != nil {
+				return err
+			}
 
 			// Step
 			rc, err := s.c.step(s.pstmt)
@@ -306,6 +309,9 @@ func (s *stmt) exec(ctx context.Context, args []driver.NamedValue) (r driver.Res
 		var allocs []cBinding
 		err = func() error {
 			if err := s.bindScript(pstmt, args, sa, &allocs, psql); err != nil {
+				return err
+			}
+			if err := s.c.checkReadOnly(pstmt); err != nil {
 				return err
 			}
 
@@ -513,6 +519,10 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 		if allocs, err = s.c.bind(s.pstmt, n, args, nil); err != nil {
 			return nil, err
 		}
+		if err := s.c.checkReadOnly(s.pstmt); err != nil {
+			_ = s.c.releaseBindings(s.pstmt, allocs)
+			return nil, err
+		}
 
 		// Step
 		rc, err := s.c.step(s.pstmt)
@@ -601,6 +611,9 @@ func (s *stmt) query(ctx context.Context, args []driver.NamedValue) (r driver.Ro
 		}
 		err = func() (err error) {
 			if err := s.bindScript(pstmt, args, sa, &allocs, psql); err != nil {
+				return err
+			}
+			if err := s.c.checkReadOnly(pstmt); err != nil {
 				return err
 			}
 

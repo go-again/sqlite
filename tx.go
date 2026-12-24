@@ -2,7 +2,9 @@ package sqlite // import "gosqlite.org"
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
+	"fmt"
 
 	sqlite3 "modernc.org/sqlite/lib"
 )
@@ -15,6 +17,23 @@ type tx struct {
 	ctx context.Context
 }
 
+// errReadOnlyTx is the error of a statement that writes, run in a ReadOnly
+// transaction.
+var errReadOnlyTx = &Error{msg: "sqlite: attempt to write in a read-only transaction (TxOptions.ReadOnly)", code: sqlite3.SQLITE_READONLY}
+
+// newTx begins a transaction. Every SQLite transaction is serializable, which
+// satisfies every isolation level database/sql names up to
+// sql.LevelSerializable; a stronger one (sql.LevelLinearizable) is an error.
+// In a ReadOnly transaction a statement that writes (one sqlite3_stmt_readonly
+// does not report read-only, CREATE TEMP TABLE included) fails before it runs,
+// with an error whose Code is SQLITE_READONLY; it also begins DEFERRED,
+// whatever _txlock says. The check is the driver's, made on the statements it
+// runs: it costs no PRAGMA, so it leaves every prepared statement as it is.
+// SQLite counts PRAGMA journal_mode and PRAGMA wal_checkpoint as writing even
+// when they only read, so both are refused too; an EXPLAIN never runs its
+// statement and is allowed. Deserialize and NewRestore are refused as well.
+// Writes that are not statements, through an incremental Blob or
+// ApplyChangeset, are not checked.
 func newTx(ctx context.Context, c *conn, opts driver.TxOptions) (*tx, error) {
 	// An already-done context fails at once, as ExecContext does, rather
 	// than running BEGIN — which with _txlock=immediate could wait out the
@@ -22,18 +41,30 @@ func newTx(ctx context.Context, c *conn, opts driver.TxOptions) (*tx, error) {
 	if err := ctxDone(ctx); err != nil {
 		return nil, err
 	}
+	if level := sql.IsolationLevel(opts.Isolation); level < sql.LevelDefault || level > sql.LevelSerializable {
+		return nil, fmt.Errorf("sqlite: isolation level %v is not supported; SQLite transactions are serializable", level)
+	}
 	r := &tx{c: c, ctx: ctx}
 
-	sql := "begin"
+	begin := "begin"
 	if !opts.ReadOnly && c.beginMode != "" {
-		sql = "begin " + c.beginMode
+		begin = "begin " + c.beginMode
 	}
 
-	if err := r.exec(ctx, sql); err != nil {
+	if err := r.exec(ctx, begin); err != nil {
 		return nil, err
 	}
-
+	c.readOnlyTx = opts.ReadOnly
 	return r, nil
+}
+
+// checkReadOnly refuses pstmt, about to run, if it writes and c is in a
+// ReadOnly transaction.
+func (c *conn) checkReadOnly(pstmt uintptr) error {
+	if c.readOnlyTx && sqlite3.Xsqlite3_stmt_readonly(c.tls, pstmt) == 0 && sqlite3.Xsqlite3_stmt_isexplain(c.tls, pstmt) == 0 {
+		return errReadOnlyTx
+	}
+	return nil
 }
 
 // Commit implements driver.Tx.
@@ -44,6 +75,7 @@ func newTx(ctx context.Context, c *conn, opts driver.TxOptions) (*tx, error) {
 // transaction is rolled back, as database/sql rolls it back when that context
 // ends before Commit.
 func (t *tx) Commit() (err error) {
+	t.c.readOnlyTx = false
 	err = t.exec(t.ctx, "commit")
 	if err == nil {
 		return nil
@@ -70,6 +102,7 @@ func (t *tx) Commit() (err error) {
 // calls Rollback to clean up once that context is done, and the ROLLBACK must
 // run then. It takes no lock another connection could hold.
 func (t *tx) Rollback() (err error) {
+	t.c.readOnlyTx = false
 	return t.exec(context.Background(), "rollback")
 }
 

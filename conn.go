@@ -83,10 +83,13 @@ type conn struct {
 	// while positive the progress handler checks canceled (see control.go).
 	cancelDepth int
 
-	writeTimeFormat   string
-	beginMode         string
-	loc               *time.Location
-	intToTime         bool
+	writeTimeFormat string
+	beginMode       string
+	loc             *time.Location
+	intToTime       bool
+	// readOnlyTx is set during a transaction begun with TxOptions.ReadOnly
+	// (see newTx and checkReadOnly).
+	readOnlyTx        bool
 	textToTime        bool
 	integerTimeFormat string
 
@@ -1666,6 +1669,9 @@ func (c *conn) Deserialize(buf []byte) (err error) {
 	if c.closed() {
 		return errConnClosed
 	}
+	if c.readOnlyTx {
+		return errReadOnlyTx
+	}
 	bufLen := len(buf)
 	if bufLen == 0 {
 		return fmt.Errorf("sqlite: empty buffer passed to Deserialize")
@@ -1715,6 +1721,9 @@ func (c *conn) NewBackup(dstUri string) (*Backup, error) {
 func (c *conn) NewRestore(srcUri string) (*Backup, error) {
 	if c.closed() {
 		return nil, errConnClosed
+	}
+	if c.readOnlyTx {
+		return nil, errReadOnlyTx
 	}
 	srcConn, err := newConn(srcUri)
 	if err != nil {

@@ -279,10 +279,10 @@ Run locally with `go test ./tests/sql/...`.
 |---|---|---|
 | BEGIN + COMMIT | ✓ typed | `TestTransaction_BeginCommit` |
 | ROLLBACK | ✓ typed | `TestTransaction_Rollback` |
-| Isolation levels (database/sql) | ✓ typed | `TestTransaction_IsolationLevels` |
+| Isolation levels (database/sql): every level up to `LevelSerializable` is satisfied by SQLite's serializable transactions; `LevelLinearizable` is refused | ✓ typed | `TestTransaction_IsolationLevels`, `TestBeginTxIsolation` |
 | SAVEPOINT / RELEASE / ROLLBACK TO | ✓ typed | `TestTransaction_Savepoint` |
 | Nested savepoints | ✓ typed | `TestTransaction_NestedSavepoints` |
-| Read-only transactions | ✓ typed | `TestTransaction_ReadOnly` |
+| Read-only transactions (`TxOptions.ReadOnly`): a statement that writes (by `sqlite3_stmt_readonly`) fails before it runs with SQLITE_READONLY, as do Deserialize and NewRestore; EXPLAIN is allowed, PRAGMA journal_mode and wal_checkpoint are refused, and Blob writes and ApplyChangeset are not checked | ✓ typed | `TestTransaction_ReadOnly`, `TestBeginTxReadOnly` |
 | Auto-commit (no explicit BEGIN) | ✓ typed | `TestTransaction_AutoCommit` |
 | Rollback on error | ✓ typed | `TestTransaction_RollbackOnError` |
 | BEGIN DEFERRED / IMMEDIATE / EXCLUSIVE | ⚠ inherited | — |
