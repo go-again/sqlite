@@ -389,7 +389,7 @@ func (c *container) writeAt(p []byte, off int64) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.readOnlyRecipient {
-		return 0, ErrReadOnlyRecipient
+		return 0, errRecipientWrite
 	}
 	if c.readOnly {
 		return 0, errReadOnly
@@ -441,7 +441,7 @@ func (c *container) truncate(size int64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.readOnlyRecipient {
-		return ErrReadOnlyRecipient
+		return errRecipientWrite
 	}
 	if c.readOnly {
 		return errReadOnly

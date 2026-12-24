@@ -14,7 +14,9 @@ import (
 
 	sqlite "gosqlite.org"
 	"gosqlite.org/crypto/keyring"
+	"gosqlite.org/vfs"
 	"gosqlite.org/vfs/crypto"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 // At-rest encryption reuses vfs/crypto's length-preserving page cipher
@@ -112,8 +114,33 @@ var ErrNotMaster = errors.New("vault: only a master can change the recipient set
 // ErrReadOnlyRecipient reports a write attempt on an authenticated database
 // opened without a writer identity ([Options.WriteAs]) — a read-only recipient —
 // or an open with one that the database does not list as a writer.
-// Test with [errors.Is].
-var ErrReadOnlyRecipient = errors.New("vault: read-only recipient; writes require a writer identity (Options.WriteAs)")
+// Test with [errors.Is], which matches a statement's error too: that is a
+// [sqlite.Error] carrying the result code vault reports for the refused write
+// (an SQLITE_IOERR extended code of vault's own).
+var ErrReadOnlyRecipient error = readOnlyRecipientError{}
+
+// readOnlyRecipientError is the type of [ErrReadOnlyRecipient]. SQLite passes on
+// only the result code of a failed write, so the sentinel exposes that code for
+// [sqlite.Error.Is] to match.
+type readOnlyRecipientError struct{}
+
+func (readOnlyRecipientError) Error() string {
+	return "vault: read-only recipient; writes require a writer identity (Options.WriteAs)"
+}
+
+// codeReadOnlyRecipient is the result code of a write vault refuses to a
+// read-only recipient: an SQLITE_IOERR extended code SQLite does not define,
+// so it means only this. An I/O error keeps SQLite's handling of a failed
+// write (the transaction rolls back) exactly as for any other.
+const codeReadOnlyRecipient = sqlite3.SQLITE_IOERR | 0xF0<<8
+
+// ExtendedCode is the SQLite result code of a write refused to a read-only
+// recipient.
+func (readOnlyRecipientError) ExtendedCode() int { return codeReadOnlyRecipient }
+
+// errRecipientWrite is [ErrReadOnlyRecipient] as a VFS method returns it, so
+// SQLite reports codeReadOnlyRecipient for the statement.
+var errRecipientWrite = &vfs.VFSError{Code: codeReadOnlyRecipient, Err: ErrReadOnlyRecipient}
 
 // errRoleMismatch rejects a second opener whose write role differs from the
 // already-open shared container's (a path is opened under one role per process).

@@ -275,8 +275,8 @@ func TestReadOnlyRecipientWritesNoSidecar(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := db.Exec(`INSERT INTO t VALUES (2)`); err == nil {
-				t.Error("a read-only recipient wrote")
+			if _, err := db.Exec(`INSERT INTO t VALUES (2)`); !errors.Is(err, ErrReadOnlyRecipient) {
+				t.Errorf("a read-only recipient's write: %v, want ErrReadOnlyRecipient", err)
 			}
 			_ = db.Close()
 			for _, suffix := range []string{"-wal", "-journal"} {

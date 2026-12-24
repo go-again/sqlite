@@ -259,7 +259,7 @@ func (st *sideState) record(first int64, span []byte) {
 // writable refuses a write to a sidecar of a container this opener can't write.
 func (st *sideState) writable() error {
 	if st.c != nil && st.c.readOnlyRecipient {
-		return ErrReadOnlyRecipient
+		return errRecipientWrite
 	}
 	return nil
 }
@@ -449,7 +449,7 @@ func (c *container) commitSeal(s walSeal) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.readOnly || c.readOnlyRecipient {
-		return ErrReadOnlyRecipient
+		return errRecipientWrite
 	}
 	c.seal = s
 	return c.commitWith(true)
