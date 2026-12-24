@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -117,5 +118,19 @@ func TestDialector(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A failed ROLLBACK TO is reported, not swallowed.
+func TestDialector_SavePointErrors(t *testing.T) {
+	db := openFileFK(t)
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Dialector.(gorm.SavePointerDialectorInterface).RollbackTo(tx, "never_created"); err == nil {
+			return errors.New("RollbackTo an unknown savepoint reported success")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

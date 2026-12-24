@@ -1,7 +1,9 @@
 package sqlite
 
 import (
+	"crypto/rand"
 	"database/sql"
+	"errors"
 	"strconv"
 	"strings"
 
@@ -61,16 +63,24 @@ func Open(dsn string) gorm.Dialector {
 	return &Dialector{DSN: dsn}
 }
 
-// OpenInMemory returns a gorm.Dialector wired to a private in-memory
-// SQLite database — equivalent to [Open](":memory:"). Convenient for
-// gorm tests and scratch databases that don't need a file path:
+// OpenInMemory returns a gorm.Dialector wired to a fresh in-memory SQLite
+// database, shared by every connection of the gorm pool. Convenient for gorm
+// tests and scratch databases that don't need a file path:
 //
 //	db, _ := gorm.Open(sqlitegorm.OpenInMemory(), &gorm.Config{})
 //
-// For an in-memory DB shared across multiple connections, see
-// [OpenShared].
+// Each call names a new database, so two OpenInMemory dialectors never see
+// each other's tables. It is [OpenShared] under a unique name: a shared-cache
+// in-memory database. That is unlike [Open](":memory:"), which gives each
+// pooled connection a private, empty database of its own, so a table created
+// through one connection is missing on the next.
+//
+// The database lives while the pool holds a connection to it. database/sql
+// keeps idle connections by default, but a pool tuned to close them all
+// (SetMaxIdleConns(0), SetConnMaxLifetime, SetConnMaxIdleTime) discards the
+// data with the last one.
 func OpenInMemory() gorm.Dialector {
-	return Open(rootsqlite.InMemory)
+	return OpenShared("gorm-inmemory-" + rand.Text())
 }
 
 // OpenWAL returns a gorm.Dialector wired to a file-backed database
@@ -314,37 +324,42 @@ func (dialector Dialector) DataTypeOf(field *schema.Field) string {
 }
 
 func (dialector Dialector) SavePoint(tx *gorm.DB, name string) error {
-	tx.Exec("SAVEPOINT " + name)
-	return nil
+	return tx.Exec("SAVEPOINT " + name).Error
 }
 
 func (dialector Dialector) RollbackTo(tx *gorm.DB, name string) error {
-	tx.Exec("ROLLBACK TO SAVEPOINT " + name)
-	return nil
+	return tx.Exec("ROLLBACK TO SAVEPOINT " + name).Error
 }
 
+// Translate maps a SQLite constraint error to gorm's: a UNIQUE or PRIMARY KEY
+// violation to [gorm.ErrDuplicatedKey], a FOREIGN KEY violation to
+// [gorm.ErrForeignKeyViolated]. It looks through wrapping (errors.As), so an
+// error a tracing or metrics ConnPool wrapped with %w translates too.
 func (dialector Dialector) Translate(err error) error {
 	// Prefer the extended code so we can distinguish, e.g.,
 	// SQLITE_CONSTRAINT_UNIQUE from SQLITE_CONSTRAINT_CHECK. The driver's
-	// *sqlite.Error implements both ExtendedCode() and Code(); we type-switch
-	// on the more specific accessor first.
-	switch terr := err.(type) {
-	case interface{ ExtendedCode() int }:
-		switch terr.ExtendedCode() {
-		case sqlite3.SQLITE_CONSTRAINT_UNIQUE, sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY:
-			return gorm.ErrDuplicatedKey
-		case sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY:
-			return gorm.ErrForeignKeyViolated
-		}
-	case interface{ Code() int }:
+	// *sqlite.Error implements both ExtendedCode() and Code().
+	var code int
+	if e, ok := errors.AsType[interface {
+		error
+		ExtendedCode() int
+	}](err); ok {
+		code = e.ExtendedCode()
+	} else if e, ok := errors.AsType[interface {
+		error
+		Code() int
+	}](err); ok {
 		// Fallback for drivers that only expose a single Code() returning the
 		// extended code value directly (e.g. older modernc.org/sqlite).
-		switch terr.Code() {
-		case sqlite3.SQLITE_CONSTRAINT_UNIQUE, sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY:
-			return gorm.ErrDuplicatedKey
-		case sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY:
-			return gorm.ErrForeignKeyViolated
-		}
+		code = e.Code()
+	} else {
+		return err
+	}
+	switch code {
+	case sqlite3.SQLITE_CONSTRAINT_UNIQUE, sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY:
+		return gorm.ErrDuplicatedKey
+	case sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY:
+		return gorm.ErrForeignKeyViolated
 	}
 	return err
 }

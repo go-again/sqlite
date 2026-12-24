@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"time"
 
@@ -27,9 +28,14 @@ import (
 // ORM, use LiteORM (https://liteorm.org), which is built on this driver.
 type DB struct {
 	*gorm.DB
-	// closeMu serializes Close. A pointer, because callers copy a DB by value
-	// and every copy closes the same pool.
-	closeMu *sync.Mutex
+	// closer is the state Close needs. A pointer, because callers copy a DB
+	// by value and every copy closes the same pool and the same VFS.
+	closer *dbCloser
+}
+
+type dbCloser struct {
+	mu  sync.Mutex
+	vfs io.Closer // from Config.VFSCloser; nil once closed, or if there is none
 }
 
 // OpenConfig is the modern Go-typed entry for gorm + SQLite. Takes the same
@@ -39,21 +45,30 @@ type DB struct {
 // PRAGMAs ride in via DSN `_pragma=` URL flags (same encoding the root
 // [sqlite.Open] uses), so every connection in gorm's pool gets the requested
 // settings — not just the one [database/sql] happens to pick for the first
-// Exec. A pre-registered VFS is routed via cfg.VFS; managing its lifecycle is
-// the caller's job.
+// Exec. A pre-registered VFS is routed via cfg.VFS.
+//
+// Like [sqlite.Open], OpenConfig owns cfg.VFSCloser from the moment it is
+// called: it closes it on every error return, and the returned *DB closes it
+// on Close, after the pool.
 //
 // Backward-compat: [Open] (taking a DSN string) and [New] (taking the
 // gorm-style Config{DSN: ...}) both keep working unchanged. OpenConfig is the
 // new, recommended path; it's strictly additive.
 func OpenConfig(cfg rootsqlite.Config, gormCfg ...*gorm.Config) (*DB, error) {
+	fail := func(err error) (*DB, error) {
+		if cfg.VFSCloser != nil {
+			_ = cfg.VFSCloser.Close()
+		}
+		return nil, err
+	}
 	if cfg.Path == "" {
-		return nil, errors.New("sqlitegorm: Config.Path is required")
+		return fail(errors.New("sqlitegorm: Config.Path is required"))
 	}
 	// The checks sqlite.Open makes before it opens anything, so a Config that
 	// Open refuses (a URIParams entry clashing with a field, say) is refused
 	// here too rather than rendered into an ambiguous DSN.
 	if err := cfg.Validate(); err != nil {
-		return nil, err
+		return fail(err)
 	}
 
 	// Build the DSN through the root package so PRAGMAs ride via `_pragma=`
@@ -69,12 +84,19 @@ func OpenConfig(cfg rootsqlite.Config, gormCfg ...*gorm.Config) (*DB, error) {
 
 	gormDB, err := gorm.Open(Open(dsn), resolved)
 	if err != nil {
-		return nil, fmt.Errorf("sqlitegorm: gorm.Open: %w", err)
+		// gorm.Open returns the DB it built along with the error; its pool
+		// may already be open.
+		if gormDB != nil {
+			if sqlDB, _ := gormDB.DB(); sqlDB != nil {
+				_ = sqlDB.Close()
+			}
+		}
+		return fail(fmt.Errorf("sqlitegorm: gorm.Open: %w", err))
 	}
 
 	sqlDB, err := gormDB.DB()
 	if err != nil {
-		return nil, fmt.Errorf("sqlitegorm: get *sql.DB: %w", err)
+		return fail(fmt.Errorf("sqlitegorm: get *sql.DB: %w", err))
 	}
 
 	if cfg.MaxOpenConns > 0 {
@@ -93,32 +115,49 @@ func OpenConfig(cfg rootsqlite.Config, gormCfg ...*gorm.Config) (*DB, error) {
 	defer cancel()
 	if err := sqlDB.PingContext(ctx); err != nil {
 		_ = sqlDB.Close()
-		return nil, fmt.Errorf("sqlitegorm: open first connection: %w", err)
+		return fail(fmt.Errorf("sqlitegorm: open first connection: %w", err))
 	}
 
-	return &DB{DB: gormDB, closeMu: new(sync.Mutex)}, nil
+	return &DB{DB: gormDB, closer: &dbCloser{vfs: cfg.VFSCloser}}, nil
 }
 
-// Close drains the gorm pool (which drains the *sql.DB). Idempotent, and safe
-// for concurrent use, also through copies of a DB that [OpenConfig] returned:
-// each Close waits for one already in progress. A query made after Close
-// returns database/sql's own error, "sql: database is closed".
+// Close drains the gorm pool (which drains the *sql.DB) and then closes any
+// [sqlite.Config.VFSCloser]. Idempotent once it has succeeded, and safe for
+// concurrent use, also through copies of a DB that [OpenConfig] returned: each
+// Close waits for one already in progress. A query made after Close returns
+// database/sql's own error, "sql: database is closed".
+//
+// database/sql's Close does not wait for connections still in use, so while
+// one is, the VFS may refuse to close (an error wrapping
+// gosqlite.org/vfs.ErrInUse). Close then reports that error and keeps the VFS:
+// finish with those connections and call Close again to release it.
 func (d *DB) Close() error {
 	if d == nil || d.DB == nil {
 		return nil
 	}
-	if d.closeMu != nil { // nil in a DB the caller built themselves
-		d.closeMu.Lock()
-		defer d.closeMu.Unlock()
+	c := d.closer
+	if c == nil {
+		// A DB the caller built themselves.
+		c = &dbCloser{}
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var errs []error
 	sqlDB, err := d.DB.DB()
 	if err != nil {
-		return fmt.Errorf("sqlitegorm: get *sql.DB for Close: %w", err)
-	}
-	if sqlDB != nil {
+		errs = append(errs, fmt.Errorf("sqlitegorm: get *sql.DB for Close: %w", err))
+	} else if sqlDB != nil {
 		if err := sqlDB.Close(); err != nil {
-			return fmt.Errorf("sqlitegorm: close *sql.DB: %w", err)
+			errs = append(errs, fmt.Errorf("sqlitegorm: close *sql.DB: %w", err))
 		}
 	}
-	return nil
+	if c.vfs != nil {
+		if err := c.vfs.Close(); err != nil {
+			// Keep it, so a later Close can retry once the VFS is free.
+			errs = append(errs, fmt.Errorf("sqlitegorm: close VFS: %w", err))
+		} else {
+			c.vfs = nil
+		}
+	}
+	return errors.Join(errs...)
 }

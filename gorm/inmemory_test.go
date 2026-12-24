@@ -109,3 +109,38 @@ func TestGorm_OpenShared(t *testing.T) {
 		t.Errorf("b count=%d, want 2 (shared cache should expose a's writes)", n)
 	}
 }
+
+// OpenInMemory's database is shared by every connection of the pool: a second
+// connection, taken while a cursor holds the first, sees the same tables and
+// rows. Two OpenInMemory dialectors get two separate databases.
+func TestGorm_OpenInMemorySharedAcrossPool(t *testing.T) {
+	db := openShortcutDB(t, OpenInMemory())
+	if err := db.AutoMigrate(&shortcutItem{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"a", "b"} {
+		if err := db.Create(&shortcutItem{Value: v}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := db.Model(&shortcutItem{}).Rows()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		t.Fatal("the cursor saw no rows")
+	}
+	var got shortcutItem
+	if err := db.First(&got).Error; err != nil {
+		t.Fatalf("First on a second connection: %v", err)
+	}
+	if got.Value != "a" {
+		t.Fatalf("First = %+v, want value a", got)
+	}
+
+	other := openShortcutDB(t, OpenInMemory())
+	if other.Migrator().HasTable(&shortcutItem{}) {
+		t.Fatal("a second OpenInMemory database sees the first one's table")
+	}
+}

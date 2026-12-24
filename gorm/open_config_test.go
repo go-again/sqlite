@@ -250,3 +250,51 @@ func TestOpenConfig_InvalidPragmaMatchable(t *testing.T) {
 		t.Fatalf("err = %v, want one matching ErrInvalidPragma", err)
 	}
 }
+
+// countingCloser counts its Close calls.
+type countingCloser struct{ n int }
+
+func (c *countingCloser) Close() error { c.n++; return nil }
+
+// OpenConfig owns Config.VFSCloser the way sqlite.Open does: DB.Close closes it
+// after the pool, and every error return closes it.
+func TestOpenConfig_VFSCloser(t *testing.T) {
+	t.Run("ClosedByClose", func(t *testing.T) {
+		c := &countingCloser{}
+		db, err := sqlitegorm.OpenConfig(sqlite.Config{Path: filepath.Join(t.TempDir(), "v.db"), VFSCloser: c})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.n != 0 {
+			t.Fatalf("VFSCloser closed %d times before Close", c.n)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if c.n != 1 {
+			t.Fatalf("VFSCloser closed %d times by Close, want 1", c.n)
+		}
+	})
+	for _, tc := range []struct {
+		name string
+		cfg  sqlite.Config
+	}{
+		{"MissingPath", sqlite.Config{}},
+		{"InvalidPragma", sqlite.Config{Path: "x.db", Pragmas: sqlite.Pragmas{Synchronous: "bogus"}}},
+		{"FirstConnectionFails", sqlite.Config{Path: filepath.Join("/nonexistent-dir-for-gorm-test", "v.db")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &countingCloser{}
+			tc.cfg.VFSCloser = c
+			if _, err := sqlitegorm.OpenConfig(tc.cfg); err == nil {
+				t.Fatal("OpenConfig succeeded; want an error")
+			}
+			if c.n != 1 {
+				t.Fatalf("VFSCloser closed %d times on the error return, want 1", c.n)
+			}
+		})
+	}
+}
