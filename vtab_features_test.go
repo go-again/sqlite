@@ -107,7 +107,7 @@ func TestVTabModule_RegistrationIsPerConnection(t *testing.T) {
 
 	// Re-registering on one connection replaces only that connection's ctor,
 	// and SQLite releases the replaced registration.
-	before := vtabModuleCount()
+	before := vtabModulesNamed("perconn") // one per connection
 	if err := registerValueTable(c1, "perconn", valueTable{val: "A2"}); err != nil {
 		t.Fatal(err)
 	}
@@ -117,31 +117,40 @@ func TestVTabModule_RegistrationIsPerConnection(t *testing.T) {
 	if got != "A2" {
 		t.Fatalf("after re-registering: value = %q, want A2", got)
 	}
-	if after := vtabModuleCount(); after != before {
+	if after := vtabModulesNamed("perconn"); after != before {
 		t.Fatalf("re-registering leaked a module registration: %d -> %d", before, after)
 	}
 }
 
-func vtabModuleCount() int {
+// vtabModulesNamed counts the live module registrations named name. The
+// registry is process-wide and other tests register and release modules in
+// parallel, so a test counts only a name of its own.
+func vtabModulesNamed(name string) int {
 	vtabModules.mu.RLock()
 	defer vtabModules.mu.RUnlock()
-	return len(vtabModules.m)
+	n := 0
+	for _, gm := range vtabModules.m {
+		if gm.name == name {
+			n++
+		}
+	}
+	return n
 }
 
 // A connection's Close releases its module registrations.
 func TestVTabModule_ReleasedOnClose(t *testing.T) {
+	const name = "released_on_close"
 	db, sc, c := withSQLite3Conn(t, ":memory:")
-	before := vtabModuleCount()
-	if err := registerValueTable(c, "closing", valueTable{val: "A"}); err != nil {
+	if err := registerValueTable(c, name, valueTable{val: "A"}); err != nil {
 		t.Fatal(err)
 	}
-	if vtabModuleCount() != before+1 {
-		t.Fatalf("registration not recorded")
+	if n := vtabModulesNamed(name); n != 1 {
+		t.Fatalf("registrations named %q after registering: %d, want 1", name, n)
 	}
 	sc.Close()
 	db.Close()
-	if after := vtabModuleCount(); after != before {
-		t.Fatalf("closed connection kept its module registration: %d -> %d", before, after)
+	if n := vtabModulesNamed(name); n != 0 {
+		t.Fatalf("closed connection kept its module registration: %d named %q, want 0", n, name)
 	}
 }
 

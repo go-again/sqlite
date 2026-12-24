@@ -90,6 +90,10 @@ func openFileConn(t *testing.T, path string) (*sql.DB, *sql.Conn, *Conn) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Close the Conn before the DB (cleanups run last-first): db.Close does
+	// not close a Conn still held, which keeps the file open, and Windows
+	// then can't remove the test's temp directory.
+	t.Cleanup(func() { sc.Close() })
 	var c *Conn
 	if err := sc.Raw(func(dc any) error { c = dc.(*Conn); return nil }); err != nil {
 		t.Fatal(err)
