@@ -136,7 +136,7 @@ func TestOpen_PageSizeRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first Open: %v", err)
 	}
-	if _, err := db.Exec(`PRAGMA page_size = 8192; CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('page8k');`); err != nil {
+	if _, err := db.Exec(`CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('page8k');`); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
 	if err := db.Close(); err != nil {

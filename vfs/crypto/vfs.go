@@ -21,49 +21,46 @@ type perFileState struct {
 	// our own table; this field lets io-method trampolines forward.
 	defaultMethods uintptr
 
-	// fsToken is the registry handle the trampolines use to recover
-	// the owning *FS when the file is encrypted. Zero means
-	// "unencrypted, forward verbatim" (auxiliary files we don't
-	// touch).
-	fsToken uintptr
-
-	// pageSize is cached on the file so xRead/xWrite hot paths
-	// don't need a registry lookup per call. Set by xOpen from
-	// fs.pageSize.
-	pageSize int32
+	// unit is the file's cipher unit in bytes (see cryptUnitFor), fixed
+	// at open so the xRead/xWrite hot paths need no lookup per call.
+	unit int32
 
 	// fileKind tags the file as main DB / journal / WAL / temp /
-	// sub-journal so the cipher can domain-separate the tweak. See
-	// cipher.go's FileKind* constants. Zero means "unencrypted" and
-	// pairs with fsToken == 0.
+	// sub-journal / … so the cipher can domain-separate the tweak. See
+	// cipher.go's FileKind* constants. Every file this VFS opens has a
+	// non-zero kind: none is forwarded unencrypted.
 	fileKind byte
 
 	_ [3]byte // pad to 8-byte alignment
 }
 
-// initIoMethods fills the FS's owned io-methods table. Called once at
-// New() time. Each FS gets its own table because trampolines recover
-// the owning *FS by reading pMethods from pFile and reverse-mapping
-// via [FS.ourIoMethods]'s known offset within the FS struct. Returns
-// an error on OOM so callers can fail gracefully instead of crashing
-// the host process.
+// initIoMethods fills the FS's two io-methods tables. Called once at
+// New() time. Returns an error on OOM so callers can fail gracefully
+// instead of crashing the host process.
+//
+// ioMethodsShm is version 2, with the xShm* methods: iVersion>=2 and a
+// non-zero xShmMap is what SQLite checks before it will switch to WAL
+// journaling, and SQLite checks only the outermost table. So a file
+// gets it only when the wrapped VFS's own table has shared memory (see
+// xOpenTrampoline); otherwise it gets ioMethods, version 1, and SQLite
+// never calls shm methods the layer below does not have: it keeps a
+// rollback journal, or under locking_mode=EXCLUSIVE runs WAL with the
+// index in heap memory. xShmMap/Lock/Barrier/Unmap forward 1:1 — the WAL
+// `-shm` index is memory-mapped shared state, not user-row data, so it
+// stays plaintext on disk (see doc.go).
 func (fs *FS) initIoMethods() error {
-	// Allocate the methods table via libc so checkptr (-race) doesn't
-	// instrument arithmetic against it — modernc's transpiled lib does
+	// Allocate the methods tables via libc so checkptr (-race) doesn't
+	// instrument arithmetic against them — modernc's transpiled lib does
 	// pointer arithmetic against the table internally.
-	p := libc.Xmalloc(fs.tls, libc.Tsize_t(unsafe.Sizeof(sqlite3.Tsqlite3_io_methods{})))
+	size := libc.Tsize_t(unsafe.Sizeof(sqlite3.Tsqlite3_io_methods{}))
+	p := libc.Xmalloc(fs.tls, 2*size)
 	if p == 0 {
 		return errors.New("crypto: alloc io-methods: out of memory")
 	}
-	fs.ourIoMethods = (*sqlite3.Tsqlite3_io_methods)(unsafe.Pointer(p))
-	// iVersion=2 + FxShmMap non-zero is what SQLite checks before it
-	// will switch to WAL journaling (see lib's _walModeCheck at the
-	// FxShmMap-presence test). xShmMap/Lock/Barrier/Unmap forward
-	// 1:1 to the wrapped VFS — the WAL `-shm` index file is
-	// memory-mapped shared state, not user-row data, so it stays
-	// plaintext on disk (see [Recorder] docstring and doc.go).
-	*fs.ourIoMethods = sqlite3.Tsqlite3_io_methods{
-		FiVersion:               2,
+	fs.ioMethods = (*sqlite3.Tsqlite3_io_methods)(unsafe.Pointer(p))
+	fs.ioMethodsShm = (*sqlite3.Tsqlite3_io_methods)(unsafe.Pointer(p + uintptr(size)))
+	*fs.ioMethods = sqlite3.Tsqlite3_io_methods{
+		FiVersion:               1,
 		FxClose:                 cabi.FuncPointer(xCloseTrampoline),
 		FxRead:                  cabi.FuncPointer(xReadTrampoline),
 		FxWrite:                 cabi.FuncPointer(xWriteTrampoline),
@@ -76,11 +73,13 @@ func (fs *FS) initIoMethods() error {
 		FxFileControl:           cabi.FuncPointer(xFileControlTrampoline),
 		FxSectorSize:            cabi.FuncPointer(xSectorSizeTrampoline),
 		FxDeviceCharacteristics: cabi.FuncPointer(xDeviceCharacteristicsTrampoline),
-		FxShmMap:                cabi.FuncPointer(xShmMapTrampoline),
-		FxShmLock:               cabi.FuncPointer(xShmLockTrampoline),
-		FxShmBarrier:            cabi.FuncPointer(xShmBarrierTrampoline),
-		FxShmUnmap:              cabi.FuncPointer(xShmUnmapTrampoline),
 	}
+	*fs.ioMethodsShm = *fs.ioMethods
+	fs.ioMethodsShm.FiVersion = 2
+	fs.ioMethodsShm.FxShmMap = cabi.FuncPointer(xShmMapTrampoline)
+	fs.ioMethodsShm.FxShmLock = cabi.FuncPointer(xShmLockTrampoline)
+	fs.ioMethodsShm.FxShmBarrier = cabi.FuncPointer(xShmBarrierTrampoline)
+	fs.ioMethodsShm.FxShmUnmap = cabi.FuncPointer(xShmUnmapTrampoline)
 	return nil
 }
 
@@ -106,8 +105,9 @@ func fsForFile(pFile uintptr) *FS        { return fileMap.Get(pFile) }
 
 // xOpenTrampoline is SQLite's entry point for any file open via our
 // registered VFS. Forward to the wrapped VFS, capture its installed
-// io-methods, swap the visible methods to our wrapping table, and
-// stash the registry token + pageSize for the io-method trampolines.
+// io-methods, swap the visible methods to our wrapping table (with
+// shared memory only if the wrapped table has it), and stash the file
+// kind and cipher unit for the io-method trampolines.
 func xOpenTrampoline(tls *libc.TLS, pVfs, zName, pFile uintptr, flags int32, pOutFlags uintptr) int32 {
 	ourVfs := (*sqlite3.Tsqlite3_vfs)(unsafe.Pointer(pVfs))
 	fs := lookupFS(ourVfs.FpAppData)
@@ -128,34 +128,32 @@ func xOpenTrampoline(tls *libc.TLS, pVfs, zName, pFile uintptr, flags int32, pOu
 	base := (*sqlite3.Tsqlite3_file)(unsafe.Pointer(pFile))
 	pst := fs.perFileStateOf(pFile)
 	pst.defaultMethods = base.FpMethods
-
-	if kind := fileKindFor(flags); kind != 0 {
-		pst.fsToken = fs.token
-		pst.pageSize = fs.pageSize
-		pst.fileKind = kind
-	}
+	pst.fileKind = fileKindFor(flags)
+	pst.unit = int32(cryptUnitFor(pst.fileKind, fs.pageSize))
 
 	registerFile(pFile, fs)
-	base.FpMethods = uintptr(unsafe.Pointer(fs.ourIoMethods))
+	if wrapped := (*sqlite3.Tsqlite3_io_methods)(unsafe.Pointer(base.FpMethods)); wrapped.FiVersion >= 2 && wrapped.FxShmMap != 0 {
+		base.FpMethods = uintptr(unsafe.Pointer(fs.ioMethodsShm))
+	} else {
+		base.FpMethods = uintptr(unsafe.Pointer(fs.ioMethods))
+	}
 	return sqlite3.SQLITE_OK
 }
 
 // fileKindFor maps an xOpen flags bitmap to the cipher's file-kind
-// tag. Returns 0 (== "unencrypted, forward verbatim") for any flag
-// combination we don't cover.
+// tag. Every file is encrypted: the main DB is the obvious target; the
+// journals, super-journal and WAL hold page images (or, for the
+// super-journal, the journals' names); the temp and transient databases
+// and the temp/sub-journals hold rows that spill out of large queries
+// and transactions (a DISTINCT, an IN (subquery), a sort). A file
+// opened with none of SQLite's type flags gets FileKindOther, so
+// nothing reaches the layer below in plaintext.
 //
-// Covered: main DB, rollback journal, WAL, temp DB, temp/sub-journal.
-// The main DB is the obvious target; journal and WAL contain page
-// images that would leak plaintext if left unencrypted; temp DB and
-// the journals can hold spilled rows during large transactions, so
-// they get the same treatment.
-//
-// Notable exclusion: SQLITE_OPEN_MAIN_DB's companion -shm file is
-// accessed via xShmMap (a separate VFS path) rather than xRead/xWrite,
-// so it doesn't pass through this trampoline at all. The shm region
-// stores the WAL index — file offsets and frame pointers, not row
-// data — and SQLite expects to read specific magic bytes at known
-// offsets. Encrypting it would break the WAL state machine.
+// The -shm companion of a WAL database is not opened here: SQLite
+// reaches it through xShmMap (a separate VFS path), never xRead/xWrite.
+// The shm region stores the WAL index — file offsets and frame
+// pointers, not row data — and SQLite expects to read specific magic
+// bytes at known offsets, so it stays plaintext.
 func fileKindFor(flags int32) byte {
 	switch {
 	case flags&sqlite3.SQLITE_OPEN_MAIN_DB != 0:
@@ -170,8 +168,12 @@ func fileKindFor(flags int32) byte {
 		return FileKindTempJournal
 	case flags&sqlite3.SQLITE_OPEN_SUBJOURNAL != 0:
 		return FileKindSubJournal
+	case flags&sqlite3.SQLITE_OPEN_TRANSIENT_DB != 0:
+		return FileKindTransientDB
+	case flags&sqlite3.SQLITE_OPEN_SUPER_JOURNAL != 0:
+		return FileKindSuperJournal
 	default:
-		return 0
+		return FileKindOther
 	}
 }
 

@@ -25,6 +25,20 @@ Status legend:
 
 `vfs/crypto` is confidentiality-only with a single raw `Options.Key`. Multi-recipient encryption (a wrapped data key, no shared secret), crash-safe key rotation, tamper-evident storage (per-page integrity + a signed root), and optional rollback resistance via an external anchor live in `gosqlite.org/vfs/vault`, a self-contained container that keeps the keyslot inside the file and where compression and encryption are independent options.
 
+#### vfs/crypto files and units
+
+| Case | Behavior | Test |
+|---|---|---|
+| Transient databases spilled by a query (DISTINCT, IN (subquery)) and the super-journal of a multi-database transaction | encrypted (`FileKindTransientDB`, `FileKindSuperJournal`); a file with no SQLite type flag gets `FileKindOther`, so nothing reaches the layer below in plaintext | `vfs/crypto/coverage_test.go::TestTransientDBEncrypted`, `TestSuperJournalEncrypted` |
+| WAL truncated by `journal_size_limit` mid-unit | the truncation is rounded up to a whole 512-byte unit (every file but the rollback journal); checkpoint, reopen and WAL recovery keep the commit | `TestWALJournalSizeLimit`, `TestWALJournalSizeLimitRecovery` |
+| A cut unit on disk (torn write, outside truncation) | main database: `SQLITE_IOERR_DATA`, never ciphertext as data; WAL and temp files: reads as zeros, so the torn frame is dropped and the database opens | `TestCutUnitMainDBIsAnError`, `TestCutWALUnitReadsAsTorn` |
+| ⚠ Rollback journal truncated mid-unit (the super-journal name SQLite writes at a journal's end; `journal_size_limit` with `PERSIST`) | truncated exactly, since SQLite finds the super-journal name a fixed distance before the end; its cut last unit cannot be decrypted, so crash recovery that reads it fails with `SQLITE_IOERR_DATA` rather than roll back a committed multi-database transaction. Recovering such a journal needs short-unit encryption | `TestSuperJournalCrashNotSilent` |
+| Main database `page_size` smaller than `Options.PageSize`, then VACUUM | the truncation keeps the last unit whole; data and `integrity_check` survive a reopen | `TestSmallerPageSizeSurvivesTruncation` |
+| `crypto.Open` with a non-default `Options.PageSize` and WAL | sets `page_size` before `journal_mode`, so a new database gets the cipher's page size; a cfg `page_size` that contradicts `Options.PageSize` is refused | `TestOpenSetsPageSize`, `vfs/crypto/open_test.go::TestOpen_PageSizeRoundTrip` |
+| Temp database whose page size differs from the main database's, truncated by its auto_vacuum | temp and transient databases use the 512-byte unit, which any page size divides into | `TestTempDBUnderLargePageSize` |
+| crypto over a VFS without shared memory (memdb, a `vfs.Register` VFS that is not a `ShmFile`) | `journal_mode=WAL` keeps the rollback journal instead of crashing in the missing `xShmMap` | `TestNoShmOverVFSWithoutShm`, `TestNoShmOverMemdb` |
+| Checksummed and encrypted stack | cksm wraps crypto: a flipped byte is `SQLITE_IOERR_DATA`; crypto over cksm never checksums | `vfs/crypto/chaining_test.go::TestChain_CksmOverCrypto`, `TestChain_CryptoOverCksmDoesNotChecksum` |
+
 ### Chaining
 
 `vfs/crypto` and `vfs/cksm` both accept an `Options.WrapVFS string` field that names another registered VFS to layer on top of (rather than the system default). For checksummed-then-encrypted storage, cksm goes on the outside and crypto on the inside:

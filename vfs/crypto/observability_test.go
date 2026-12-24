@@ -154,17 +154,20 @@ func TestFileKindName_Table(t *testing.T) {
 		kind byte
 		want string
 	}{
-		{0, "unencrypted"},
 		{1, "main_db"},
 		{2, "main_journal"},
 		{3, "wal"},
 		{4, "temp_db"},
 		{5, "temp_journal"},
 		{6, "sub_journal"},
+		{7, "transient_db"},
+		{8, "super_journal"},
+		{9, "other"},
 		// Unrecognized values get a kind_N label so a future format
-		// break that adds a new kind doesn't quietly log as
-		// "unencrypted".
-		{7, "kind_7"},
+		// break that adds a new kind still logs distinctly. 0 is
+		// reserved: no file has it.
+		{0, "kind_0"},
+		{10, "kind_10"},
 		{100, "kind_100"},
 		{255, "kind_255"},
 	}

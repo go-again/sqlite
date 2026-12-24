@@ -1,22 +1,29 @@
 // Package crypto provides a pure-Go encryption-at-rest VFS for SQLite.
 //
 // Wrap the default OS VFS with [New], pass the returned name into the
-// DSN via `?vfs=<name>`, and SQLite transparently encrypts the main
-// database file, rollback journal, WAL frames, temp DB, and sub/temp
-// journals. The databases (main + temp) are encrypted at the page
-// boundary; the transient journals and WAL — whose record and frame
-// writes never land on a page boundary — at a small fixed unit, so
-// their misaligned writes don't force a read-modify-write of a whole
-// page (a several-fold speedup on large sequential writes in WAL mode).
-// The WAL `-shm` index stays plaintext — it's an in-process
-// memory-mapped region (not user data), and the WAL path consults it
-// via xShmMap rather than xRead/xWrite. Match PageSize to the
-// database's `PRAGMA page_size` (default 4096).
+// DSN via `?vfs=<name>`, and SQLite transparently encrypts every file
+// it opens through the VFS: the main database, the rollback journal,
+// the super-journal of a transaction across attached databases, the
+// WAL, the temp database, the transient databases that large queries
+// spill (DISTINCT, IN (subquery)), and the temp and sub journals (which
+// also hold sort spills). The main database is encrypted at the page
+// boundary; every other file — whose record and frame writes never
+// land on a page boundary, or whose page size need not be the main
+// database's — at a small fixed unit, so misaligned writes don't force
+// a read-modify-write of a whole page (a several-fold speedup on large
+// sequential writes in WAL mode). Every file but the rollback journal
+// is kept a whole number of units long: a truncation that would cut a
+// unit short is rounded up. The WAL `-shm` index stays plaintext —
+// it's an in-process memory-mapped region (not user data), and the WAL
+// path consults it via xShmMap rather than xRead/xWrite. Set PageSize
+// to the database's `PRAGMA page_size` (default 4096); see
+// [Options.PageSize].
 //
 // Cipher choice: Adiantum (default, 32-byte key, length-preserving
 // wide-block construction from lukechampine.com/adiantum) or
 // AES-XTS-256 (64-byte key = two AES-256 keys, golang.org/x/crypto/xts).
-// Both modes encrypt in place; on-disk file size matches plaintext.
+// Both modes encrypt in place; an on-disk file is as long as its
+// plaintext, give or take the rounding of its last unit.
 // Pick AES-XTS only when a compliance regime requires AES; otherwise
 // Adiantum is the better default — wide-block (full-page corruption
 // on tamper), faster on CPUs without AES-NI, no AES side-channel
@@ -91,9 +98,13 @@
 //     correctly-sized key, use [DeriveKey] (Argon2id with interactive
 //     parameters that match the cipher's required key length); scrypt
 //     is also fine if you prefer.
-//   - PageSize MUST match the database's `PRAGMA page_size`. Mismatch
-//     scrambles every read — SQLite reports "file is not a database"
-//     or similar within ~one query.
+//   - PageSize is part of the format. Reopening with a different
+//     [Options.PageSize] than the database was written with scrambles
+//     every read — SQLite reports "file is not a database" on the first
+//     query. Keep the database's page_size equal to PageSize: a smaller
+//     one is not crash-safe (see [Options.PageSize]). [Open] creates new
+//     databases with page_size = PageSize and refuses a cfg that sets
+//     another.
 //
 // # When to use vfs/vault instead
 //
@@ -130,11 +141,12 @@
 // # On-disk format
 //
 // Length-preserving page-level encryption. No header, no magic bytes,
-// no per-page IV or MAC: the on-disk byte count equals plaintext, and
-// every block looks like uniform random data to an attacker without
-// the key. The tweak fed to the cipher mixes the page number with a
-// 1-byte file-kind tag (main DB / journal / WAL / temp / sub-journal;
-// see the FileKind* constants in cipher.go) so a ciphertext page
+// no per-page IV or MAC: the on-disk byte count equals plaintext (up
+// to the rounding of a file's last unit), and every block looks like
+// uniform random data to an attacker without the key. The tweak fed to
+// the cipher mixes the unit number with a 1-byte file-kind tag (main
+// DB / journal / WAL / temp / sub-journal / …; see the FileKind*
+// constants in cipher.go) so a ciphertext page
 // from -wal does not decrypt to the same plaintext when copied into
 // the main DB at the same offset.
 //

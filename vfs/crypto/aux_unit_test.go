@@ -5,9 +5,10 @@ import (
 	"testing"
 )
 
-// TestCryptUnitFor: the databases keep the page-size cipher unit (page-aligned, and
-// the main DB's format is stable), the transient journals and WAL get the small
-// auxCryptUnit so their misaligned record/frame writes don't force a full-page RMW.
+// TestCryptUnitFor: the main database keeps the page-size cipher unit (page-aligned,
+// and its format is stable); every other file gets the small auxCryptUnit, so the
+// journals' and WAL's misaligned record/frame writes don't force a full-page RMW and
+// a temp database's own page size always divides into it.
 func TestCryptUnitFor(t *testing.T) {
 	const ps = 8192
 	for _, tc := range []struct {
@@ -15,11 +16,14 @@ func TestCryptUnitFor(t *testing.T) {
 		want int64
 	}{
 		{FileKindMainDB, ps},
-		{FileKindTempDB, ps},
+		{FileKindTempDB, auxCryptUnit},
+		{FileKindTransientDB, auxCryptUnit},
 		{FileKindMainJournal, auxCryptUnit},
+		{FileKindSuperJournal, auxCryptUnit},
 		{FileKindWAL, auxCryptUnit},
 		{FileKindTempJournal, auxCryptUnit},
 		{FileKindSubJournal, auxCryptUnit},
+		{FileKindOther, auxCryptUnit},
 	} {
 		if got := cryptUnitFor(tc.kind, ps); got != tc.want {
 			t.Errorf("cryptUnitFor(kind %d, %d) = %d, want %d", tc.kind, ps, got, tc.want)

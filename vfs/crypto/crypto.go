@@ -52,10 +52,19 @@ type Options struct {
 	// Cipher picks the mode. Defaults to Adiantum.
 	Cipher Cipher
 
-	// PageSize must match the database's PRAGMA page_size. Defaults
-	// to 4096 (SQLite's default). Set explicitly when the DB was
-	// created with a non-default page size. Must be a power of two
-	// between 512 and 65536 inclusive.
+	// PageSize is the main database's cipher unit, and should be the
+	// database's PRAGMA page_size. Defaults to 4096 (SQLite's default).
+	// Must be a power of two between 512 and 65536 inclusive. It is part
+	// of the on-disk format: reopen a database with the PageSize it was
+	// written with, or every read decrypts garbage and SQLite reports
+	// "file is not a database". [Open] sets page_size to it for a new
+	// database; with [New], put _pragma=page_size(N) in the DSN.
+	//
+	// Keep the two equal. A larger page_size works: each page spans
+	// several units. A smaller one works too, more slowly, but is not
+	// crash-safe: every page write rewrites the whole unit, neighbor pages
+	// included, and a write torn by a crash can damage neighbors the
+	// rollback journal does not hold.
 	PageSize int
 
 	// Recorder, if non-nil, receives one OnRead / OnWrite event per
@@ -67,8 +76,18 @@ type Options struct {
 	// crypto VFS should layer on top of (the wrapped VFS receives our
 	// post-encryption pages and is responsible for actually putting
 	// them on disk). Empty means wrap the system default VFS, which
-	// is the standalone-encryption case. Set to a [vfs/cksm] name to
-	// get "encrypted-then-checksummed" composition.
+	// is the standalone-encryption case. The VFS this one wraps decides
+	// whether WAL is available: this VFS offers SQLite shared memory only
+	// for a file whose wrapped methods have it, so over memdb or mvcc
+	// journal_mode=WAL keeps the rollback journal (outside
+	// locking_mode=EXCLUSIVE, where SQLite needs no shared memory).
+	//
+	// For checksummed and encrypted storage, wrap this VFS with
+	// [gosqlite.org/vfs/cksm] (cksm.Options.WrapVFS set to this VFS's
+	// name), so cksm checksums the plaintext page and this VFS encrypts
+	// it, checksum included. The reverse, WrapVFS set to a cksm VFS,
+	// never checksums: cksm sees only ciphertext, which never carries the
+	// SQLite header cksm turns itself on by.
 	WrapVFS string
 }
 
@@ -87,12 +106,14 @@ type FS struct {
 	recorder Recorder // optional; nil = no observability
 	token    uintptr  // registry handle, stored in pVfs->FpAppData
 
-	// ourIoMethods lives in its own heap allocation rather than
-	// inline on FS. Go's checkptr (-race) is happier when the
-	// methods table is a discrete Tsqlite3_io_methods allocation than
-	// a field inside a larger struct — modernc's transpiled lib does
-	// pointer arithmetic against the table internally.
-	ourIoMethods *sqlite3.Tsqlite3_io_methods
+	// ioMethods (version 1) and ioMethodsShm (version 2, with the xShm*
+	// methods) live in their own libc allocation rather than inline on
+	// FS. Go's checkptr (-race) is happier when the methods tables are a
+	// discrete allocation than a field inside a larger struct — modernc's
+	// transpiled lib does pointer arithmetic against the table
+	// internally. xOpen picks one per file (see initIoMethods).
+	ioMethods    *sqlite3.Tsqlite3_io_methods
+	ioMethodsShm *sqlite3.Tsqlite3_io_methods
 
 	// wrappedVfsPtr is the Tsqlite3_vfs we forward xOpen to. With
 	// Options.WrapVFS == "" this is the system default VFS; with a
@@ -117,9 +138,8 @@ const defaultPageSize = 4096
 // registration table aren't raced.
 var stateMu sync.Mutex
 
-// fsRegistry maps the opaque token stored in pVfs->FpAppData (and
-// later copied into per-file state) back to the *FS that owns the
-// cipher. Promoted into [cabi.Registry] so the four VFS sub-packages
+// fsRegistry maps the opaque token stored in pVfs->FpAppData back to
+// the *FS that owns the cipher. Promoted into [cabi.Registry] so the four VFS sub-packages
 // share one copy of the lookup machinery.
 var fsRegistry = cabi.NewRegistry[FS]()
 
@@ -265,9 +285,7 @@ func New(opts Options) (name string, fs *FS, err error) {
 
 	if rc := sqlite3.Xsqlite3_vfs_register(tls, cvfs, 0); rc != sqlite3.SQLITE_OK {
 		unregisterFS(fs.token)
-		if fs.ourIoMethods != nil {
-			libc.Xfree(tls, uintptr(unsafe.Pointer(fs.ourIoMethods)))
-		}
+		libc.Xfree(tls, uintptr(unsafe.Pointer(fs.ioMethods)))
 		libc.Xfree(tls, cvfs)
 		libc.Xfree(tls, cname)
 		tls.Close()

@@ -707,8 +707,8 @@ func TestPageSizeMismatch_FailsLoudly(t *testing.T) {
 	t.Logf("page-size mismatch (expected): %v", err)
 }
 
-// TestSHM_StaysPlaintext pins fileKindFor's deliberate omission
-// of SQLITE_OPEN_MAIN_DB's -shm companion. The -shm file is a memory-
+// TestSHM_StaysPlaintext pins that the -shm companion of a WAL
+// database is not encrypted. The -shm file is a memory-
 // mapped WAL index (no row data), accessed via xShmMap rather than
 // xRead/xWrite, and SQLite expects to find specific magic bytes at
 // known offsets. Verify the file on disk is NOT ciphertext.

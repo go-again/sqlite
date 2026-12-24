@@ -18,9 +18,9 @@ import (
 // on-disk format break. New file kinds MUST be appended at the end
 // and TestFileKindName_Table must be updated in the same change.
 //
-// Value 0 is reserved for "unencrypted" (auxiliary files we forward
-// verbatim) and never reaches the cipher; the blank identifier
-// claims it so iota assigns 1 to the first named constant.
+// Value 0 is reserved and never used: every file the VFS opens has a
+// kind. The blank identifier claims it so iota assigns 1 to the first
+// named constant.
 //
 // Exported so [Recorder] consumers can compare event.kind to a known
 // value without round-tripping through [FileKindName]:
@@ -29,13 +29,16 @@ import (
 //	    if kind == crypto.FileKindWAL { ... }
 //	}
 const (
-	_                   byte = iota // 0 reserved: unencrypted
-	FileKindMainDB                  // 1
-	FileKindMainJournal             // 2
-	FileKindWAL                     // 3
-	FileKindTempDB                  // 4
-	FileKindTempJournal             // 5
-	FileKindSubJournal              // 6
+	_                    byte = iota // 0 reserved
+	FileKindMainDB                   // 1
+	FileKindMainJournal              // 2
+	FileKindWAL                      // 3
+	FileKindTempDB                   // 4
+	FileKindTempJournal              // 5
+	FileKindSubJournal               // 6
+	FileKindTransientDB              // 7: an ephemeral b-tree spilled by a query (DISTINCT, IN (subquery), …)
+	FileKindSuperJournal             // 8: the super-journal of a transaction across attached databases
+	FileKindOther                    // 9: a file opened with none of SQLite's type flags
 )
 
 // PageCipher is a length-preserving, tweakable encrypt/decrypt primitive. This

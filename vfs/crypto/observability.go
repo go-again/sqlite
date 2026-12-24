@@ -47,15 +47,10 @@ type Recorder interface {
 // when emitting metrics or logs without keeping the enum-to-string
 // table in caller code.
 //
-// Returns "unencrypted" only for kind 0 (the deliberate sentinel for
-// files this package forwards verbatim — currently only the WAL
-// `-shm` index). Any other unrecognized byte returns "kind_<n>" so a
-// future format break that introduces a new file-kind value doesn't
-// silently log as "unencrypted".
+// An unrecognized byte returns "kind_<n>", so a future format break
+// that introduces a new file-kind value still gets a distinct label.
 func FileKindName(kind byte) string {
 	switch kind {
-	case 0:
-		return "unencrypted"
 	case FileKindMainDB:
 		return "main_db"
 	case FileKindMainJournal:
@@ -68,6 +63,12 @@ func FileKindName(kind byte) string {
 		return "temp_journal"
 	case FileKindSubJournal:
 		return "sub_journal"
+	case FileKindTransientDB:
+		return "transient_db"
+	case FileKindSuperJournal:
+		return "super_journal"
+	case FileKindOther:
+		return "other"
 	default:
 		return fmt.Sprintf("kind_%d", kind)
 	}
