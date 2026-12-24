@@ -23,10 +23,8 @@ import (
 
 // Session records changes to one or more tables on the connection it was
 // created from. It is not safe for concurrent use; serialize access. Close it
-// when done, and before closing its connection: closing the connection marks
-// a session still open closed without freeing it (SQLite cannot delete a
-// session once its connection is gone), and its methods then return
-// [ErrSessionClosed].
+// when done. Closing its connection closes a session still open, and its
+// methods then return [ErrSessionClosed].
 //
 // A connection's sessions and its [Conn.RegisterPreUpdateHook] hook can be
 // used together: SQLite drives both through the one preupdate hook, and the
@@ -46,6 +44,9 @@ var ErrSessionClosed = errors.New("sqlite: session is closed")
 //
 // https://sqlite.org/session/sqlite3session_create.html
 func (c *Conn) CreateSession(schema string) (*Session, error) {
+	if c.closed() {
+		return nil, errConnClosed
+	}
 	if schema == "" {
 		schema = "main"
 	}
@@ -200,6 +201,9 @@ func (s *Session) Close() error {
 // cannot be inverted. The connection is used only for its allocator; the
 // database is not touched.
 func (c *Conn) InvertChangeset(changeset []byte) ([]byte, error) {
+	if c.closed() {
+		return nil, errConnClosed
+	}
 	in, n, free, err := c.cBytes(changeset)
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: InvertChangeset: %w", err)
@@ -213,6 +217,9 @@ func (c *Conn) InvertChangeset(changeset []byte) ([]byte, error) {
 // ConcatChangesets returns a single changeset equivalent to applying a then b.
 // The connection is used only for its allocator; the database is not touched.
 func (c *Conn) ConcatChangesets(a, b []byte) ([]byte, error) {
+	if c.closed() {
+		return nil, errConnClosed
+	}
 	pa, na, freeA, err := c.cBytes(a)
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: ConcatChangesets: %w", err)
@@ -356,6 +363,12 @@ var applyReg = newCallbackTable[*applyConfig]()
 //
 // https://sqlite.org/session/sqlite3changeset_apply.html
 func (c *Conn) ApplyChangeset(changeset []byte, opts ...ApplyOption) error {
+	if c.closed() {
+		return errConnClosed
+	}
+	if c.readOnlyTx {
+		return errReadOnlyTx
+	}
 	if len(changeset) == 0 {
 		return nil
 	}

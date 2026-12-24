@@ -144,8 +144,8 @@ func TestConnClose_ReleasesOpenHandles(t *testing.T) {
 
 // Regression: a Session used or closed after its connection closed ran
 // sqlite3session_* on the freed database handle with a nil TLS. It is now
-// marked closed when the connection closes.
-func TestConnClose_OrphansOpenSessions(t *testing.T) {
+// deleted when the connection closes, before the handle is freed.
+func TestConnClose_ClosesOpenSessions(t *testing.T) {
 	for _, withHook := range []bool{false, true} {
 		db, sc, c := openFileConn(t, filepath.Join(t.TempDir(), "s.db"))
 		ctx := t.Context()

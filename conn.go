@@ -1348,6 +1348,7 @@ func (c *conn) Close() (err error) {
 	defer c.Unlock()
 
 	if c.db != 0 {
+		c.closeOpenSessions()
 		closeErr := c.closeV2(c.db)
 		// With a statement still open, sqlite3_close_v2 leaves the connection
 		// a zombie that keeps the whole database, its file descriptors, its

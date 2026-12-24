@@ -16,7 +16,7 @@ The API lives in the root package because it needs the connection's unexported h
 | Serialize patchset | `(*Session).Patchset()` | `sqlite3session_patchset` | ✓ | `TestSession_Patchset` |
 | Diff two databases | `(*Session).Diff(fromSchema, table)` | `sqlite3session_diff` | ✓ | `TestSession_Diff` |
 | Close | `(*Session).Close()` | `sqlite3session_delete` | ✓ | all |
-| A session still open when its connection closes is marked closed (later methods return `ErrSessionClosed`, `Close` is a no-op) and not freed: `sqlite3session_delete` would read the freed database handle | `(*Conn).Close` | — | ⚠ leaks the session's memory; close sessions first | `TestConnClose_OrphansOpenSessions` |
+| A session still open when its connection closes is deleted before `sqlite3_close_v2` (later methods return `ErrSessionClosed`, `Close` is a no-op) | `(*Conn).Close` | — | ✓ | `TestConnClose_ClosesOpenSessions` |
 | Coexists with `RegisterPreUpdateHook`, in either order (both run on SQLite's one preupdate hook; the driver chains them) | `(*Conn).RegisterPreUpdateHook` | `sqlite3_preupdate_hook` | ✓ | `TestSession_CoexistsWithPreUpdateHook` |
 | Invert | `(*Conn).InvertChangeset(cs)` | `sqlite3changeset_invert` | ✓ | `TestSession_Invert` |
 | Concat | `(*Conn).ConcatChangesets(a, b)` | `sqlite3changeset_concat` | ✓ | `TestSession_Concat` |

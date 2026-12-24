@@ -53,13 +53,27 @@ func untrackHandle[T comparable](c *conn, set func(*connHandles) map[T]struct{},
 func blobSet(h *connHandles) map[*Blob]struct{}       { return h.blobs }
 func sessionSet(h *connHandles) map[*Session]struct{} { return h.sessions }
 
+// closeOpenSessions deletes every session still open on c. It runs from Close
+// before sqlite3_close_v2, because sqlite3session_delete reads the database
+// handle, which close_v2 may free. Each session is left closed, so its later
+// Close is a no-op and its other methods return [ErrSessionClosed].
+func (c *conn) closeOpenSessions() {
+	openHandles.mu.Lock()
+	var open []*Session
+	if h := openHandles.m[c]; h != nil {
+		for s := range h.sessions {
+			open = append(open, s)
+		}
+	}
+	openHandles.mu.Unlock()
+	for _, s := range open {
+		_ = s.Close()
+	}
+}
+
 // closeOpenHandles deals with every handle still open on c. It runs from
-// Close after sqlite3_close_v2, and the order matters.
-//
-// Sessions go first, and are only marked closed. sqlite3session_delete reads
-// the database handle, which at this point is freed unless some statement
-// keeps the zombie alive, so a session still open now is left to leak rather
-// than be deleted. (Close it before closing the connection to free it.)
+// Close after sqlite3_close_v2; the sessions were deleted before it (see
+// closeOpenSessions).
 //
 // Blobs are closed: each holds a statement that keeps the zombie alive, and
 // finalizing the last one completes the close and releases the file and its
@@ -72,9 +86,6 @@ func (c *conn) closeOpenHandles() {
 	openHandles.mu.Unlock()
 	if h == nil {
 		return
-	}
-	for s := range h.sessions {
-		s.pSession = 0
 	}
 	for b := range h.blobs {
 		b.mu.Lock()
