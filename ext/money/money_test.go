@@ -74,3 +74,42 @@ func TestMoney_NullPropagates(t *testing.T) {
 		t.Errorf("money_add(NULL,…) = %v, want NULL", v)
 	}
 }
+
+// Any NULL argument, not only the value, returns NULL, as the package doc
+// says.
+func TestNullArgumentsReturnNull(t *testing.T) {
+	ctx, db := openDB(t)
+	for _, q := range []string{
+		`SELECT money_format('1.25', NULL)`,
+		`SELECT money_format(NULL)`,
+	} {
+		var got any
+		if err := db.QueryRowContext(ctx, q).Scan(&got); err != nil {
+			t.Errorf("%s: %v", q, err)
+			continue
+		}
+		if got != nil {
+			t.Errorf("%s = %v, want NULL", q, got)
+		}
+	}
+}
+
+// A value that rounds to zero is zero, not negative zero: money('-0.001')
+// used to be '-0.00' and money_format rendered it as -$0.00.
+func TestMoney_NoNegativeZero(t *testing.T) {
+	ctx, db := openDB(t)
+	for q, want := range map[string]string{
+		`SELECT money('-0.001')`:         "0.00",
+		`SELECT money('-0.005')`:         "-0.01",
+		`SELECT money_format('-0.004')`:  "$0.00",
+		`SELECT money_format('-1234.5')`: "-$1,234.50",
+	} {
+		var got string
+		if err := db.QueryRowContext(ctx, q).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("%s = %q, want %q", q, got, want)
+		}
+	}
+}

@@ -79,36 +79,38 @@ func levenshtein(a, b string) int64 {
 
 // damerauLevenshtein is Levenshtein plus adjacent transposition (the
 // optimal-string-alignment variant — substrings are not edited more than once).
+// A cell reads only the two rows above it, so three rolling rows replace the
+// full matrix and memory stays linear in the shorter string.
 func damerauLevenshtein(a, b string) int64 {
 	ra, rb := []rune(a), []rune(b)
-	la, lb := len(ra), len(rb)
-	if la == 0 {
-		return int64(lb)
+	if len(rb) > len(ra) {
+		ra, rb = rb, ra // the distance is symmetric; keep the rows short
 	}
+	la, lb := len(ra), len(rb)
 	if lb == 0 {
 		return int64(la)
 	}
-	d := make([][]int, la+1)
-	for i := range d {
-		d[i] = make([]int, lb+1)
-		d[i][0] = i
-	}
-	for j := 0; j <= lb; j++ {
-		d[0][j] = j
+	prev2 := make([]int, lb+1) // row i-2
+	prev := make([]int, lb+1)  // row i-1
+	curr := make([]int, lb+1)  // row i
+	for j := range prev {
+		prev[j] = j
 	}
 	for i := 1; i <= la; i++ {
+		curr[0] = i
 		for j := 1; j <= lb; j++ {
 			cost := 1
 			if ra[i-1] == rb[j-1] {
 				cost = 0
 			}
-			d[i][j] = min(min(d[i-1][j]+1, d[i][j-1]+1), d[i-1][j-1]+cost)
+			curr[j] = min(prev[j]+1, curr[j-1]+1, prev[j-1]+cost)
 			if i > 1 && j > 1 && ra[i-1] == rb[j-2] && ra[i-2] == rb[j-1] {
-				d[i][j] = min(d[i][j], d[i-2][j-2]+1)
+				curr[j] = min(curr[j], prev2[j-2]+1)
 			}
 		}
+		prev2, prev, curr = prev, curr, prev2
 	}
-	return int64(d[la][lb])
+	return int64(prev[lb])
 }
 
 // hamming counts the positions at which two equal-length strings differ; it

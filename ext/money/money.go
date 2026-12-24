@@ -10,8 +10,10 @@
 //	money_mul(a, b)       -- round(a * b, 2)   (e.g. price × quantity)
 //	money_format(x[, s])  -- "$1,234.56" with thousands separators
 //
-// Inputs may be TEXT / INTEGER / REAL (a REAL is read as the shortest
-// decimal that round-trips it). Any NULL argument yields NULL.
+// Inputs may be TEXT / INTEGER / REAL (TEXT must be a decimal number, not
+// hex or a fraction; a REAL is read as the shortest decimal that
+// round-trips it). A result that rounds to zero is "0.00", never "-0.00".
+// Any NULL argument yields NULL.
 package money
 
 import (
@@ -23,6 +25,7 @@ import (
 
 	sqlite "gosqlite.org"
 	"gosqlite.org/ext/internal/bigdec"
+	"gosqlite.org/ext/internal/strict"
 )
 
 const scale = 2 // money is stored to the cent
@@ -35,11 +38,11 @@ const scale = 2 // money is stored to the cent
 //	import _ "gosqlite.org/ext/money/auto"
 func Register(c *sqlite.Conn) error {
 	return errors.Join(
-		c.RegisterFunc("money", normalize, true),
-		c.RegisterFunc("money_add", add, true),
-		c.RegisterFunc("money_sub", sub, true),
-		c.RegisterFunc("money_mul", mul, true),
-		c.RegisterFunc("money_format", format, true),
+		c.RegisterFunc("money", strict.Func(normalize), true),
+		c.RegisterFunc("money_add", strict.Func(add), true),
+		c.RegisterFunc("money_sub", strict.Func(sub), true),
+		c.RegisterFunc("money_mul", strict.Func(mul), true),
+		c.RegisterFunc("money_format", strict.Func(format), true),
 	)
 }
 

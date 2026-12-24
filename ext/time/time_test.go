@@ -111,3 +111,46 @@ func TestTime_Now(t *testing.T) {
 		t.Errorf("time_now() = %q, not a timestamp", a)
 	}
 }
+
+// Any NULL argument, not only the value, returns NULL, as the package doc
+// says.
+func TestNullArgumentsReturnNull(t *testing.T) {
+	ctx, db := openDB(t)
+	for _, q := range []string{
+		`SELECT time_add('2024-01-01', NULL)`,
+		`SELECT time_part('2024-01-01', NULL)`,
+		`SELECT time_trunc('2024-01-01', NULL)`,
+		`SELECT time_format('2024-01-01', NULL)`,
+		`SELECT time_format(NULL, '2006')`,
+	} {
+		var got any
+		if err := db.QueryRowContext(ctx, q).Scan(&got); err != nil {
+			t.Errorf("%s: %v", q, err)
+			continue
+		}
+		if got != nil {
+			t.Errorf("%s = %v, want NULL", q, got)
+		}
+	}
+}
+
+// time_trunc counts multiples of dur from Go's zero time (0001-01-01 UTC),
+// which the doc now says; it used to name the Unix epoch. Durations that
+// divide a day align to midnight either way; a week aligns to Monday.
+func TestTime_TruncAlignsToZeroTime(t *testing.T) {
+	ctx, db := openDB(t)
+	for q, want := range map[string]string{
+		`SELECT time_trunc('1970-01-05 13:00:00', '168h')`: "1970-01-05T00:00:00Z",
+		`SELECT time_trunc('1970-01-01 13:00:00', '168h')`: "1969-12-29T00:00:00Z",
+		`SELECT time_trunc('2024-03-07 13:45:10', '24h')`:  "2024-03-07T00:00:00Z",
+		`SELECT time_trunc('2024-03-07 13:45:10', '15m')`:  "2024-03-07T13:45:00Z",
+	} {
+		var got string
+		if err := db.QueryRowContext(ctx, q).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("%s = %s, want %s", q, got, want)
+		}
+	}
+}

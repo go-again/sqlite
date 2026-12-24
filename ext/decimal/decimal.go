@@ -12,18 +12,20 @@
 //	decimal_cmp(a, b)     -- -1 / 0 / 1
 //	decimal_neg(x)        -- -x
 //	decimal_abs(x)        -- |x|
-//	decimal_round(x, n)   -- round to n fractional digits
+//	decimal_round(x, n)   -- round to n fractional digits (at most 1000)
 //	decimal_floor(x)      -- greatest integer <= x
 //	decimal_ceil(x)       -- least integer >= x
-//	decimal_sum(x)        -- exact aggregate sum
+//	decimal_sum(x)        -- exact sum; aggregate and window function, NULL over no values
 //
-// Inputs may be TEXT, INTEGER, or REAL; a REAL is read as the shortest
-// decimal that round-trips it (so decimal_add(0.1, 0.2) is exactly 0.3,
-// not 0.30000000000000004). For full exactness, store decimals as TEXT.
-// Any NULL argument yields NULL.
+// Inputs may be TEXT, INTEGER, or REAL. TEXT must be a decimal number,
+// optionally with an exponent ("1.5e3"), not hex or a fraction. A REAL is
+// read as the shortest decimal that round-trips it (so
+// decimal_add(0.1, 0.2) is exactly 0.3, not 0.30000000000000004). For
+// full exactness, store decimals as TEXT. Any NULL argument yields NULL.
 package decimal
 
 import (
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"math/big"
@@ -31,6 +33,7 @@ import (
 
 	sqlite "gosqlite.org"
 	"gosqlite.org/ext/internal/bigdec"
+	"gosqlite.org/ext/internal/strict"
 )
 
 // Register installs the decimal_* functions on c.
@@ -41,18 +44,18 @@ import (
 //	import _ "gosqlite.org/ext/decimal/auto"
 func Register(c *sqlite.Conn) error {
 	return errors.Join(
-		c.RegisterFunc("decimal", normalize, true),
-		c.RegisterFunc("decimal_add", add, true),
-		c.RegisterFunc("decimal_sub", sub, true),
-		c.RegisterFunc("decimal_mul", mul, true),
-		c.RegisterFunc("decimal_div", div, true),
-		c.RegisterFunc("decimal_cmp", cmp, true),
-		c.RegisterFunc("decimal_neg", neg, true),
-		c.RegisterFunc("decimal_abs", abs, true),
-		c.RegisterFunc("decimal_round", round, true),
-		c.RegisterFunc("decimal_floor", floor, true),
-		c.RegisterFunc("decimal_ceil", ceil, true),
-		c.RegisterAggregator("decimal_sum", newSum, true),
+		c.RegisterFunc("decimal", strict.Func(normalize), true),
+		c.RegisterFunc("decimal_add", strict.Func(add), true),
+		c.RegisterFunc("decimal_sub", strict.Func(sub), true),
+		c.RegisterFunc("decimal_mul", strict.Func(mul), true),
+		c.RegisterFunc("decimal_div", strict.Func(div), true),
+		c.RegisterFunc("decimal_cmp", strict.Func(cmp), true),
+		c.RegisterFunc("decimal_neg", strict.Func(neg), true),
+		c.RegisterFunc("decimal_abs", strict.Func(abs), true),
+		c.RegisterFunc("decimal_round", strict.Func(round), true),
+		c.RegisterFunc("decimal_floor", strict.Func(floor), true),
+		c.RegisterFunc("decimal_ceil", strict.Func(ceil), true),
+		c.RegisterWindowFunction("decimal_sum", 1, func() sqlite.WindowAccumulator { return &sum{acc: new(big.Rat)} }, true),
 	)
 }
 
@@ -166,6 +169,9 @@ func round(x any, n int64) (any, error) {
 	if err != nil || !ok {
 		return nil, err
 	}
+	if n > bigdec.MaxScale {
+		return nil, fmt.Errorf("decimal_round: %d places is more than %d", n, bigdec.MaxScale)
+	}
 	return bigdec.Round(r, int(n)), nil
 }
 
@@ -185,19 +191,37 @@ func ceil(x any) (any, error) {
 	return bigdec.Ceil(r), nil
 }
 
-// sum is the decimal_sum aggregate state. One instance per aggregation;
-// NULL rows are skipped, matching SQL's sum() semantics.
-type sum struct{ acc *big.Rat }
+// sum is the decimal_sum aggregate and window state. NULL rows are
+// skipped and a sum of no values is NULL, matching SQL's sum(). The sum is
+// exact, so Inverse can subtract a row that leaves a sliding frame.
+type sum struct {
+	acc *big.Rat
+	n   int64 // non-NULL values in the sum
+}
 
-func newSum() *sum { return &sum{acc: new(big.Rat)} }
-
-func (s *sum) Step(x any) error {
-	r, ok, err := toRat(x)
+func (s *sum) Step(_ *sqlite.FunctionContext, args []driver.Value) error {
+	r, ok, err := toRat(args[0])
 	if err != nil || !ok {
 		return err // NULL skipped (ok==false, err==nil)
 	}
 	s.acc.Add(s.acc, r)
+	s.n++
 	return nil
 }
 
-func (s *sum) Done() string { return bigdec.String(s.acc) }
+func (s *sum) Inverse(_ *sqlite.FunctionContext, args []driver.Value) error {
+	r, ok, err := toRat(args[0])
+	if err != nil || !ok {
+		return err
+	}
+	s.acc.Sub(s.acc, r)
+	s.n--
+	return nil
+}
+
+func (s *sum) Value(*sqlite.FunctionContext) (driver.Value, error) {
+	if s.n == 0 {
+		return nil, nil
+	}
+	return bigdec.String(s.acc), nil
+}

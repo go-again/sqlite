@@ -8,8 +8,12 @@
 //	time_add(t, dur)        -- t + a Go duration ('24h', '-90m', '1h30m')
 //	time_diff(a, b)         -- a - b, in seconds (REAL)
 //	time_part(t, field)     -- year|month|day|hour|minute|second|nanosecond|weekday|yearday
-//	time_trunc(t, dur)      -- round t down to a multiple of dur (since the epoch, UTC)
+//	time_trunc(t, dur)      -- round t down to a multiple of dur since Go's zero time
 //	time_format(t, layout)  -- reformat using a Go reference layout
+//
+// time_trunc counts multiples of dur from Go's zero time, 0001-01-01 UTC,
+// not from the Unix epoch: a dur that divides 24h aligns to midnight UTC
+// either way, and 168h aligns to Monday.
 //
 // A timestamp argument may be RFC3339(/nano), 'YYYY-MM-DD HH:MM:SS', or
 // 'YYYY-MM-DD'. Any NULL argument yields NULL. The package name is
@@ -23,6 +27,7 @@ import (
 	"time"
 
 	sqlite "gosqlite.org"
+	"gosqlite.org/ext/internal/strict"
 )
 
 // Register installs the time_* functions on c.
@@ -34,13 +39,13 @@ import (
 func Register(c *sqlite.Conn) error {
 	return errors.Join(
 		c.RegisterFunc("time_now", now, false), // wall-clock: not deterministic
-		c.RegisterFunc("time_unix", unixOf, true),
-		c.RegisterFunc("time_from_unix", fromUnix, true),
-		c.RegisterFunc("time_add", addDur, true),
-		c.RegisterFunc("time_diff", diff, true),
-		c.RegisterFunc("time_part", part, true),
-		c.RegisterFunc("time_trunc", trunc, true),
-		c.RegisterFunc("time_format", format, true),
+		c.RegisterFunc("time_unix", strict.Func(unixOf), true),
+		c.RegisterFunc("time_from_unix", strict.Func(fromUnix), true),
+		c.RegisterFunc("time_add", strict.Func(addDur), true),
+		c.RegisterFunc("time_diff", strict.Func(diff), true),
+		c.RegisterFunc("time_part", strict.Func(part), true),
+		c.RegisterFunc("time_trunc", strict.Func(trunc), true),
+		c.RegisterFunc("time_format", strict.Func(format), true),
 	)
 }
 
