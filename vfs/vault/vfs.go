@@ -1031,7 +1031,7 @@ func openThroughVault(ctx, setupCtx context.Context, cfg sqlite.Config, opts Opt
 	// then the journal.
 	journal := cfg.Pragmas.JournalMode
 	if journal == "" {
-		journal = sqlite.JournalDelete // no uncompressed working set on disk by default
+		journal = sqlite.JournalDelete
 	}
 	setup := make([]string, 0, 2)
 	if av := cfg.Pragmas.AutoVacuum; av != "" {

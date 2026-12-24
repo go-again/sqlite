@@ -81,9 +81,11 @@ type Options struct {
 	// VFS ([Open]/[NewVFS]). It is the raw cipher key — 32 bytes for the default
 	// Adiantum cipher, 64 bytes for AES-XTS-256; derive one from a passphrase
 	// with [gosqlite.org/vfs/crypto.DeriveKey]. Each compressed block is encrypted
-	// (compress then encrypt), confidentiality at rest only (no integrity tag),
-	// reusing the cipher of gosqlite.org/vfs/crypto. Empty leaves the database
-	// unencrypted. Ignored by the snapshot [OpenSnapshot].
+	// (compress then encrypt), reusing the cipher of gosqlite.org/vfs/crypto, and
+	// the container's root carries an HMAC keyed from it, so the root can't be
+	// changed without the key. The pages themselves get an integrity tag only with
+	// Authenticate. Empty leaves the database unencrypted. Ignored by the snapshot
+	// [OpenSnapshot].
 	Key []byte
 
 	// Cipher selects the at-rest cipher when Key (or Recipients) is set. The zero
@@ -108,7 +110,8 @@ type Options struct {
 	// is the masters you TRUST to have authorized the membership — a keyslot not
 	// signed by one of them is rejected with ErrUnauthorized; supply none to skip
 	// that check and just read. Empty everywhere is the flat model, where any
-	// recipient can administer. Set at create only.
+	// recipient can administer. The admin set itself is fixed at create, and
+	// changed afterwards only by [Rewrap] or [Rekey].
 	Masters []keyring.MasterRecipient
 
 	// SignWith is the master identity that signs the keyslot at create. Required

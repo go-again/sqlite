@@ -75,12 +75,16 @@ func recipientOptions(t *testing.T) (create, read Options) {
 // without the key, though the container is not authenticated.
 func TestRootIsKeyed(t *testing.T) {
 	key := randKey(t)
+	xtsKey := append(randKey(t), randKey(t)...)
 	forRecipient, asRecipient := recipientOptions(t)
 	for _, mode := range []struct {
 		name         string
 		create, read Options
 	}{
 		{"raw key", Options{Key: key}, Options{Key: key}},
+		// An open takes the cipher from the container, whatever Options.Cipher says.
+		{"raw key, AES-XTS opened without Cipher", Options{Key: xtsKey, Cipher: crypto.AESXTS}, Options{Key: xtsKey}},
+		{"raw key, Adiantum opened with Cipher AES-XTS", Options{Key: key}, Options{Key: key, Cipher: crypto.AESXTS}},
 		{"recipients", forRecipient, asRecipient},
 	} {
 		seed := seedVault(t, mode.create)
@@ -94,9 +98,8 @@ func TestRootIsKeyed(t *testing.T) {
 		for _, tc := range []struct {
 			field string
 			edit  func(*superblock)
-			// Changing where the key comes from, or whether there is one, is refused
-			// before the key can vouch for anything. Those opens fail with another
-			// error, by mode.
+			// A cleared keyslot offset leaves an identity holder with no keyslot and no
+			// key to check the root with: it is refused with another error.
 			other map[string]error
 		}{
 			{field: "authenticated", edit: func(s *superblock) { s.authenticated = true }},
@@ -116,12 +119,20 @@ func TestRootIsKeyed(t *testing.T) {
 			{field: "writerSig", edit: func(s *superblock) { s.writerSig[0]++ }},
 			{field: "rootMAC", edit: func(s *superblock) { s.rootMAC[0]++ }},
 			{field: "rootMAC, cleared", edit: func(s *superblock) { clear(s.rootMAC[:]) }},
-			{field: "enc, another cipher", edit: func(s *superblock) { s.enc = encAESXTS }, other: map[string]error{"raw key": errAny}},
-			{field: "enc, none", edit: func(s *superblock) { s.enc = encNone }, other: map[string]error{"raw key": errAny, "recipients": errAny}},
-			{field: "keyslotOffset", edit: func(s *superblock) { s.keyslotOffset += 2 * defaultBlockSize }, other: map[string]error{"raw key": ErrEncrypted}},
+			{field: "enc, another cipher", edit: func(s *superblock) {
+				if s.enc == encAESXTS {
+					s.enc = encAdiantum
+				} else {
+					s.enc = encAESXTS
+				}
+			}},
+			{field: "enc, unknown", edit: func(s *superblock) { s.enc = 9 }},
+			{field: "enc, none", edit: func(s *superblock) { s.enc = encNone }},
+			{field: "enc and rootMAC, none", edit: func(s *superblock) { s.enc = encNone; clear(s.rootMAC[:]) }},
+			{field: "keyslotOffset", edit: func(s *superblock) { s.keyslotOffset += 2 * defaultBlockSize }},
 			{field: "keyslotOffset, none", edit: func(s *superblock) { s.keyslotOffset = 0 }, other: map[string]error{"recipients": ErrEncrypted}},
 		} {
-			if tc.field == "keyslotOffset, none" && mode.name == "raw key" {
+			if tc.field == "keyslotOffset, none" && mode.read.Key != nil {
 				continue // it is what the container has
 			}
 			t.Run(mode.name+"/"+tc.field, func(t *testing.T) {

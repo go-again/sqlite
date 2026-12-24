@@ -11,11 +11,13 @@
 // Encryption at rest, below); set both for both.
 //
 // [Open] is the live mode: it keeps the on-disk file in container form the whole
-// time the database is open and queries it in place, so nothing is ever written
-// to disk in a weaker form than configured — never uncompressed when compression
-// is on, never plaintext when a key is set. Durability is per-TRANSACTION: each
-// commit atomically flips a ping-pong superblock, so a crash leaves the previous
-// committed state intact and SQLite's rollback journal recovers the rest.
+// time the database is open and queries it in place. The main database is never
+// on disk in a weaker form than configured: never uncompressed when compression is
+// on, never plaintext when a key is set. The rollback journal and the -wal hold
+// uncompressed page images; they are encrypted when a key is set. Durability is
+// per-TRANSACTION: each commit atomically flips a ping-pong superblock, so a crash
+// leaves the previous committed state intact and SQLite's rollback journal
+// recovers the rest.
 //
 // The page directory is stored in fixed-size segments under a small segment index,
 // so a commit re-encodes (and re-encrypts) only the segments whose pages changed,
@@ -37,13 +39,13 @@
 // container and coordinate through the VFS's in-process advisory locks — many
 // concurrent readers, one writer at a time. It sets a large page size to match
 // the container, disables mmap, and defaults a busy timeout. The default is a
-// rollback journal (no uncompressed working set on disk); set Pragmas.JournalMode
-// to WAL to opt into WAL mode, where the main DB stays in container form and only
-// the transient -wal frames are written plainly, folded back into container slots
-// on checkpoint. (WAL coordination is in-process only — multiple connections in one
-// process, not cross-process.) It refuses a non-container file rather than risk
-// clobbering it. [NewVFS] exposes the underlying [VFS] for advanced wiring; most
-// callers want [Open].
+// rollback journal; set Pragmas.JournalMode to WAL to opt into WAL mode, where the
+// main DB stays in container form and the -wal frames are written uncompressed
+// (encrypted under a key), folded back into container slots on checkpoint. (WAL
+// coordination is in-process only — multiple connections in one process, not
+// cross-process.) It refuses a non-container file rather than risk clobbering it.
+// [NewVFS] exposes the underlying [VFS] for advanced wiring; most callers want
+// [Open].
 //
 // # Snapshot mode — [OpenSnapshot]
 //
@@ -202,9 +204,12 @@
 // A container keeps its mode without being told again. The flag that records it is
 // part of the root, and the root of every encrypted container is keyed, including one
 // created without authentication: changing the flag, or anything else in the root,
-// without the key fails the open, whatever Options it is opened with. The error is
-// [ErrTampered], unless the change is to where the key comes from, or whether there
-// is one, which can fail before there is a key to check with. So reopening an authenticated container needs only its Key or Identities.
+// without the key fails an open with the Key or Identities, whatever other Options
+// it is given, with [ErrTampered]. The one exception is a superblock that no longer
+// names a keyslot, seen by an opener with Identities: with no keyslot to unwrap, it
+// has no key to check with, and gets [ErrEncrypted] (or, with the encryption marker
+// cleared too, the error for a key given to an unencrypted database). So reopening
+// an authenticated container needs only its Key or Identities.
 // Setting [Options.Authenticate] there as well is a policy: refuse the file unless it
 // is authenticated. That matters for a container that was created without
 // authentication, which is intact but whose pages nothing vouches for; it is refused
@@ -248,12 +253,12 @@
 //
 // Reopening without a key or matching identity fails with [ErrEncrypted], with
 // the wrong raw key with [ErrWrongKey], and with no matching identity with
-// [ErrNoIdentity]. Outside authenticated mode the guarantee is confidentiality at
-// rest only: like vfs/crypto it adds no integrity tag, so the container checksums
-// catch accidental corruption (a read of a corrupt page fails with
-// SQLITE_IOERR_DATA) but not deliberate tampering, and a passive attacker
-// still learns the container geometry and per-page compressed sizes. The
-// snapshot [OpenSnapshot] does NOT encrypt — its working copy is plaintext on
-// disk — so use live [Open] with a Key for an encrypted database; for a shipped
-// artifact, [Pack] output can be piped through any encryptor.
+// [ErrNoIdentity]. Outside authenticated mode the pages get confidentiality at
+// rest only: like vfs/crypto it adds no integrity tag to them (the root still has
+// its HMAC), so the container checksums catch accidental corruption (a read of a
+// corrupt page fails with SQLITE_IOERR_DATA) but not deliberate tampering, and a
+// passive attacker still learns the container geometry and per-page compressed
+// sizes. The snapshot [OpenSnapshot] does NOT encrypt — its working copy is
+// plaintext on disk — so use live [Open] with a Key for an encrypted database; for
+// a shipped artifact, [Pack] output can be piped through any encryptor.
 package vault // import "gosqlite.org/vfs/vault"

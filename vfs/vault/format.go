@@ -6,8 +6,8 @@ package vault
 // the metadata structures and the block allocator that the I/O path builds on.
 // Keeping it free-standing means the crash-critical bookkeeping is ordinary Go
 // over []byte and can be unit-tested exhaustively before any database is wired
-// up. The wire format and the commit protocol that drives it are described in
-// .plans/plan-compress-vfs-phase1.md.
+// up. The commit protocol that drives it is described in container.go, above
+// commitWith.
 
 import (
 	"encoding/binary"

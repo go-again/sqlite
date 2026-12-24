@@ -20,11 +20,14 @@ import (
 // At-rest encryption reuses vfs/crypto's length-preserving page cipher
 // ([crypto.PageCipher]), applied per block-aligned slot extent inside the
 // storage engine (compress first, then encrypt — ciphertext is incompressible).
-// The cipher adds no nonce, tag, or length, so the container format is
-// unchanged; the trade is confidentiality at rest only, no integrity (matching
-// vfs/crypto). The superblock's enc byte records the cipher so a reopen knows
-// to decrypt; the data blocks and (a later increment) the directory are the
-// encrypted units, while the superblock header stays plaintext to bootstrap.
+// The cipher adds no nonce, tag or length, so a slot stays the size it would be
+// in the clear. The data slots, the directory segments and the segment index are
+// encrypted; the superblock is not, as an open reads it to find the key, but
+// every encrypted container's superblock carries an HMAC keyed from the data key
+// over its fields and the keyslot (the root). Authenticated mode adds a hash of
+// each slot and segment below that root; without it, the pages themselves have
+// no integrity tag (as in vfs/crypto). The superblock's enc byte records the
+// cipher so a reopen knows to decrypt.
 
 // Cipher domain bytes (the file-kind tweak ingredient), distinct per on-disk
 // unit so a ciphertext can't be replayed as a different one. Grouped persistent
@@ -465,20 +468,33 @@ func (c *container) initCipherFromPreserved(p *preservedKey) error {
 // superblock: validates the supplied key/identities against the on-disk enc and
 // keyslot, builds the cipher, and returns the keyslot's block count (0 if none)
 // so the caller can reserve it in the allocator.
+//
+// The enc marker and the keyslot offset are read before the root's HMAC can be
+// checked, since they say how to get the key it is checked with. A value no
+// commit writes is still [ErrTampered] whenever that can be told: an unencrypted
+// superblock that carries any encryption field, a raw key under which the
+// segment index still decrypts to the canary, and a keyslot whose data key does
+// not verify the root.
 func (c *container) resolveCipherForOpen(kc keyConfig, sb *superblock, fileSize int64) (keyslotBlocks uint32, err error) {
 	if sb.enc == encNone {
+		if sb.keyslotOffset != 0 || sb.authenticated || sb.dirHash != ([dirHashLen]byte{}) || sb.writerSig != ([writerSigLen]byte{}) || sb.rootMAC != ([macTagLen]byte{}) {
+			return 0, fmt.Errorf("%w: an unencrypted superblock carries encryption fields", ErrTampered)
+		}
 		if kc.encrypting() {
+			if c.rawKeyFits(kc, sb) {
+				return 0, fmt.Errorf("%w: the superblock says unencrypted, but the key decrypts the container", ErrTampered)
+			}
 			return 0, errors.New("vault: database is not encrypted, but a key or recipients were supplied")
 		}
 		return 0, nil
 	}
-	kind, ok := cipherForEnc(sb.enc)
-	if !ok {
-		return 0, fmt.Errorf("vault: unknown on-disk cipher marker %d", sb.enc)
-	}
+	kind, known := cipherForEnc(sb.enc)
 	var dek []byte
 	if sb.keyslotOffset != 0 { // recipients mode
 		if len(kc.identities) == 0 {
+			if c.rawKeyFits(kc, sb) {
+				return 0, fmt.Errorf("%w: the superblock names a keyslot, but the key decrypts the container", ErrTampered)
+			}
 			return 0, ErrEncrypted
 		}
 		blob, nb, rerr := c.readKeyslot(sb.keyslotOffset, fileSize)
@@ -496,17 +512,30 @@ func (c *container) resolveCipherForOpen(kc keyConfig, sb *superblock, fileSize 
 			return 0, fmt.Errorf("%w: %w", ErrTampered, err)
 		}
 		c.writers = ws
+		if !known || crypto.KeyLen(kind) != len(dek) {
+			// The keyslot's key was made for the container's cipher, and proves
+			// whether the root, enc marker included, is as a commit wrote it.
+			if !hmac.Equal(sb.computeMAC(deriveMacKey(dek), blob), sb.rootMAC[:]) {
+				return 0, fmt.Errorf("%w: the cipher marker %d was changed", ErrTampered, sb.enc)
+			}
+		}
 	} else { // raw-key mode
 		if len(kc.rawKey) == 0 {
 			return 0, ErrEncrypted
 		}
 		dek = kc.rawKey
 	}
+	if !known {
+		if sb.keyslotOffset == 0 && c.rawKeyFits(kc, sb) {
+			return 0, fmt.Errorf("%w: the cipher marker %d was changed", ErrTampered, sb.enc)
+		}
+		return 0, fmt.Errorf("vault: unknown on-disk cipher marker %d", sb.enc)
+	}
 	cph, err := crypto.NewCipher(kind, dek)
 	if err != nil {
-		if sb.keyslotOffset != 0 {
-			// The keyslot's key was generated for the container's cipher, so a
-			// superblock naming one it does not fit was changed.
+		if sb.keyslotOffset != 0 || c.rawKeyFits(kc, sb) {
+			// The key was made for the container's cipher, so a superblock naming
+			// one it does not fit was changed.
 			err = fmt.Errorf("%w: %w", ErrTampered, err)
 		}
 		return 0, err
@@ -518,6 +547,34 @@ func (c *container) resolveCipherForOpen(kc keyConfig, sb *superblock, fileSize 
 	c.authenticated = sb.authenticated
 	c.writeAs = kc.writeAs
 	return keyslotBlocks, nil
+}
+
+// rawKeyFits reports whether kc's raw key, under either cipher, decrypts the
+// segment index sb names to the canary: proof that the container was encrypted
+// under that key, whatever the superblock now says. Every cipher the key fits is
+// tried, as an open takes the cipher from the superblock, not from
+// [Options.Cipher].
+func (c *container) rawKeyFits(kc keyConfig, sb *superblock) bool {
+	if len(kc.rawKey) == 0 || sb.dirBlocks == 0 {
+		return false
+	}
+	ct := make([]byte, uint64(sb.dirBlocks)*c.blockSize)
+	if _, err := c.back.ReadAt(ct, int64(sb.dirOffset)); err != nil {
+		return false
+	}
+	buf := make([]byte, len(ct))
+	for _, kind := range []crypto.Cipher{crypto.Adiantum, crypto.AESXTS} {
+		cph, err := crypto.NewCipher(kind, kc.rawKey)
+		if err != nil {
+			continue // the key is not that cipher's length
+		}
+		copy(buf, ct)
+		cph.Decrypt(buf, 0, domainSegIndex)
+		if bytes.Equal(buf[:dirCanaryLen], dirCanary[:]) {
+			return true
+		}
+	}
+	return false
 }
 
 // matchesKeyConfig reports whether kc unlocks this already-open container with
