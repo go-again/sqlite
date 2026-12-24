@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"database/sql/driver"
+	"errors"
 	"fmt"
 
 	"modernc.org/libc"
@@ -25,6 +26,14 @@ type VTab = vtab.Table
 
 // VTabCursor walks the rows a Filter call selected. EOF reports whether the
 // cursor is past the last row (note: lowercase Eof per modernc upstream).
+//
+// An error from Filter, Next, Column or Rowid fails the statement with the
+// error's message. A panic in a cursor or table method fails the statement
+// too, with an error naming the method, rather than crashing the process. Eof
+// has no error result: when it panics, the cursor reports a row and the next
+// Column, Rowid or Next call fails the statement with the panic. A query that
+// makes none of those calls for that row (SELECT 1 ... LIMIT 1, EXISTS) sees
+// one extra row and no error.
 type VTabCursor = vtab.Cursor
 
 // VTabUpdater is the optional interface a [VTab] implementation can satisfy
@@ -82,6 +91,26 @@ type (
 	ConstraintOp = vtab.ConstraintOp
 )
 
+// ErrVTabConstraint is what a [VTab]'s BestIndex returns, possibly wrapped,
+// to say that the plan SQLite proposes is unusable, typically because a
+// constraint the table needs is in the list but marked not usable. The driver
+// reports it as SQLITE_CONSTRAINT, and the planner drops that plan and tries
+// another instead of failing the query.
+//
+// SQLite proposes such plans as a matter of course. In a join like
+//
+//	SELECT … FROM org o JOIN tree t ON t.root = o.id
+//
+// the planner also asks for a plan with t as the outer loop, where t.root = ?
+// cannot be fed yet, so a table-valued function that requires root must
+// return ErrVTabConstraint there rather than an error, or the whole statement
+// fails to prepare. When no usable plan is left, the statement fails with
+// "no query solution". Return an ordinary error for a query no plan could
+// serve, such as one with no constraint on the required column at all.
+//
+// See https://sqlite.org/vtab.html#return_value.
+var ErrVTabConstraint = errors.New("sqlite: virtual table plan is unusable")
+
 // Constraint operator re-exports for BestIndex.
 const (
 	OpUnknown   = vtab.OpUnknown
@@ -119,9 +148,11 @@ type VTabCtor func(c *Conn, module, db, table string, args []string) (VTab, erro
 // callers that need to distinguish the two cases can switch on the table
 // argument or stash state in package-level maps.
 //
-// Registration is per-connection. For pool-wide application, install via a
-// [Driver.ConnectHook] — the `ext/<name>/auto/` blank-import sub-packages
-// do exactly that.
+// Registration is per-connection: another connection that registers the same
+// name keeps its own ctor, and the registration (with what ctor captures) is
+// released when the connection closes or registers the name again. For
+// pool-wide application, install via a [Driver.ConnectHook] — the
+// `ext/<name>/auto/` blank-import sub-packages do exactly that.
 //
 // Optional interfaces ([VTabUpdater], [VTabRenamer], [VTabTransactional]) are
 // recognized automatically when the returned [VTab] implements them.
@@ -201,11 +232,8 @@ type vtabCtorModule struct {
 }
 
 // Create / Connect satisfy vtab.Module. They exist so a *vtabCtorModule is a
-// valid module, but the vtab trampolines never route through them: because a
-// module is registered on every pooled connection under one name, the global
-// module record points at whichever connection registered last, so m.conn is
-// generally NOT the connection SQLite is driving the xCreate/xConnect on. The
-// trampolines resolve the executing connection from the db handle and call
+// valid module, but the vtab trampolines never route through them: they
+// resolve the executing connection from the db handle and call
 // [vtabCtorModule.invoke] directly (see vtab.go). These fallbacks use m.conn
 // only if some future generic path invokes the interface.
 func (m *vtabCtorModule) Create(_ vtab.Context, args []string) (vtab.Table, error) {

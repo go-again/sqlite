@@ -148,7 +148,8 @@ func (c *Conn) RegisterRTreeQuery(name string, fn RTreeQueryFunc) error {
 // Signature matches the transpiled xGeom:
 //
 //	int (*)(sqlite3_rtree_geometry*, int nCoord, sqlite3_rtree_dbl *aCoord, int *pRes)
-func rtreeGeomTrampoline(tls *libc.TLS, pGeom uintptr, nCoord int32, aCoord uintptr, pRes uintptr) int32 {
+func rtreeGeomTrampoline(tls *libc.TLS, pGeom uintptr, nCoord int32, aCoord uintptr, pRes uintptr) (rc int32) {
+	defer recoverRC(&rc)
 	g := (*sqlite3.Tsqlite3_rtree_geometry)(unsafe.Pointer(pGeom))
 	fn, ok := rtreeGeom.lookup(g.FpContext)
 	if !ok {
@@ -170,7 +171,8 @@ func rtreeGeomTrampoline(tls *libc.TLS, pGeom uintptr, nCoord int32, aCoord uint
 // query function. Signature matches the transpiled xQueryFunc:
 //
 //	int (*)(sqlite3_rtree_query_info*)
-func rtreeQueryTrampoline(tls *libc.TLS, pInfo uintptr) int32 {
+func rtreeQueryTrampoline(tls *libc.TLS, pInfo uintptr) (rc int32) {
+	defer recoverRC(&rc)
 	qi := (*sqlite3.Tsqlite3_rtree_query_info)(unsafe.Pointer(pInfo))
 	fn, ok := rtreeQuery.lookup(qi.FpContext)
 	if !ok {

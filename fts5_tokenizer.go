@@ -141,7 +141,8 @@ func (c *conn) fts5API() (uintptr, error) {
 
 // ftsTokCreateTrampoline is fts5_tokenizer.xCreate: build a tokenizer instance
 // from the factory keyed by pCtx (the pUserData id) and the tokenize= args.
-func ftsTokCreateTrampoline(tls *libc.TLS, pCtx uintptr, azArg uintptr, nArg int32, ppOut uintptr) int32 {
+func ftsTokCreateTrampoline(tls *libc.TLS, pCtx uintptr, azArg uintptr, nArg int32, ppOut uintptr) (rc int32) {
+	defer recoverRC(&rc)
 	factory, ok := ftsTokFactories.lookup(pCtx)
 	if !ok {
 		return sqlite3.SQLITE_ERROR
@@ -166,7 +167,8 @@ func ftsTokDeleteTrampoline(tls *libc.TLS, pTok uintptr) {
 
 // ftsTokTokenizeTrampoline is fts5_tokenizer.xTokenize: run the Go tokenizer,
 // forwarding each token to the C xToken callback.
-func ftsTokTokenizeTrampoline(tls *libc.TLS, pTok uintptr, pCtx uintptr, flags int32, pText uintptr, nText int32, xToken uintptr) int32 {
+func ftsTokTokenizeTrampoline(tls *libc.TLS, pTok uintptr, pCtx uintptr, flags int32, pText uintptr, nText int32, xToken uintptr) (rc int32) {
+	defer recoverRC(&rc)
 	tk, ok := ftsTokInstances.lookup(pTok)
 	if !ok {
 		return sqlite3.SQLITE_ERROR

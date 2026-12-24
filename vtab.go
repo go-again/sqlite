@@ -5,6 +5,7 @@
 package sqlite // import "gosqlite.org"
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"sync"
@@ -21,21 +22,15 @@ func init() {
 }
 
 var (
-	// vtabModules tracks Go virtual table modules registered via the vtab
-	// package. Each module is identified by an integer ID used as pAux when
-	// calling sqlite3_create_module_v2, so that trampolines can recover the
-	// Go Module implementation.
-	vtabModules = struct {
-		mu  sync.RWMutex
-		m   map[uintptr]*goModule
-		ids idGen
-		// name2id keeps stable IDs per module name to avoid unbounded growth
-		// across connections.
-		name2id map[string]uintptr
-	}{
-		m:       make(map[uintptr]*goModule),
-		name2id: make(map[string]uintptr),
-	}
+	// vtabModules maps the id minted for one module registration (one
+	// CreateModule-family call on one connection) to its Go module. The id is
+	// the pAux handed to sqlite3_create_module_v2 together with
+	// vtabModuleDestroy as the xDestroy, so SQLite drops the entry itself once
+	// it lets go of that registration: when the connection closes, or when the
+	// name is registered again on it and no table still uses the old one.
+	// A registration is per-connection: two connections that register the
+	// same name each keep their own constructor.
+	vtabModules = newCallbackTable[*goModule]()
 
 	// nativeModules holds sqlite3_module instances for registered modules,
 	// allocated via libc so that transpiled C code can access them without
@@ -102,6 +97,12 @@ type funcKey struct {
 type goCursor struct {
 	table *goTable
 	impl  vtab.Cursor
+
+	// eofErr is a panic recovered from Eof, which has no error result. Eof
+	// then reports a row, and the xColumn, xRowid or xNext call SQLite makes
+	// for it returns this error instead. A query that makes none of those
+	// calls for the row (LIMIT, EXISTS) never sees the error.
+	eofErr error
 }
 
 // Use aliases of the underlying lib types so field layouts remain correct.
@@ -134,20 +135,41 @@ func (c *conn) registerSingleEponymousModule(name string, m vtab.Module) error {
 }
 
 func (c *conn) registerSingleModuleOpts(name string, m vtab.Module, eponymous bool) error {
-	// Allocate or reuse a stable ID for this module name and remember the Go implementation.
-	vtabModules.mu.Lock()
-	modID, ok := vtabModules.name2id[name]
-	if !ok {
-		modID = vtabModules.ids.next()
-		vtabModules.name2id[name] = modID
-	}
 	gm := &goModule{name: name, impl: m}
 	if v, ok := m.(vtab.VolatileArgsOpter); ok {
 		gm.volatile = v.VolatileArgs()
 	}
-	vtabModules.m[modID] = gm
-	vtabModules.mu.Unlock()
 
+	modPtr, err := c.nativeModule(name, eponymous)
+	if err != nil {
+		return err
+	}
+	zName, err := libc.CString(name)
+	if err != nil {
+		return err
+	}
+	defer libc.Xfree(c.tls, zName)
+
+	// From here SQLite owns the id: it calls vtabModuleDestroy for it when it
+	// releases the registration, and also when create_module_v2 fails.
+	modID := vtabModules.register(gm)
+	if rc := sqlite3.Xsqlite3_create_module_v2(c.tls, c.db, zName, modPtr, modID, cFuncPointer(vtabModuleDestroy)); rc != sqlite3.SQLITE_OK {
+		return fmt.Errorf("create_module %q: %w", name, c.errstr(rc))
+	}
+	return nil
+}
+
+// vtabModuleDestroy is the xDestroy of a module registration; pAux is the id
+// registerSingleModuleOpts minted.
+func vtabModuleDestroy(tls *libc.TLS, pAux uintptr) {
+	vtabModules.drop(pAux)
+}
+
+// nativeModule returns the sqlite3_module for a module name, allocating it on
+// first use. It holds only the trampolines, which find the Go module through
+// the registration's pAux, so it is shared by every registration of the name
+// and never freed.
+func (c *conn) nativeModule(name string, eponymous bool) (uintptr, error) {
 	// Cache key disambiguates eponymous and non-eponymous registrations of
 	// the same module name (different FxCreate wiring → separate native
 	// structs).
@@ -158,64 +180,43 @@ func (c *conn) registerSingleModuleOpts(name string, m vtab.Module, eponymous bo
 
 	nativeModules.mu.Lock()
 	defer nativeModules.mu.Unlock()
-	var modPtr uintptr
 	if existing, exists := nativeModules.m[cacheKey]; exists {
-		modPtr = existing
-	} else {
-		// Allocate with the C allocator so the transpiled SQLite code can
-		// access the struct without tripping Go's checkptr.
-		modPtr = libc.Xcalloc(c.tls, 1, types.Size_t(unsafe.Sizeof(sqlite3.Sqlite3_module{})))
-		if modPtr == 0 {
-			if !ok {
-				vtabModules.mu.Lock()
-				delete(vtabModules.name2id, name)
-				delete(vtabModules.m, modID)
-				vtabModules.mu.Unlock()
-			}
-			return fmt.Errorf("sqlite: failed to allocate module %q", name)
-		}
-		mod := (*sqlite3.Sqlite3_module)(unsafe.Pointer(modPtr))
-		mod.FiVersion = 2
-		if !eponymous {
-			mod.FxCreate = cFuncPointer(vtabCreateTrampoline)
-		} // eponymous: FxCreate stays 0 (zeroed by Xcalloc)
-		mod.FxConnect = cFuncPointer(vtabConnectTrampoline)
-		mod.FxBestIndex = cFuncPointer(vtabBestIndexTrampoline)
-		mod.FxDisconnect = cFuncPointer(vtabDisconnectTrampoline)
-		mod.FxDestroy = cFuncPointer(vtabDestroyTrampoline)
-		mod.FxOpen = cFuncPointer(vtabOpenTrampoline)
-		mod.FxClose = cFuncPointer(vtabCloseTrampoline)
-		mod.FxFilter = cFuncPointer(vtabFilterTrampoline)
-		mod.FxNext = cFuncPointer(vtabNextTrampoline)
-		mod.FxEof = cFuncPointer(vtabEofTrampoline)
-		mod.FxColumn = cFuncPointer(vtabColumnTrampoline)
-		mod.FxRowid = cFuncPointer(vtabRowidTrampoline)
-		mod.FxFindFunction = cFuncPointer(vtabFindFunctionTrampoline)
-		mod.FxRename = cFuncPointer(vtabRenameTrampoline)
-		mod.FxUpdate = cFuncPointer(vtabUpdateTrampoline)
-		mod.FxBegin = cFuncPointer(vtabBeginTrampoline)
-		mod.FxSync = cFuncPointer(vtabSyncTrampoline)
-		mod.FxCommit = cFuncPointer(vtabCommitTrampoline)
-		mod.FxRollback = cFuncPointer(vtabRollbackTrampoline)
-		mod.FxSavepoint = cFuncPointer(vtabSavepointTrampoline)
-		mod.FxRelease = cFuncPointer(vtabReleaseTrampoline)
-		mod.FxRollbackTo = cFuncPointer(vtabRollbackToTrampoline)
-
-		nativeModules.m[cacheKey] = modPtr
+		return existing, nil
 	}
-
-	// Prepare C string for module name.
-	zName, err := libc.CString(name)
-	if err != nil {
-		return err
+	// Allocate with the C allocator so the transpiled SQLite code can
+	// access the struct without tripping Go's checkptr.
+	modPtr := libc.Xcalloc(c.tls, 1, types.Size_t(unsafe.Sizeof(sqlite3.Sqlite3_module{})))
+	if modPtr == 0 {
+		return 0, fmt.Errorf("sqlite: failed to allocate module %q", name)
 	}
-	defer libc.Xfree(c.tls, zName)
-
-	// Register the module with this connection.
-	if rc := sqlite3.Xsqlite3_create_module_v2(c.tls, c.db, zName, modPtr, modID, 0); rc != sqlite3.SQLITE_OK {
-		return fmt.Errorf("create_module %q: %w", name, c.errstr(rc))
-	}
-	return nil
+	mod := (*sqlite3.Sqlite3_module)(unsafe.Pointer(modPtr))
+	mod.FiVersion = 2
+	if !eponymous {
+		mod.FxCreate = cFuncPointer(vtabCreateTrampoline)
+	} // eponymous: FxCreate stays 0 (zeroed by Xcalloc)
+	mod.FxConnect = cFuncPointer(vtabConnectTrampoline)
+	mod.FxBestIndex = cFuncPointer(vtabBestIndexTrampoline)
+	mod.FxDisconnect = cFuncPointer(vtabDisconnectTrampoline)
+	mod.FxDestroy = cFuncPointer(vtabDestroyTrampoline)
+	mod.FxOpen = cFuncPointer(vtabOpenTrampoline)
+	mod.FxClose = cFuncPointer(vtabCloseTrampoline)
+	mod.FxFilter = cFuncPointer(vtabFilterTrampoline)
+	mod.FxNext = cFuncPointer(vtabNextTrampoline)
+	mod.FxEof = cFuncPointer(vtabEofTrampoline)
+	mod.FxColumn = cFuncPointer(vtabColumnTrampoline)
+	mod.FxRowid = cFuncPointer(vtabRowidTrampoline)
+	mod.FxFindFunction = cFuncPointer(vtabFindFunctionTrampoline)
+	mod.FxRename = cFuncPointer(vtabRenameTrampoline)
+	mod.FxUpdate = cFuncPointer(vtabUpdateTrampoline)
+	mod.FxBegin = cFuncPointer(vtabBeginTrampoline)
+	mod.FxSync = cFuncPointer(vtabSyncTrampoline)
+	mod.FxCommit = cFuncPointer(vtabCommitTrampoline)
+	mod.FxRollback = cFuncPointer(vtabRollbackTrampoline)
+	mod.FxSavepoint = cFuncPointer(vtabSavepointTrampoline)
+	mod.FxRelease = cFuncPointer(vtabReleaseTrampoline)
+	mod.FxRollbackTo = cFuncPointer(vtabRollbackToTrampoline)
+	nativeModules.m[cacheKey] = modPtr
+	return modPtr, nil
 }
 
 func vtabConfig(tls *libc.TLS, db uintptr, op int32, args ...int32) error {
@@ -257,16 +258,18 @@ func vtabConnectTrampoline(tls *libc.TLS, db uintptr, pAux uintptr, argc int32, 
 // module by pAux, build the table via the appropriate ctor, allocate the
 // sqlite3_vtab, and record the Go table.
 //
-// A module is registered on every pooled connection under one name (that is
-// how the ext/<name>/auto ConnectHooks apply it), so the global module record
-// for a name points at whichever connection registered it LAST. For the
-// [VTabCtor] adapter, handing the ctor that captured *Conn would run its
-// sqlite3_declare_vtab (and any nested prepare) against a different db handle
-// than the one SQLite is driving right now — which returns SQLITE_MISUSE (21),
-// surfacing as a flaky "declare_vtab" failure whenever the query lands on a
-// connection other than the last registrant. Resolve the executing connection
-// from the db handle SQLite passed in so the ctor always runs against it.
-func vtabInstantiate(tls *libc.TLS, db uintptr, pAux uintptr, argc int32, argv uintptr, ppVtab uintptr, pzErr uintptr, isCreate bool) int32 {
+// The [VTabCtor] adapter's ctor gets the connection resolved from the db
+// handle SQLite passed in, the one it is driving right now: the ctor's
+// sqlite3_declare_vtab (and any nested prepare) must target that handle or it
+// returns SQLITE_MISUSE. Each registration is per-connection (see
+// vtabModules), so this is also the connection that registered the module.
+func vtabInstantiate(tls *libc.TLS, db uintptr, pAux uintptr, argc int32, argv uintptr, ppVtab uintptr, pzErr uintptr, isCreate bool) (rc int32) {
+	defer func() {
+		if v := recover(); v != nil {
+			setVtabError(tls, pzErr, callbackPanicError("vtab constructor", v).Error())
+			rc = sqlite3.SQLITE_ERROR
+		}
+	}()
 	gm := lookupGoModule(pAux)
 	if gm == nil {
 		setVtabError(tls, pzErr, fmt.Sprintf("vtab: unknown module id %d", pAux))
@@ -322,9 +325,9 @@ func vtabInstantiate(tls *libc.TLS, db uintptr, pAux uintptr, argc int32, argv u
 		// release the Go Table here — Create pairs with xDestroy, Connect with
 		// xDisconnect — rather than leak it.
 		if isCreate {
-			_ = tbl.Destroy()
+			_ = recoverAsError("vtab Destroy", tbl.Destroy)
 		} else {
-			_ = tbl.Disconnect()
+			_ = recoverAsError("vtab Disconnect", tbl.Disconnect)
 		}
 		setVtabError(tls, pzErr, "vtab: out of memory")
 		return sqlite3.SQLITE_NOMEM
@@ -415,7 +418,8 @@ func VTabDistinct(info *IndexInfo) VTabDistinctMode {
 // vtabBestIndexTrampoline maps sqlite3_index_info to vtab.IndexInfo and
 // delegates to Table.BestIndex. It also mirrors constraint and ORDER BY
 // information into the Go structure.
-func vtabBestIndexTrampoline(tls *libc.TLS, pVtab uintptr, pInfo uintptr) int32 {
+func vtabBestIndexTrampoline(tls *libc.TLS, pVtab uintptr, pInfo uintptr) (rc int32) {
+	defer recoverVTabPanic(tls, pVtab, "vtab BestIndex", &rc)
 	vtabTables.mu.RLock()
 	gt := vtabTables.m[pVtab]
 	vtabTables.mu.RUnlock()
@@ -512,6 +516,12 @@ func vtabBestIndexTrampoline(tls *libc.TLS, pVtab uintptr, pInfo uintptr) int32 
 	defer clearBestIndexRaw(info)
 
 	if err := gt.impl.BestIndex(info); err != nil {
+		if errors.Is(err, ErrVTabConstraint) {
+			// The plan is unusable, not the query: the planner drops it and
+			// tries another, such as one that feeds the constraint from an
+			// outer loop of a join.
+			return sqlite3.SQLITE_CONSTRAINT
+		}
 		// Report error via zErrMsg on pVtab.
 		setVtabZErrMsg(tls, pVtab, err.Error())
 		return sqlite3.SQLITE_ERROR
@@ -572,35 +582,49 @@ func vtabDisconnectTrampoline(tls *libc.TLS, pVtab uintptr) int32 {
 	gt := vtabTables.m[pVtab]
 	vtabTables.mu.RUnlock()
 	if gt != nil {
-		_ = gt.impl.Disconnect()
-		freeTableFindFuncs(gt)
-		vtabTables.mu.Lock()
-		delete(vtabTables.m, pVtab)
-		vtabTables.mu.Unlock()
+		_ = recoverAsError("vtab Disconnect", gt.impl.Disconnect)
 	}
-	sqlite3.Xsqlite3_free(tls, pVtab)
+	releaseVtab(tls, pVtab, gt)
 	return sqlite3.SQLITE_OK
 }
 
-// vtabDestroyTrampoline is xDestroy. Currently identical to Disconnect.
+// vtabDestroyTrampoline is xDestroy: Table.Destroy, then the same release as
+// xDisconnect. When Destroy fails, SQLite keeps the table (DROP TABLE fails
+// with SQLITE_ERROR, though SQLite does not report xDestroy's message, and
+// the sqlite3_vtab stays in use, to be disconnected later), so nothing is
+// released.
 func vtabDestroyTrampoline(tls *libc.TLS, pVtab uintptr) int32 {
 	vtabTables.mu.RLock()
 	gt := vtabTables.m[pVtab]
 	vtabTables.mu.RUnlock()
 	if gt != nil {
-		_ = gt.impl.Destroy()
+		if err := recoverAsError("vtab Destroy", gt.impl.Destroy); err != nil {
+			return sqlite3.SQLITE_ERROR
+		}
+	}
+	releaseVtab(tls, pVtab, gt)
+	return sqlite3.SQLITE_OK
+}
+
+// releaseVtab drops the Go table for pVtab and frees the sqlite3_vtab, with an
+// error message SQLite never took.
+func releaseVtab(tls *libc.TLS, pVtab uintptr, gt *goTable) {
+	if gt != nil {
 		freeTableFindFuncs(gt)
 		vtabTables.mu.Lock()
 		delete(vtabTables.m, pVtab)
 		vtabTables.mu.Unlock()
 	}
+	if vt := (*sqlite3.Sqlite3_vtab)(unsafe.Pointer(pVtab)); vt.FzErrMsg != 0 {
+		sqlite3.Xsqlite3_free(tls, vt.FzErrMsg)
+	}
 	sqlite3.Xsqlite3_free(tls, pVtab)
-	return sqlite3.SQLITE_OK
 }
 
 // vtabOpenTrampoline is xOpen. It allocates an empty sqlite3_vtab_cursor and
 // creates a Go Cursor via Table.Open.
-func vtabOpenTrampoline(tls *libc.TLS, pVtab uintptr, ppCursor uintptr) int32 {
+func vtabOpenTrampoline(tls *libc.TLS, pVtab uintptr, ppCursor uintptr) (rc int32) {
+	defer recoverVTabPanic(tls, pVtab, "vtab Open", &rc)
 	vtabTables.mu.RLock()
 	gt := vtabTables.m[pVtab]
 	vtabTables.mu.RUnlock()
@@ -610,12 +634,15 @@ func vtabOpenTrampoline(tls *libc.TLS, pVtab uintptr, ppCursor uintptr) int32 {
 
 	curImpl, err := gt.impl.Open()
 	if err != nil {
+		setVtabZErrMsg(tls, pVtab, err.Error())
 		return sqlite3.SQLITE_ERROR
 	}
 
 	sz := unsafe.Sizeof(sqlite3.Sqlite3_vtab_cursor{})
 	p := sqlite3.Xsqlite3_malloc(tls, int32(sz))
 	if p == 0 {
+		// SQLite never gets the cursor, so it will never xClose it.
+		_ = recoverAsError("vtab cursor Close", curImpl.Close)
 		return sqlite3.SQLITE_NOMEM
 	}
 	mem := (*libc.RawMem)(unsafe.Pointer(p))[:sz:sz]
@@ -642,7 +669,7 @@ func vtabCloseTrampoline(tls *libc.TLS, pCursor uintptr) int32 {
 	gc := vtabCursors.m[pCursor]
 	vtabCursors.mu.RUnlock()
 	if gc != nil {
-		_ = gc.impl.Close()
+		_ = recoverAsError("vtab cursor Close", gc.impl.Close)
 		vtabCursors.mu.Lock()
 		delete(vtabCursors.m, pCursor)
 		vtabCursors.mu.Unlock()
@@ -652,7 +679,8 @@ func vtabCloseTrampoline(tls *libc.TLS, pCursor uintptr) int32 {
 }
 
 // vtabFilterTrampoline is xFilter.
-func vtabFilterTrampoline(tls *libc.TLS, pCursor uintptr, idxNum int32, idxStr uintptr, argc int32, argv uintptr) int32 {
+func vtabFilterTrampoline(tls *libc.TLS, pCursor uintptr, idxNum int32, idxStr uintptr, argc int32, argv uintptr) (rc int32) {
+	defer recoverVTabPanic(tls, cursorVtab(pCursor), "vtab cursor Filter", &rc)
 	vtabCursors.mu.RLock()
 	gc := vtabCursors.m[pCursor]
 	vtabCursors.mu.RUnlock()
@@ -666,30 +694,39 @@ func vtabFilterTrampoline(tls *libc.TLS, pCursor uintptr, idxNum int32, idxStr u
 	}
 	sp := functionArgs(tls, argc, argv, gc.table != nil && gc.table.volatile)
 	defer releaseUDFArgs(sp)
+	gc.eofErr = nil
 	err := gc.impl.Filter(int(idxNum), idxStrGo, *sp)
 	if err != nil {
-		// Set zErrMsg on the associated vtab for better diagnostics.
-		if pCursor != 0 {
-			cur := (*sqlite3.Sqlite3_vtab_cursor)(unsafe.Pointer(pCursor))
-			if cur.FpVtab != 0 {
-				setVtabZErrMsg(tls, cur.FpVtab, err.Error())
-			}
-		}
+		setVtabZErrMsg(tls, cursorVtab(pCursor), err.Error())
 		return sqlite3.SQLITE_ERROR
 	}
 	return sqlite3.SQLITE_OK
 }
 
+// cursorVtab returns the sqlite3_vtab a cursor belongs to (linked by xOpen),
+// where its errors are reported, or 0.
+func cursorVtab(pCursor uintptr) uintptr {
+	if pCursor == 0 {
+		return 0
+	}
+	return (*sqlite3.Sqlite3_vtab_cursor)(unsafe.Pointer(pCursor)).FpVtab
+}
+
 // vtabNextTrampoline is xNext.
-func vtabNextTrampoline(tls *libc.TLS, pCursor uintptr) int32 {
-	_ = tls
+func vtabNextTrampoline(tls *libc.TLS, pCursor uintptr) (rc int32) {
+	defer recoverVTabPanic(tls, cursorVtab(pCursor), "vtab cursor Next", &rc)
 	vtabCursors.mu.RLock()
 	gc := vtabCursors.m[pCursor]
 	vtabCursors.mu.RUnlock()
 	if gc == nil {
 		return sqlite3.SQLITE_ERROR
 	}
-	if err := gc.impl.Next(); err != nil {
+	err := gc.eofErr
+	if err == nil {
+		err = gc.impl.Next()
+	}
+	if err != nil {
+		setVtabZErrMsg(tls, cursorVtab(pCursor), err.Error())
 		return sqlite3.SQLITE_ERROR
 	}
 	return sqlite3.SQLITE_OK
@@ -697,18 +734,30 @@ func vtabNextTrampoline(tls *libc.TLS, pCursor uintptr) int32 {
 
 // vtabEofTrampoline is xEof.
 func vtabEofTrampoline(tls *libc.TLS, pCursor uintptr) int32 {
-	_ = tls
 	vtabCursors.mu.RLock()
 	gc := vtabCursors.m[pCursor]
 	vtabCursors.mu.RUnlock()
-	if gc == nil || gc.impl.Eof() {
+	if gc == nil {
+		return 1
+	}
+	if gc.eofErr != nil {
+		return 0
+	}
+	var eof bool
+	if err := recoverAsError("vtab cursor Eof", func() error { eof = gc.impl.Eof(); return nil }); err != nil {
+		// xEof has no error result; see goCursor.eofErr.
+		gc.eofErr = err
+		return 0
+	}
+	if eof {
 		return 1
 	}
 	return 0
 }
 
 // vtabColumnTrampoline is xColumn.
-func vtabColumnTrampoline(tls *libc.TLS, pCursor uintptr, ctx uintptr, iCol int32) int32 {
+func vtabColumnTrampoline(tls *libc.TLS, pCursor uintptr, ctx uintptr, iCol int32) (rc int32) {
+	defer recoverResultPanic(tls, ctx, "vtab cursor Column", &rc)
 	vtabCursors.mu.RLock()
 	gc := vtabCursors.m[pCursor]
 	vtabCursors.mu.RUnlock()
@@ -716,7 +765,11 @@ func vtabColumnTrampoline(tls *libc.TLS, pCursor uintptr, ctx uintptr, iCol int3
 		sqlite3.Xsqlite3_result_null(tls, ctx)
 		return sqlite3.SQLITE_OK
 	}
-	val, err := gc.impl.Column(int(iCol))
+	var val Value
+	err := gc.eofErr
+	if err == nil {
+		val, err = gc.impl.Column(int(iCol))
+	}
 	if err != nil {
 		// Report via result error on the context.
 		z, cerr := libc.CString(err.Error())
@@ -744,18 +797,22 @@ func vtabColumnTrampoline(tls *libc.TLS, pCursor uintptr, ctx uintptr, iCol int3
 }
 
 // vtabRowidTrampoline is xRowid.
-func vtabRowidTrampoline(tls *libc.TLS, pCursor uintptr, pRowid uintptr) int32 {
-	_ = tls
+func vtabRowidTrampoline(tls *libc.TLS, pCursor uintptr, pRowid uintptr) (rc int32) {
+	*(*int64)(unsafe.Pointer(pRowid)) = 0
+	defer recoverVTabPanic(tls, cursorVtab(pCursor), "vtab cursor Rowid", &rc)
 	vtabCursors.mu.RLock()
 	gc := vtabCursors.m[pCursor]
 	vtabCursors.mu.RUnlock()
 	if gc == nil {
-		*(*int64)(unsafe.Pointer(pRowid)) = 0
 		return sqlite3.SQLITE_OK
 	}
-	rowid, err := gc.impl.Rowid()
+	var rowid int64
+	err := gc.eofErr
+	if err == nil {
+		rowid, err = gc.impl.Rowid()
+	}
 	if err != nil {
-		*(*int64)(unsafe.Pointer(pRowid)) = 0
+		setVtabZErrMsg(tls, cursorVtab(pCursor), err.Error())
 		return sqlite3.SQLITE_ERROR
 	}
 	*(*int64)(unsafe.Pointer(pRowid)) = rowid
@@ -763,9 +820,8 @@ func vtabRowidTrampoline(tls *libc.TLS, pCursor uintptr, pRowid uintptr) int32 {
 }
 
 func lookupGoModule(id uintptr) *goModule {
-	vtabModules.mu.RLock()
-	defer vtabModules.mu.RUnlock()
-	return vtabModules.m[id]
+	gm, _ := vtabModules.lookup(id)
+	return gm
 }
 
 func extractVtabArgs(tls *libc.TLS, argc int32, argv uintptr) []string {
@@ -812,7 +868,7 @@ func setVtabZErrMsg(tls *libc.TLS, pVtab uintptr, msg string) {
 // [VTabFunctionFinder] can override a SQL function applied to its columns; the
 // Go function is dispatched through the shared scalar-UDF funcTrampoline. A table
 // that declines (or doesn't implement the interface) reports not found (return 0).
-func vtabFindFunctionTrampoline(tls *libc.TLS, pVtab uintptr, nArg int32, zName uintptr, pxFunc uintptr, ppArg uintptr) int32 {
+func vtabFindFunctionTrampoline(tls *libc.TLS, pVtab uintptr, nArg int32, zName uintptr, pxFunc uintptr, ppArg uintptr) (r int32) {
 	decline := func() int32 {
 		if pxFunc != 0 {
 			*(*uintptr)(unsafe.Pointer(pxFunc)) = 0
@@ -822,6 +878,12 @@ func vtabFindFunctionTrampoline(tls *libc.TLS, pVtab uintptr, nArg int32, zName 
 		}
 		return 0
 	}
+	// xFindFunction has no error result: a FindFunction that panics declines.
+	defer func() {
+		if recover() != nil {
+			r = decline()
+		}
+	}()
 
 	vtabTables.mu.RLock()
 	gt := vtabTables.m[pVtab]
@@ -898,7 +960,8 @@ func freeTableFindFuncs(gt *goTable) {
 }
 
 // vtabRenameTrampoline is xRename. Calls Table.Rename if implemented.
-func vtabRenameTrampoline(tls *libc.TLS, pVtab uintptr, zNew uintptr) int32 {
+func vtabRenameTrampoline(tls *libc.TLS, pVtab uintptr, zNew uintptr) (rc int32) {
+	defer recoverVTabPanic(tls, pVtab, "vtab Rename", &rc)
 	vtabTables.mu.RLock()
 	gt := vtabTables.m[pVtab]
 	vtabTables.mu.RUnlock()
@@ -916,7 +979,8 @@ func vtabRenameTrampoline(tls *libc.TLS, pVtab uintptr, zNew uintptr) int32 {
 }
 
 // vtabUpdateTrampoline is xUpdate. Not supported by default; report read-only.
-func vtabUpdateTrampoline(tls *libc.TLS, pVtab uintptr, argc int32, argv uintptr, pRowid uintptr) int32 {
+func vtabUpdateTrampoline(tls *libc.TLS, pVtab uintptr, argc int32, argv uintptr, pRowid uintptr) (rc int32) {
+	defer recoverVTabPanic(tls, pVtab, "vtab Update", &rc)
 	vtabTables.mu.RLock()
 	gt := vtabTables.m[pVtab]
 	vtabTables.mu.RUnlock()
@@ -999,7 +1063,8 @@ func vtabUpdateTrampoline(tls *libc.TLS, pVtab uintptr, argc int32, argv uintptr
 }
 
 // Transactional callbacks
-func vtabBeginTrampoline(tls *libc.TLS, pVtab uintptr) int32 {
+func vtabBeginTrampoline(tls *libc.TLS, pVtab uintptr) (rc int32) {
+	defer recoverVTabPanic(tls, pVtab, "vtab Begin", &rc)
 	vtabTables.mu.RLock()
 	gt := vtabTables.m[pVtab]
 	vtabTables.mu.RUnlock()
@@ -1015,7 +1080,8 @@ func vtabBeginTrampoline(tls *libc.TLS, pVtab uintptr) int32 {
 	return sqlite3.SQLITE_OK
 }
 
-func vtabSyncTrampoline(tls *libc.TLS, pVtab uintptr) int32 {
+func vtabSyncTrampoline(tls *libc.TLS, pVtab uintptr) (rc int32) {
+	defer recoverVTabPanic(tls, pVtab, "vtab Sync", &rc)
 	vtabTables.mu.RLock()
 	gt := vtabTables.m[pVtab]
 	vtabTables.mu.RUnlock()
@@ -1031,7 +1097,8 @@ func vtabSyncTrampoline(tls *libc.TLS, pVtab uintptr) int32 {
 	return sqlite3.SQLITE_OK
 }
 
-func vtabCommitTrampoline(tls *libc.TLS, pVtab uintptr) int32 {
+func vtabCommitTrampoline(tls *libc.TLS, pVtab uintptr) (rc int32) {
+	defer recoverVTabPanic(tls, pVtab, "vtab Commit", &rc)
 	vtabTables.mu.RLock()
 	gt := vtabTables.m[pVtab]
 	vtabTables.mu.RUnlock()
@@ -1047,7 +1114,8 @@ func vtabCommitTrampoline(tls *libc.TLS, pVtab uintptr) int32 {
 	return sqlite3.SQLITE_OK
 }
 
-func vtabRollbackTrampoline(tls *libc.TLS, pVtab uintptr) int32 {
+func vtabRollbackTrampoline(tls *libc.TLS, pVtab uintptr) (rc int32) {
+	defer recoverVTabPanic(tls, pVtab, "vtab Rollback", &rc)
 	vtabTables.mu.RLock()
 	gt := vtabTables.m[pVtab]
 	vtabTables.mu.RUnlock()
@@ -1063,7 +1131,8 @@ func vtabRollbackTrampoline(tls *libc.TLS, pVtab uintptr) int32 {
 	return sqlite3.SQLITE_OK
 }
 
-func vtabSavepointTrampoline(tls *libc.TLS, pVtab uintptr, i int32) int32 {
+func vtabSavepointTrampoline(tls *libc.TLS, pVtab uintptr, i int32) (rc int32) {
+	defer recoverVTabPanic(tls, pVtab, "vtab Savepoint", &rc)
 	vtabTables.mu.RLock()
 	gt := vtabTables.m[pVtab]
 	vtabTables.mu.RUnlock()
@@ -1079,7 +1148,8 @@ func vtabSavepointTrampoline(tls *libc.TLS, pVtab uintptr, i int32) int32 {
 	return sqlite3.SQLITE_OK
 }
 
-func vtabReleaseTrampoline(tls *libc.TLS, pVtab uintptr, i int32) int32 {
+func vtabReleaseTrampoline(tls *libc.TLS, pVtab uintptr, i int32) (rc int32) {
+	defer recoverVTabPanic(tls, pVtab, "vtab Release", &rc)
 	vtabTables.mu.RLock()
 	gt := vtabTables.m[pVtab]
 	vtabTables.mu.RUnlock()
@@ -1095,7 +1165,8 @@ func vtabReleaseTrampoline(tls *libc.TLS, pVtab uintptr, i int32) int32 {
 	return sqlite3.SQLITE_OK
 }
 
-func vtabRollbackToTrampoline(tls *libc.TLS, pVtab uintptr, i int32) int32 {
+func vtabRollbackToTrampoline(tls *libc.TLS, pVtab uintptr, i int32) (rc int32) {
+	defer recoverVTabPanic(tls, pVtab, "vtab RollbackTo", &rc)
 	vtabTables.mu.RLock()
 	gt := vtabTables.m[pVtab]
 	vtabTables.mu.RUnlock()
