@@ -154,7 +154,7 @@ A call's context ends not just a running statement (via `sqlite3_interrupt`) but
 | `RegisterAggregator` constructor returning an interface, or `(State, error)` | methods are called bound to the instance, so an interface's receiver-less method types work; the constructor's error fails the query, a nil state is an error | `TestRegisterAggregator_InterfaceAndErrorConstructors` |
 | `RegisterAggregator` aggregate over a window | frames starting at UNBOUNDED PRECEDING, and frames of an OVER clause with EXCLUDE (which SQLite steps afresh), work; any other sliding frame fails with an error naming `RegisterWindowFunction` (SQLite refuses an aggregate without an inverse in any OVER clause, and never recomputes a frame for an inverse that fails) | `TestRegisterAggregator_SlidingWindow`, `TestRegisterAggregator_WindowUnboundedStart` |
 | The C copy of a function or collation name | freed once SQLite has copied it (`withCName`), not kept per registration per connection | `TestReflectiveRegistrationFreesName` |
-| A `time.Time` a function returns (`RegisterFunc`, `RegisterFunction`, a vtab column) | stored as a bound `time.Time` is: an integer under `_time_integer_format`, otherwise text in `_time_format` | `TestFunctionTimeResult` |
+| A `time.Time` a function returns (`RegisterFunc`, `RegisterFunction`, a vtab column) | an integer, as modernc stores it: Unix seconds, or the `_time_integer_format` unit when one is set | `TestFunctionTimeResult`, modernc's `TestRegisteredFunctions/dates` |
 
 ## UDF function-context substrate — [`function_context.go`](../../function_context.go)
 

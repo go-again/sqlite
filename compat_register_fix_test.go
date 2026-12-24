@@ -221,10 +221,11 @@ func TestFunctionTimeResult(t *testing.T) {
 		dsn  string
 		want any // what SELECT typeof-agnostic value of the stored column scans as
 	}{
-		{":memory:", "1999-01-02 03:04:05 +0000 UTC"},
-		{":memory:?_time_format=sqlite", "1999-01-02 03:04:05+00:00"},
+		{":memory:", at.Unix()},
+		{":memory:?_time_format=sqlite", at.Unix()},
 		{":memory:?_time_integer_format=unix", at.Unix()},
 		{":memory:?_time_integer_format=unix_milli", at.UnixMilli()},
+		{":memory:?_time_integer_format=unix_nano", at.UnixNano()},
 	} {
 		t.Run(tc.dsn, func(t *testing.T) {
 			_, sc, c := withSQLite3Conn(t, tc.dsn)
@@ -246,7 +247,10 @@ func TestFunctionTimeResult(t *testing.T) {
 					t.Errorf("%s() = %#v, want %#v", f, got, tc.want)
 				}
 			}
-			// The bind side stores the same value.
+			// Under _time_integer_format the bind side stores the same value.
+			if !strings.Contains(tc.dsn, "_time_integer_format") {
+				return
+			}
 			var bound any
 			if err := sc.QueryRowContext(ctx, `SELECT ?`, at).Scan(&bound); err != nil {
 				t.Fatal(err)
@@ -260,9 +264,9 @@ func TestFunctionTimeResult(t *testing.T) {
 		})
 	}
 
-	// A DATETIME column without _inttotime reads the stored text back as a
+	// A DATETIME column with _inttotime reads the stored seconds back as a
 	// time.Time.
-	_, sc, c := withSQLite3Conn(t, ":memory:")
+	_, sc, c := withSQLite3Conn(t, ":memory:?_inttotime=1")
 	if err := c.RegisterFunc("at_reflect", func() time.Time { return at }, true); err != nil {
 		t.Fatal(err)
 	}

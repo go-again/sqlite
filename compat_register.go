@@ -19,9 +19,9 @@ import (
 // int*, uint*, float64, bool, string, []byte, time.Time, and any (which
 // receives the value as the corresponding Go type from the SQLite value).
 // The function may return a single value, or (value, error). The last
-// argument may be variadic. A time.Time result is stored as a bound
-// time.Time is: an integer under the connection's _time_integer_format,
-// otherwise text in its _time_format.
+// argument may be variadic. A time.Time result is stored as an integer,
+// as modernc.org/sqlite stores it: Unix seconds, or the connection's
+// _time_integer_format unit when one is set.
 //
 // Setting pure=true marks the function as deterministic (SQLITE_DETERMINISTIC),
 // allowing SQLite to use it inside indexes and to fold its result for repeated
