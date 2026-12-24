@@ -16,6 +16,10 @@
 //	if err != nil { return err }
 //	defer release(&err) // rolls back on a non-nil *err or panic, else releases
 //
+// The cleanup statements of Save, ImmediateTransaction and Migrate run even
+// after ctx is canceled, so a canceled operation never leaves its savepoint or
+// transaction open on the connection.
+//
 // # Transactions
 //
 //	err := sqlitex.Transaction(ctx, db, func(tx *sql.Tx) error {
@@ -37,7 +41,8 @@
 //
 // # Migrations
 //
-// Embed numbered .sql files and apply the pending ones, tracked via PRAGMA
+// Embed numbered .sql files (versions start at 1, since a fresh database's
+// user_version is 0) and apply the pending ones, tracked via PRAGMA
 // user_version:
 //
 //	//go:embed migrations/*.sql

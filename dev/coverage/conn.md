@@ -185,4 +185,11 @@ All per-connection callbacks (WAL hook, progress handler, busy handler, rtree ge
 | a `Blob` open when its connection closes | `sqlite3_blob_close` | the connection's Close closes it, finishing the zombie close (file and locks released); the Blob's later Close is a no-op and its I/O reports a closed handle | `TestConnClose_ReleasesOpenHandles` |
 | `SQLitePreUpdateData.Old` / `New` | `sqlite3_preupdate_old` / `_new` | a pointer element is scanned into like `Rows.Scan`; any other element (the mattn `make([]any, n)` idiom) is replaced by the value | `TestPreUpdate_OldNewScanIntoPointers` |
 
+## `sqlitex` helpers — [`sqlitex/`](../../sqlitex/)
+
+| Behavior | Notes | Test |
+|---|---|---|
+| `Save` / `ImmediateTransaction` / `Migrate` clean up after a cancel | ROLLBACK TO / RELEASE / ROLLBACK / COMMIT run under `context.WithoutCancel`, so a canceled operation never leaves its savepoint or transaction (and its aborted work) open on the connection; a cancel that lands after the work still rolls back (as `Transaction` does); a failed COMMIT is rolled back; cleanup failures are joined to the returned error, which is otherwise returned unchanged; a RELEASE that finds the savepoint gone when the work was to be kept is reported | `TestSave_RollsBackAfterCancel`, `TestImmediateTransaction_RollsBackAfterCancel`, `TestImmediateTransaction_RollsBackAfterLateCancel`, `TestMigrate_RollsBackAfterCancel`, `TestSaveAndImmediateTransaction_ReturnErrorUnchanged`, `TestSave_ReportsLostWork` |
+| `LoadMigrations` / `Migrate` reject version 0 | a fresh database's `user_version` is 0, so a `0000_` file would be skipped silently; versions start at 1 | `TestLoadMigrations_RejectsVersionZero` |
+
 Last reviewed against the transpiled SQLite conn-method surface on 2026-11-29.

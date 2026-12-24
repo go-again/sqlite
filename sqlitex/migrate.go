@@ -20,9 +20,9 @@ type Migration struct {
 }
 
 // LoadMigrations reads every `*.sql` file in fsys (recursively), parsing each
-// filename of the form "NNNN_description.sql" into a [Migration]. Results are
-// sorted ascending by version. It errors on a non-numeric prefix or a
-// duplicate version.
+// filename of the form "NNNN_description.sql" into a [Migration]. Versions
+// start at 1. Results are sorted ascending by version. It errors on a
+// non-numeric or zero prefix or a duplicate version.
 func LoadMigrations(fsys fs.FS) ([]Migration, error) {
 	var migs []Migration
 	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
@@ -76,6 +76,11 @@ func parseMigrationName(base string) (version int, name string, err error) {
 	if err != nil {
 		return 0, "", fmt.Errorf("invalid version prefix %q: %w", digits, err)
 	}
+	// A fresh database's user_version is 0, which Migrate reads as "version 0
+	// applied", so a 0000_ migration would be skipped without a word.
+	if version == 0 {
+		return 0, "", fmt.Errorf("version prefix %q is 0; versions start at 1", digits)
+	}
 	// Bound to user_version's 32-bit signed range so the parsed version equals
 	// what PRAGMA user_version persists — a truncated round-trip would make
 	// Migrate re-apply the migration on every run.
@@ -91,7 +96,8 @@ func parseMigrationName(base string) (version int, name string, err error) {
 // applies nothing once the database is up to date. Returns the number of
 // migrations applied.
 //
-// Migration files are named "NNNN_description.sql" (see [LoadMigrations]).
+// Migration files are named "NNNN_description.sql", with versions starting at
+// 1 (see [LoadMigrations]).
 func Migrate(ctx context.Context, db *sql.DB, fsys fs.FS) (applied int, err error) {
 	migs, err := LoadMigrations(fsys)
 	if err != nil {
@@ -121,22 +127,21 @@ func Migrate(ctx context.Context, db *sql.DB, fsys fs.FS) (applied int, err erro
 	return applied, nil
 }
 
+// applyMigration runs m and its user_version bump in one transaction. The
+// transaction ends (see endTransaction) even when ctx is canceled mid-way, so
+// a half-applied migration is never left open on the connection that Migrate
+// returns to the pool.
 func applyMigration(ctx context.Context, conn *sql.Conn, m Migration) (err error) {
 	if _, err = conn.ExecContext(ctx, "BEGIN"); err != nil {
 		return err
 	}
 	defer func() {
-		if err != nil {
-			_, _ = conn.ExecContext(ctx, "ROLLBACK")
-		}
+		err = endTransaction(ctx, conn, recover(), err)
 	}()
 	if _, err = conn.ExecContext(ctx, m.SQL); err != nil {
 		return err
 	}
 	// PRAGMA does not accept bind parameters; m.Version is a validated int.
-	if _, err = conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", m.Version)); err != nil {
-		return err
-	}
-	_, err = conn.ExecContext(ctx, "COMMIT")
+	_, err = conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", m.Version))
 	return err
 }
