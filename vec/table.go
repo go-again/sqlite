@@ -178,8 +178,8 @@ func Create(ctx context.Context, db *sql.DB, name string, dim int, opts Options,
 	if opts.Encoding == Bit && dim%8 != 0 {
 		return nil, fmt.Errorf("vec.Create: bit encoding requires dim divisible by 8, got %d", dim)
 	}
-	if opts.ChunkSize != 0 && opts.ChunkSize%8 != 0 {
-		return nil, fmt.Errorf("vec.Create: ChunkSize must be divisible by 8, got %d", opts.ChunkSize)
+	if err := checkChunkSize(opts.ChunkSize); err != nil {
+		return nil, fmt.Errorf("vec.Create: %w", err)
 	}
 	cfg := &createConfig{}
 	for _, opt := range createOpts {
@@ -306,8 +306,8 @@ func (t *Table) Encoding() Encoding { return t.encoding }
 //
 // The embedding length must match the table's dim.
 func (t *Table) Insert(ctx context.Context, rowid int64, embedding []float32) error {
-	if len(embedding) != t.dim {
-		return fmt.Errorf("vec.Insert: embedding length %d != dim %d", len(embedding), t.dim)
+	if err := checkEmbedding(embedding, t.dim); err != nil {
+		return fmt.Errorf("vec.Insert: %w", err)
 	}
 	// nil values map: declared columns (if any) bind NULL. Use InsertRow /
 	// BatchInsert with Row.Values to set them.
@@ -335,8 +335,8 @@ type Row struct {
 // columns. Like Insert, a duplicate rowid is an error (vec0 INSERT ignores
 // OR REPLACE).
 func (t *Table) InsertRow(ctx context.Context, row Row) error {
-	if len(row.Embedding) != t.dim {
-		return fmt.Errorf("vec.InsertRow: embedding length %d != dim %d", len(row.Embedding), t.dim)
+	if err := checkEmbedding(row.Embedding, t.dim); err != nil {
+		return fmt.Errorf("vec.InsertRow: %w", err)
 	}
 	_, err := t.db.ExecContext(ctx, t.insertSQL, t.insertArgs(row.Rowid, row.Embedding, row.Values)...)
 	return err
@@ -356,11 +356,8 @@ func (t *Table) BatchInsert(ctx context.Context, items []Row) error {
 	}
 	defer stmt.Close()
 	for i, it := range items {
-		if len(it.Embedding) != t.dim {
-			return errors.Join(
-				fmt.Errorf("vec.BatchInsert[%d]: embedding length %d != dim %d", i, len(it.Embedding), t.dim),
-				tx.Rollback(),
-			)
+		if err := checkEmbedding(it.Embedding, t.dim); err != nil {
+			return errors.Join(fmt.Errorf("vec.BatchInsert[%d]: %w", i, err), tx.Rollback())
 		}
 		if _, err := stmt.ExecContext(ctx, t.insertArgs(it.Rowid, it.Embedding, it.Values)...); err != nil {
 			return errors.Join(fmt.Errorf("vec.BatchInsert[%d]: %w", i, err), tx.Rollback())
@@ -369,19 +366,114 @@ func (t *Table) BatchInsert(ctx context.Context, items []Row) error {
 	return tx.Commit()
 }
 
-// Update replaces the embedding for an existing rowid via a real UPDATE
-// statement. If the rowid doesn't exist, Update is a no-op and returns nil
-// (matching SQL's UPDATE-without-matching-row semantics).
+// Update replaces the embedding for an existing rowid. If the rowid doesn't
+// exist, Update is a no-op and returns nil (matching SQL's
+// UPDATE-without-matching-row semantics). The row's other column values
+// are left as they are.
+//
+// On an [Int8] or [Bit] table Update deletes the row and inserts it again
+// with the new embedding and all its other column values, read from the
+// table itself, in one transaction: vec0 loses the type of a quantized vector
+// in an UPDATE and rejects it.
 //
 // Use Insert to add a new rowid. Callers wanting upsert behavior should
 // dispatch on a prior existence check or fall back from Update to Insert
 // based on rows-affected.
 func (t *Table) Update(ctx context.Context, rowid int64, embedding []float32) error {
-	if len(embedding) != t.dim {
-		return fmt.Errorf("vec.Update: embedding length %d != dim %d", len(embedding), t.dim)
+	if err := checkEmbedding(embedding, t.dim); err != nil {
+		return fmt.Errorf("vec.Update: %w", err)
+	}
+	if t.encoding.quantized() {
+		return t.reinsert(ctx, rowid, embedding)
 	}
 	_, err := t.db.ExecContext(ctx, t.updateSQL, t.encoding.Encode(embedding), rowid)
 	return err
+}
+
+// reinsert is Update for the quantized encodings.
+func (t *Table) reinsert(ctx context.Context, rowid int64, embedding []float32) error {
+	return reinsertRow(ctx, t.db, t.name, "rowid", t.embedding, rowid, t.encoding, embedding)
+}
+
+// reinsertRow replaces the embedding of the row whose keyCol is key by
+// deleting the row and inserting it again, in one transaction. The other
+// column values come from the row itself (SELECT *), not from the handle's
+// declared columns, so a handle opened without listing them doesn't drop
+// them. A missing row is a no-op.
+func reinsertRow(ctx context.Context, db *sql.DB, table, keyCol, embCol string, key any, enc Encoding, embedding []float32) (err error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("vec.Update: %w", err)
+	}
+	finished := false
+	defer func() {
+		if !finished {
+			rerr := tx.Rollback()
+			if err != nil {
+				err = errors.Join(fmt.Errorf("vec.Update: %w", err), rerr)
+			}
+		}
+	}()
+	where := " WHERE " + quote(keyCol) + " = ?"
+	if keyCol == "rowid" {
+		where = " WHERE rowid = ?"
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT * FROM "+quote(table)+where, key)
+	if err != nil {
+		return err
+	}
+	names, err := rows.Columns()
+	if err != nil {
+		rows.Close()
+		return err
+	}
+	vals := make([]any, len(names))
+	ptrs := make([]any, len(names))
+	for i := range vals {
+		ptrs[i] = &vals[i]
+	}
+	found := rows.Next()
+	if found {
+		err = rows.Scan(ptrs...)
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	if cerr := rows.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if !found {
+		return nil // the deferred rollback ends the read
+	}
+	cols := []string{quote(keyCol), quote(embCol)}
+	phs := []string{"?", enc.Placeholder()}
+	args := []any{key, enc.Encode(embedding)}
+	for i, n := range names {
+		if n == keyCol || n == embCol {
+			continue
+		}
+		cols = append(cols, quote(n))
+		phs = append(phs, "?")
+		args = append(args, vals[i])
+	}
+	if keyCol == "rowid" {
+		cols[0] = "rowid"
+	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM "+quote(table)+where, key); err != nil {
+		return err
+	}
+	insert := fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)", quote(table), strings.Join(cols, ", "), strings.Join(phs, ", "))
+	if _, err = tx.ExecContext(ctx, insert, args...); err != nil {
+		return err
+	}
+	finished = true
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("vec.Update: %w", err)
+	}
+	return nil
 }
 
 // Delete removes the row with the given rowid. Returns nil if the row didn't
@@ -524,8 +616,8 @@ func (t *Table) KNNSQL(query []float32, k int, opts ...QueryOption) (string, []a
 // Returns an empty string with nil args when k <= 0 so callers can
 // short-circuit without iterating an empty Rows.
 func (t *Table) buildKNNSQL(query []float32, k int, cfg *queryConfig) (string, []any, error) {
-	if len(query) != t.dim {
-		return "", nil, fmt.Errorf("vec.KNN: query length %d != dim %d", len(query), t.dim)
+	if err := checkEmbedding(query, t.dim); err != nil {
+		return "", nil, fmt.Errorf("vec.KNN: query: %w", err)
 	}
 	if k <= 0 {
 		return "", nil, nil

@@ -12,8 +12,9 @@ import (
 type Metric int
 
 const (
-	// L2 is the default; squared Euclidean distance. Matches sqlite-vec's
-	// vec0() default ranking on float[N] columns.
+	// L2 is the default: Euclidean distance, the square root of the sum of
+	// squared differences (not the squared sum). Matches sqlite-vec's vec0()
+	// default ranking on float[N] columns.
 	L2 Metric = iota
 	// Cosine selects cosine distance. Range [0, 2]; smaller is more similar.
 	Cosine
@@ -118,6 +119,12 @@ func (e Encoding) columnType() string {
 	}
 }
 
+// quantized reports whether the encoding binds through a vec0 quantizer whose
+// result carries a SQL subtype (the int8 or bit vector type). vec0 reads the
+// subtype to tell those vectors from float32 BLOBs, and an UPDATE drops it, so
+// Update can't rewrite such a vector in place.
+func (e Encoding) quantized() bool { return e == Int8 || e == Bit }
+
 // ParseEncoding maps a case-insensitive keyword to an Encoding.
 // Recognized values: "json" (default), "binary", "int8", "bit".
 func ParseEncoding(s string) (Encoding, error) {
@@ -176,6 +183,14 @@ type Options struct {
 	// metadata columns are retrievable via [WithSelect] + [Table.KNNSQL].
 	Columns []Column
 	// ChunkSize sets vec0's chunk_size= (vectors per index chunk). Zero leaves
-	// the sqlite-vec default. Must be a multiple of 8 when set.
+	// the sqlite-vec default. Otherwise it must be a positive multiple of 8.
 	ChunkSize int
+}
+
+// checkChunkSize rejects an Options.ChunkSize vec0 can't take.
+func checkChunkSize(n int) error {
+	if n < 0 || n%8 != 0 {
+		return fmt.Errorf("ChunkSize must be zero or a positive multiple of 8, got %d", n)
+	}
+	return nil
 }

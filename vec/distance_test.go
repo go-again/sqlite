@@ -9,19 +9,25 @@ import (
 )
 
 // TestL2Distance asserts L2 distance against a hand-computed value:
-// distance([1,0], [0,1]) = sqrt(2). sqlite-vec returns squared L2 by default
-// on the vec_distance_l2 SQL function, so the expected value is 2.0 — but
-// some sqlite-vec versions return the square root. We accept either form
-// within tolerance to avoid coupling to a specific version's choice.
+// distance([1,0], [0,1]) = √2 and distance([0,0], [3,4]) = 5. vec_distance_l2
+// is the plain Euclidean distance, not its square, as the L2 doc says.
 func TestL2Distance(t *testing.T) {
 	db := openDB(t)
 	ctx := context.Background()
-	d, err := vec.L2Distance(ctx, db, []float32{1, 0}, []float32{0, 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if math.Abs(d-2.0) > 1e-6 && math.Abs(d-math.Sqrt(2)) > 1e-6 {
-		t.Errorf("L2([1,0],[0,1])=%f, want either 2.0 (squared) or √2 (Euclidean)", d)
+	for _, tc := range []struct {
+		a, b []float32
+		want float64
+	}{
+		{[]float32{1, 0}, []float32{0, 1}, math.Sqrt2},
+		{[]float32{0, 0}, []float32{3, 4}, 5},
+	} {
+		d, err := vec.L2Distance(ctx, db, tc.a, tc.b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if math.Abs(d-tc.want) > 1e-6 {
+			t.Errorf("L2(%v, %v) = %f, want %f (Euclidean, not squared)", tc.a, tc.b, d, tc.want)
+		}
 	}
 }
 

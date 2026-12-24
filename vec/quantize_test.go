@@ -2,6 +2,7 @@ package vec_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"gosqlite.org/vec"
@@ -132,5 +133,129 @@ func TestParseEncodingMetric_Quantized(t *testing.T) {
 	}
 	if got, err := vec.ParseMetric("hamming"); err != nil || got != vec.Hamming {
 		t.Errorf("ParseMetric(hamming) = %v, %v; want Hamming, nil", got, err)
+	}
+}
+
+// TestUpdate_QuantizedEncodings: vec0 drops the subtype of a quantized vector
+// in an UPDATE, so Update failed on every Int8 and Bit table. It now deletes
+// and reinserts the row in one transaction, carrying its column values over.
+func TestUpdate_QuantizedEncodings(t *testing.T) {
+	ctx := context.Background()
+	near, far := []float32{0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9}, []float32{-0.9, -0.9, -0.9, -0.9, -0.9, -0.9, -0.9, -0.9}
+	for name, enc := range map[string]vec.Encoding{"int8": vec.Int8, "bit": vec.Bit} {
+		t.Run(name, func(t *testing.T) {
+			db := openDB(t)
+			tbl, err := vec.Create(ctx, db, "docs", 8, vec.Options{Encoding: enc, Columns: []vec.Column{
+				{Name: "tenant", Type: "integer", Kind: vec.Partition},
+				{Name: "category", Type: "text", Kind: vec.Metadata},
+				{Name: "title", Type: "text", Kind: vec.Auxiliary},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for id, v := range map[int64][]float32{1: far, 2: near} {
+				row := vec.Row{Rowid: id, Embedding: v, Values: map[string]any{"tenant": 7, "category": "news", "title": "row"}}
+				if err := tbl.InsertRow(ctx, row); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := tbl.Update(ctx, 1, near); err != nil {
+				t.Fatalf("Update: %v", err)
+			}
+			if err := tbl.Update(ctx, 2, far); err != nil {
+				t.Fatalf("Update: %v", err)
+			}
+			if err := tbl.Update(ctx, 99, near); err != nil {
+				t.Errorf("Update of a missing rowid: %v, want a no-op", err)
+			}
+			got, err := tbl.KNNSlice(ctx, near, 1, vec.WithFilter("tenant = ? AND category = ?", 7, "news"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 1 || got[0].Rowid != 1 {
+				t.Errorf("nearest after Update = %+v, want rowid 1", got)
+			}
+			var title string
+			var n int
+			if err := db.QueryRowContext(ctx, "SELECT title FROM docs WHERE rowid = 1").Scan(&title); err != nil || title != "row" {
+				t.Errorf("title after Update = %q, %v; want the old value carried over", title, err)
+			}
+			if err := db.QueryRowContext(ctx, "SELECT count(*) FROM docs").Scan(&n); err != nil || n != 2 {
+				t.Errorf("rows after Update = %d, %v; want 2", n, err)
+			}
+
+			// A handle opened without listing the columns still carries them
+			// over: the reinsert reads them from the row.
+			bare, err := vec.Open(db, "docs", 8, vec.Options{Encoding: enc})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := bare.Update(ctx, 1, far); err != nil {
+				t.Fatalf("Update through a bare handle: %v", err)
+			}
+			var tenant int
+			if err := db.QueryRowContext(ctx, "SELECT title, tenant FROM docs WHERE rowid = 1").Scan(&title, &tenant); err != nil || title != "row" || tenant != 7 {
+				t.Errorf("after a bare-handle Update title, tenant = %q, %d, %v; want row, 7", title, tenant, err)
+			}
+		})
+		t.Run(name+"/keyed", func(t *testing.T) {
+			db := openDB(t)
+			tbl, err := vec.CreateKeyed[string](ctx, db, "k", 8, vec.Options{Encoding: enc})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tbl.Insert(ctx, "a", far); err != nil {
+				t.Fatal(err)
+			}
+			if err := tbl.Insert(ctx, "b", near); err != nil {
+				t.Fatal(err)
+			}
+			if err := tbl.Update(ctx, "a", near); err != nil {
+				t.Fatalf("Update: %v", err)
+			}
+			if err := tbl.Update(ctx, "b", far); err != nil {
+				t.Fatalf("Update: %v", err)
+			}
+			if err := tbl.Update(ctx, "missing", near); err != nil {
+				t.Errorf("Update of a missing key: %v, want a no-op", err)
+			}
+			got, err := tbl.KNNSlice(ctx, near, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 1 || got[0].Key != "a" {
+				t.Errorf("nearest after Update = %+v, want a", got)
+			}
+		})
+	}
+}
+
+// TestChunkSizeGuard: a negative ChunkSize that is a multiple of 8 passed the
+// check (-8 % 8 == 0) and was then silently dropped. CreateKeyed ignored
+// ChunkSize altogether, and Columns too; it now honors one and refuses the
+// other.
+func TestChunkSizeGuard(t *testing.T) {
+	ctx := context.Background()
+	db := openDB(t)
+	for _, n := range []int{-8, -1, 7} {
+		if _, err := vec.Create(ctx, db, "docs", 4, vec.Options{ChunkSize: n}); err == nil {
+			t.Errorf("Create with ChunkSize %d: err = nil, want an error", n)
+		}
+		if _, err := vec.CreateKeyed[string](ctx, db, "k", 4, vec.Options{ChunkSize: n}); err == nil {
+			t.Errorf("CreateKeyed with ChunkSize %d: err = nil, want an error", n)
+		}
+	}
+	if _, err := vec.CreateKeyed[string](ctx, db, "k", 4, vec.Options{ChunkSize: 16}); err != nil {
+		t.Fatalf("CreateKeyed with ChunkSize 16: %v", err)
+	}
+	var ddl string
+	if err := db.QueryRowContext(ctx, "SELECT sql FROM sqlite_schema WHERE name = 'k'").Scan(&ddl); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ddl, "chunk_size=16") {
+		t.Errorf("CreateKeyed DDL %q lacks chunk_size=16", ddl)
+	}
+	if _, err := vec.CreateKeyed[string](ctx, db, "k2", 4, vec.Options{Columns: []vec.Column{{Name: "x", Type: "text"}}}); err == nil {
+		t.Error("CreateKeyed with Columns: err = nil, want an error")
 	}
 }

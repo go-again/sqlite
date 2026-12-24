@@ -2,10 +2,28 @@ package vec
 
 import (
 	"encoding/binary"
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
 )
+
+// checkEmbedding reports a vector vec0 can't store or search with: one whose
+// length isn't the table's dim, or one holding a NaN or an infinity. vec0
+// accepts those, but every distance computed against such a vector is NaN or
+// infinite, so once one is stored, every later KNN on the table ranks it
+// wrongly.
+func checkEmbedding(v []float32, dim int) error {
+	if len(v) != dim {
+		return fmt.Errorf("embedding length %d != dim %d", len(v), dim)
+	}
+	for i, x := range v {
+		if f := float64(x); math.IsNaN(f) || math.IsInf(f, 0) {
+			return fmt.Errorf("embedding[%d] is %v; vectors must be finite", i, x)
+		}
+	}
+	return nil
+}
 
 // encodeJSON serializes a []float32 as the `[v0,v1,...]` JSON-array text
 // form sqlite-vec parses by default. Values are comma-separated with no

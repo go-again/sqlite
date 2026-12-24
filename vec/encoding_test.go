@@ -2,6 +2,7 @@ package vec_test
 
 import (
 	"context"
+	"math"
 	"testing"
 
 	"gosqlite.org/vec"
@@ -103,5 +104,50 @@ func TestEncode_PlaceholderShape(t *testing.T) {
 	}
 	if _, ok := val.([]byte); !ok {
 		t.Errorf("Binary value type=%T, want []byte", val)
+	}
+}
+
+// TestNonFiniteRejected: vec0 stores a NaN or an infinity, and every distance
+// against it is then NaN or infinite, which breaks the ranking of every later
+// KNN on the table. Every write and the KNN query vector now refuse them.
+func TestNonFiniteRejected(t *testing.T) {
+	ctx := context.Background()
+	db := openDB(t)
+	tbl, err := vec.Create(ctx, db, "docs", 2, vec.Options{Encoding: vec.Binary})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyed, err := vec.CreateKeyed[int64](ctx, db, "k", 2, vec.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tbl.Insert(ctx, 1, []float32{0, 0}); err != nil {
+		t.Fatal(err)
+	}
+	if err := keyed.Insert(ctx, 1, []float32{0, 0}); err != nil {
+		t.Fatal(err)
+	}
+	nan, inf := float32(math.NaN()), float32(math.Inf(-1))
+	for _, v := range [][]float32{{nan, 0}, {0, inf}} {
+		checks := map[string]error{
+			"Insert":            tbl.Insert(ctx, 2, v),
+			"InsertRow":         tbl.InsertRow(ctx, vec.Row{Rowid: 3, Embedding: v}),
+			"BatchInsert":       tbl.BatchInsert(ctx, []vec.Row{{Rowid: 4, Embedding: v}}),
+			"Update":            tbl.Update(ctx, 1, v),
+			"Keyed.Insert":      keyed.Insert(ctx, 2, v),
+			"Keyed.BatchInsert": keyed.BatchInsert(ctx, []vec.KeyedRow[int64]{{Key: 3, Embedding: v}}),
+			"Keyed.Update":      keyed.Update(ctx, 1, v),
+		}
+		_, checks["KNN"] = tbl.KNNSlice(ctx, v, 1)
+		_, checks["Keyed.KNN"] = keyed.KNNSlice(ctx, v, 1)
+		for op, err := range checks {
+			if err == nil {
+				t.Errorf("%s with %v: err = nil, want an error", op, v)
+			}
+		}
+	}
+	var n int
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM docs").Scan(&n); err != nil || n != 1 {
+		t.Errorf("rows = %d, %v; want only the finite one", n, err)
 	}
 }

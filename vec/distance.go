@@ -6,9 +6,9 @@ import (
 	"fmt"
 )
 
-// L2Distance returns the L2 (Euclidean) distance between two vectors using
-// sqlite-vec's vec_distance_l2 SQL function. The vectors must be the same
-// length; we round-trip through SQL so callers get exactly the same value
+// L2Distance returns the L2 (Euclidean, not squared) distance between two
+// vectors using sqlite-vec's vec_distance_l2 SQL function. The vectors must be
+// the same length; we round-trip through SQL so callers get exactly the same value
 // the vec0 virtual table would compute internally — useful for spot-checking
 // fixtures or scoring known pairs without inserting them into a table.
 //
@@ -24,10 +24,9 @@ func CosineDistance(ctx context.Context, db *sql.DB, a, b []float32) (float64, e
 	return distance(ctx, db, "vec_distance_cosine", a, b)
 }
 
-// DotDistance returns sqlite-vec's negative-dot-product distance.
-// sqlite-vec exposes this as the L1 distance fn but calls the metric "dot"
-// in the vec0 options; we expose the SQL fn here under DotDistance for
-// symmetry with the Metric constants.
+// DotDistance returns the L1 (Manhattan) distance, the sum of absolute
+// differences, via sqlite-vec's vec_distance_l1. It is not a dot product: it
+// pairs with the [Dot] metric, which also ranks by L1.
 func DotDistance(ctx context.Context, db *sql.DB, a, b []float32) (float64, error) {
 	return distance(ctx, db, "vec_distance_l1", a, b)
 }

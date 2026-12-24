@@ -39,19 +39,21 @@ The core construct. `CREATE VIRTUAL TABLE name USING vec0(...)`.
 | Auxiliary columns (`+col TYPE`) | ✓ typed | `TestTyped_AuxColumnRetrieval` | `vec.Column{Kind: vec.Auxiliary}`; carried via `Row.Values`, read back via `WithSelect` + `KNNSQL`. |
 | Metadata columns (`col TYPE`) | ✓ typed | `TestTyped_MetadataPartitionFilter` | `vec.Column{Kind: vec.Metadata}`; filterable in KNN via `WithFilter`. |
 | Partition columns | ✓ typed | `TestTyped_MetadataPartitionFilter` | `vec.Column{Kind: vec.Partition}`; partition-key shard, also filterable via `WithFilter`. |
-| `chunk_size=N` table option | ✓ typed | `TestTyped_MetadataPartitionFilter` | `Options.ChunkSize`. |
+| `chunk_size=N` table option | ✓ typed | `TestTyped_MetadataPartitionFilter`, `TestChunkSizeGuard` | `Options.ChunkSize`, on `Create` and `CreateKeyed`; zero or a positive multiple of 8 (a negative one used to be dropped silently). `CreateKeyed` refuses `Options.Columns`. |
 | Per-column `distance_metric=cosine`/`l1` | ✓ raw | `TestRaw_DistanceMetric_Cosine` | Documented vec0 column option; mirrored at the typed level via `Options.Metric`. |
 
 ### Insert / update / delete
 
-| Operation | Status | Test |
-|---|---|---|
+| Operation | Status | Test | Notes |
+|---|---|---|---|
 | `INSERT INTO t (rowid, embedding) VALUES (?, ?)` (single row) | ✓ typed | `TestTyped_CreateInsertKNN_JSON` |
 | Batch insert in a single transaction | ✓ typed | `TestTyped_BatchInsert_OneTx` (asserts exactly 1 commit) |
 | `UPDATE t SET embedding = ? WHERE rowid = ?` | ✓ typed | `TestTyped_Update_ChangesEmbedding` |
+| `Update` on `int8[N]` / `bit[N]` | ✓ typed | `TestUpdate_QuantizedEncodings` | vec0 drops a quantized vector's subtype in an UPDATE, so `Table.Update` / `KeyedTable.Update` delete and reinsert the row in one transaction, carrying the column values over. |
 | `DELETE FROM t WHERE rowid = ?` | ✓ typed | `TestTyped_Delete_RemovesRow` |
 | `INSERT OR REPLACE` | ✗ | — | sqlite-vec's vec0 INSERT does not honor conflict resolution. Use `Update` instead. Documented in `AGENTS.md`. |
 | Dim-mismatch validation | ✓ typed | `TestTyped_Insert_DimMismatch` | Client-side check before send. |
+| NaN / infinity rejected | ✓ typed | `TestNonFiniteRejected` | Every write and the KNN query vector; vec0 would store one, and every later KNN would rank it wrongly. |
 
 ### KNN query
 
@@ -85,9 +87,9 @@ sqlite-vec exposes a set of scalar SQL functions. These work via raw SQL through
 
 | Function | Status | Test |
 |---|---|---|
-| `vec_distance_l2(a, b)` | ✓ typed | `TestL2Distance` (wrapped as Go `L2Distance(ctx, db, a, b)`) |
+| `vec_distance_l2(a, b)` | ✓ typed | `TestL2Distance` (wrapped as Go `L2Distance(ctx, db, a, b)`; Euclidean, not squared) |
 | `vec_distance_cosine(a, b)` | ✓ typed | `TestCosineDistance` (wrapped as Go `CosineDistance`) |
-| `vec_distance_l1(a, b)` | ✓ typed | `TestDotDistance` (wrapped as Go `DotDistance`) |
+| `vec_distance_l1(a, b)` | ✓ typed | `TestDotDistance` (wrapped as Go `DotDistance`; L1, not a dot product) |
 | `vec_f32(?)` (binary→float32 vec constructor) | ✓ typed | covered transitively by `TestTyped_BinaryEncoding` |
 | `vec_length(v)` | ✓ raw | `TestRaw_VecLength` | Element count of a json vector. |
 | `vec_normalize(v)` | ✓ raw | `TestRaw_VecNormalize` | L2-normalized output; asserted against (3,4)→(0.6,0.8). |

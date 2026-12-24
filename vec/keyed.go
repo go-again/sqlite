@@ -26,7 +26,8 @@ type Key interface {
 // but its Insert / KNN take and return K-typed keys. Construct it with
 // [CreateKeyed] or [OpenKeyed]. Safe for concurrent use as long as the *sql.DB
 // is. Metadata / partition / auxiliary columns are available on the rowid
-// [Table]; KeyedTable carries only the key and embedding.
+// [Table]; KeyedTable carries only the key and embedding, and [CreateKeyed]
+// refuses Options.Columns.
 type KeyedTable[K Key] struct {
 	db        *sql.DB
 	name      string
@@ -62,6 +63,8 @@ func (t *KeyedTable[K]) buildSQL() {
 // embedding <enc>[dim] distance=<metric>) and returns a handle. The key column
 // is named "id"; override it with [WithKeyColumn]. By default the call wraps
 // [ErrAlreadyExists] if name already exists; pass [WithIfNotExists].
+// Options.ChunkSize is honored; Options.Columns is refused, since a
+// KeyedTable has no metadata, partition or auxiliary columns.
 func CreateKeyed[K Key](ctx context.Context, db *sql.DB, name string, dim int, opts Options, createOpts ...CreateOption) (*KeyedTable[K], error) {
 	if dim <= 0 {
 		return nil, fmt.Errorf("vec.CreateKeyed: dim must be > 0, got %d", dim)
@@ -71,6 +74,12 @@ func CreateKeyed[K Key](ctx context.Context, db *sql.DB, name string, dim int, o
 	}
 	if opts.Encoding == Bit && dim%8 != 0 {
 		return nil, fmt.Errorf("vec.CreateKeyed: bit encoding requires dim divisible by 8, got %d", dim)
+	}
+	if len(opts.Columns) > 0 {
+		return nil, errors.New("vec.CreateKeyed: a KeyedTable has no metadata, partition or auxiliary columns; use Create")
+	}
+	if err := checkChunkSize(opts.ChunkSize); err != nil {
+		return nil, fmt.Errorf("vec.CreateKeyed: %w", err)
 	}
 	cfg := &createConfig{}
 	for _, opt := range createOpts {
@@ -95,6 +104,9 @@ func CreateKeyed[K Key](ctx context.Context, db *sql.DB, name string, dim int, o
 	ifNotExists := ""
 	if cfg.ifNotExists {
 		ifNotExists = "IF NOT EXISTS "
+	}
+	if opts.ChunkSize > 0 {
+		embDecl += fmt.Sprintf(", chunk_size=%d", opts.ChunkSize)
 	}
 	stmt := fmt.Sprintf("CREATE VIRTUAL TABLE %s%s USING vec0(%s %s primary key, %s)",
 		ifNotExists, quote(name), keyCol, keyColumnType[K](), embDecl)
@@ -152,8 +164,8 @@ func (t *KeyedTable[K]) Close() error { return nil }
 // Insert adds a single row keyed by key. A duplicate key is an error (vec0's
 // INSERT does not honor OR REPLACE) — use Update to overwrite.
 func (t *KeyedTable[K]) Insert(ctx context.Context, key K, embedding []float32) error {
-	if len(embedding) != t.dim {
-		return fmt.Errorf("vec.Insert: embedding length %d != dim %d", len(embedding), t.dim)
+	if err := checkEmbedding(embedding, t.dim); err != nil {
+		return fmt.Errorf("vec.Insert: %w", err)
 	}
 	_, err := t.db.ExecContext(ctx, t.insertSQL, key, t.encoding.Encode(embedding))
 	return err
@@ -177,10 +189,8 @@ func (t *KeyedTable[K]) BatchInsert(ctx context.Context, items []KeyedRow[K]) er
 	}
 	defer stmt.Close()
 	for i, it := range items {
-		if len(it.Embedding) != t.dim {
-			return errors.Join(
-				fmt.Errorf("vec.BatchInsert[%d]: embedding length %d != dim %d", i, len(it.Embedding), t.dim),
-				tx.Rollback())
+		if err := checkEmbedding(it.Embedding, t.dim); err != nil {
+			return errors.Join(fmt.Errorf("vec.BatchInsert[%d]: %w", i, err), tx.Rollback())
 		}
 		if _, err := stmt.ExecContext(ctx, it.Key, t.encoding.Encode(it.Embedding)); err != nil {
 			return errors.Join(fmt.Errorf("vec.BatchInsert[%d]: %w", i, err), tx.Rollback())
@@ -190,12 +200,24 @@ func (t *KeyedTable[K]) BatchInsert(ctx context.Context, items []KeyedRow[K]) er
 }
 
 // Update replaces the embedding for an existing key. A missing key is a no-op.
+//
+// On an [Int8] or [Bit] table Update deletes the row and inserts it again with
+// the new embedding and any other column values it has, in one transaction:
+// vec0 loses the type of a quantized vector in an UPDATE and rejects it.
 func (t *KeyedTable[K]) Update(ctx context.Context, key K, embedding []float32) error {
-	if len(embedding) != t.dim {
-		return fmt.Errorf("vec.Update: embedding length %d != dim %d", len(embedding), t.dim)
+	if err := checkEmbedding(embedding, t.dim); err != nil {
+		return fmt.Errorf("vec.Update: %w", err)
+	}
+	if t.encoding.quantized() {
+		return t.reinsert(ctx, key, embedding)
 	}
 	_, err := t.db.ExecContext(ctx, t.updateSQL, t.encoding.Encode(embedding), key)
 	return err
+}
+
+// reinsert is Update for the quantized encodings; see reinsertRow.
+func (t *KeyedTable[K]) reinsert(ctx context.Context, key K, embedding []float32) error {
+	return reinsertRow(ctx, t.db, t.name, t.keyCol, t.embedding, key, t.encoding, embedding)
 }
 
 // Delete removes the row with the given key. A missing key is a no-op.
@@ -286,8 +308,8 @@ func (t *KeyedTable[K]) KNNSQL(query []float32, k int, opts ...QueryOption) (str
 // buildKNNSQL mirrors Table.buildKNNSQL but selects the explicit key column. See
 // that method for the k= / LIMIT rationale.
 func (t *KeyedTable[K]) buildKNNSQL(query []float32, k int, cfg *queryConfig) (string, []any, error) {
-	if len(query) != t.dim {
-		return "", nil, fmt.Errorf("vec.KNN: query length %d != dim %d", len(query), t.dim)
+	if err := checkEmbedding(query, t.dim); err != nil {
+		return "", nil, fmt.Errorf("vec.KNN: query: %w", err)
 	}
 	if k <= 0 {
 		return "", nil, nil
