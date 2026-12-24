@@ -161,8 +161,13 @@ type Options struct {
 	// database whose committed generation is below the recorded floor — a complete
 	// but stale earlier image an attacker rolled back to — fails with
 	// [ErrRolledBack]. Requires authenticated mode (Authenticate or Writers), since
-	// the floor is meaningless without an authenticated generation. The anchor is
-	// only as strong as its storage; see [ReplayAnchor] and [FileAnchor].
+	// the floor is meaningless without an authenticated generation. An open of a
+	// database already open in the process is checked against its anchor too, and
+	// while it is open every commit, through any connection, records its generation
+	// in that anchor as well. A commit records it once it is durable: under
+	// synchronous=OFF, at the next sync or when the handle closes. [Compact] moves
+	// the anchor only once the compacted file has replaced the original. The anchor is only as strong as its storage;
+	// see [ReplayAnchor] and [FileAnchor].
 	Anchor ReplayAnchor
 }
 

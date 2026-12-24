@@ -13,7 +13,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 
 	sqlite "gosqlite.org"
 )
@@ -269,6 +271,24 @@ func openExclusive(path string) (*os.File, error) {
 	return f, err
 }
 
+// syncDir makes a rename in dir durable. Windows can't sync a directory (and
+// makes a rename durable itself), nor can some filesystems; there it does nothing.
+func syncDir(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	_ = d.Close()
+	if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP) || errors.Is(err, errors.ErrUnsupported) {
+		return nil
+	}
+	return err
+}
+
 func closeIfOpen(f *os.File) {
 	if f != nil {
 		_ = f.Close()
@@ -390,7 +410,7 @@ func rewrite(dstPath, srcPath string, readKc, writeKc keyConfig, writeLevel Comp
 	tmpPath := tmp.Name()
 	// The temp container starts empty; do NOT run the anchor's empty-file rollback
 	// check against it (the floor is legitimately above an empty temp file). The
-	// real floor is advanced by the data commit below, via dst.anchor.
+	// floor is advanced once dst has replaced the file at dstPath (see below).
 	dstKc := writeKc
 	dstKc.anchor = nil
 	dstKc.preserve = preserve // keep the source's keyslot + data key when no new creds were given
@@ -410,11 +430,9 @@ func rewrite(dstPath, srcPath string, readKc, writeKc keyConfig, writeLevel Comp
 		return e
 	}
 
-	// Attach the anchor now (after the empty create commit) so only the data commit
-	// records the generation. For Compact, continue the sequence so the rewritten
-	// file is NEWER than every pre-compaction image; for Snapshot, leave dst's fresh
-	// generation as-is (a backup is independent of the source's floor).
-	dst.anchor = writeKc.anchor
+	// For Compact, continue the sequence so the rewritten file is NEWER than every
+	// pre-compaction image; for Snapshot, leave dst's fresh generation as-is (a
+	// backup is independent of the source's floor).
 	if continueGen && src.committedGen > dst.committedGen {
 		dst.committedGen = src.committedGen
 	}
@@ -446,9 +464,16 @@ func rewrite(dstPath, srcPath string, readKc, writeKc keyConfig, writeLevel Comp
 		_ = os.Remove(tmpPath)
 		return err
 	}
-	if d, err := os.Open(filepath.Dir(dstPath)); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
+	if err := syncDir(filepath.Dir(dstPath)); err != nil {
+		return fmt.Errorf("vault: rewrite: sync the directory: %w", err)
+	}
+	// Only now that dst is the file at dstPath, durably, may the anchor move to its
+	// generation: before, a crash or a failed rename would leave the original, which
+	// the anchor would then call rolled back.
+	if writeKc.anchor != nil {
+		if err := writeKc.anchor.StoreGeneration(dst.committedGen); err != nil {
+			return fmt.Errorf("vault: replay anchor store: %w", err)
+		}
 	}
 	return nil
 }

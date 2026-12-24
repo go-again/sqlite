@@ -70,6 +70,7 @@
 | Allocator rebuilt from directory on open (self-healing) | ✓ typed | `TestRebuildAllocatorFromDirectory` | No persisted free-map; scanning the committed directory reclaims any crash-orphaned block automatically. |
 | Crash at EVERY commit step → consistent reopen (never torn) | ✓ typed | `TestCommitCrashAtEveryStep` | A `crashBacking` drops all writes since the last fsync; reopen yields the previous OR new committed state, never a torn mix. |
 | Torn newer superblock → fall back to previous generation | ✓ typed | `TestTornSuperblockFallsBackToPrevGen` | Corrupting the newer superblock's CRC region makes reopen select the older valid generation. |
+| Torn superblock A at any block size | ✓ typed | `TestTornSuperblockAAnyBlockSize` | With A unreadable, B is looked for at the configured block size and then at every other one, and taken where it parses, names that block size and fits the file. A container of block size 512, 1024, 8192 or 65536 with A torn reopens with the defaults, and `Compact` (which reads with the default) works on it. |
 | Another container format version refused | ✓ typed | `TestOtherFormatVersionRefused` | By `Open`, `Compact`, `CompactLogical` and `Rewrap`, also when only one superblock is of that version; the file is left unchanged. |
 | Corrupted committed directory rejected | ✓ typed | `TestDirectoryCorruptionRejected` | The superblock's `dirChecksum` catches a corrupted directory at open. |
 | End-to-end recovery through `Open` | ✓ typed | `TestLiveRecoversFromCorruptLatestSuperblock` | A real database whose newest superblock is corrupted reopens at the previous committed transaction with `integrity_check == ok`. |
@@ -144,6 +145,9 @@
 | `Compact` shrinks a churned container | ✓ typed | `TestCompactShrinks` | Offline rewrite into a fresh, densely-packed file; freed-block holes are returned to the OS; reopen is intact (`integrity_check == ok`). |
 | `Compact` preserves encryption + auth | ✓ typed | `TestCompactEncryptedAuthenticated` | The compacted file reopens, verifies, and holds no plaintext. |
 | `Compact` continues the generation (anchor-safe) | ✓ typed | `TestCompactContinuesGenerationForAnchor` | The compacted file's generation continues past the source, so an anchor stays valid and a pre-compaction image is still rejected. |
+| `Compact` moves the anchor only after its rename | ✓ typed | `TestCompactAnchorAfterRename` | The compacted file's generation goes into the anchor once it has replaced the original and the directory is synced: the file at the path when the anchor is stored opens, so the anchor never runs ahead of it, and a crash or a failed rename before leaves the original, which the anchor still accepts. |
+| A second opener's anchor | ✓ typed | `TestSecondOpenerAnchor`, `TestSecondOpenerAnchorGoesWithIt` | An open of a database already open in the process is refused with `ErrRolledBack` if its `Options.Anchor` is ahead of the container, and its anchor is advanced by every durable commit while it is open; once it closes, its anchor (even one whose storage has gone away) takes no part in the others' commits. An anchor `==` can't compare is held and dropped without a panic. |
+| The anchor waits for a durable commit | ✓ typed | `TestAnchorWaitsForDurableCommit` | Under `synchronous=OFF` a commit skips its fsyncs, so its generation goes into the anchor only once a later sync, or the close of a handle that gave an anchor, has made it durable: a power loss can't leave the file below the anchor. |
 
 ## Design invariants (asserted by the tests above)
 

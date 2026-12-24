@@ -26,6 +26,8 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"reflect"
+	"slices"
 	"sync"
 
 	sqlite "gosqlite.org"
@@ -141,9 +143,14 @@ type container struct {
 	writers           []ed25519.PublicKey
 	readOnlyRecipient bool // writer-signed but no writer identity: writes are refused
 
-	// anchor, if set, is the external monotonic replay floor: open rejects a
-	// committed generation below it, and each commit records the new generation.
-	anchor ReplayAnchor
+	// anchors are the external monotonic replay floors of the handles open on the
+	// container that gave an [Options.Anchor], each counted once per handle: an
+	// open rejects a committed generation below its own, and each durable commit
+	// records the new generation in all of them. anchorLag says that a commit
+	// without fsync (synchronous=OFF) has not yet been recorded: an anchor must
+	// not run ahead of what a power loss could leave.
+	anchors   []*heldAnchor
+	anchorLag bool
 
 	pageCount uint64     // logical page count (authoritative size source)
 	dir       []dirEntry // page directory, index = logical page number
@@ -210,8 +217,9 @@ type container struct {
 
 // mainFile is one connection's handle over a shared container.
 type mainFile struct {
-	c    *container
-	lock vfs.LockLevel
+	c      *container
+	lock   vfs.LockLevel
+	anchor *heldAnchor // this handle's opener's [Options.Anchor], held on c until Close
 
 	// synced says that an xSync followed this connection's last
 	// SQLITE_FCNTL_SYNC, so its synchronous level is not OFF and a commit at the
@@ -292,6 +300,9 @@ func (f *mainFile) FileControl(op int, _ uintptr) error {
 // away, so a surviving connection never reads a stale handle.
 func (f *mainFile) Close() error {
 	err := f.Unlock(vfs.LockNone)
+	if f.anchor != nil {
+		err = errors.Join(err, f.c.dropAnchor(f.anchor))
+	}
 	return errors.Join(err, f.c.release())
 }
 
@@ -454,16 +465,26 @@ func (c *container) sync() error {
 		return nil
 	}
 	if !c.dirty {
-		if !c.unsynced {
-			return nil // the last commit was durable, and nothing was written since
-		}
+		return c.syncAnchors()
+	}
+	return c.commit()
+}
+
+// syncAnchors makes the last commit durable, if it skipped its fsyncs, and
+// records its generation in the anchors that lag behind it. Caller holds c.mu
+// (write).
+func (c *container) syncAnchors() error {
+	if c.unsynced {
 		if err := c.back.Sync(); err != nil {
 			return err
 		}
 		c.unsynced = false
+	}
+	if !c.anchorLag {
 		return nil
 	}
-	return c.commit()
+	c.anchorLag = false
+	return c.storeAnchors(c.committedGen)
 }
 
 // markConsistent records that the file holds a whole transaction (see
@@ -825,12 +846,89 @@ func (c *container) commitWith(durable bool) error {
 	// in-memory transaction; on the next open the file is at newGen >= floor and is
 	// accepted, so there is no corruption, only a spurious failure on a rare anchor
 	// I/O error. Anchors should therefore have reliable, durable storage.
-	if c.anchor != nil {
-		if err := c.anchor.StoreGeneration(newGen); err != nil {
-			return fmt.Errorf("vault: replay anchor store: %w", err)
+	//
+	// A commit that skipped its fsyncs is not recorded until it is made durable
+	// (see syncAnchors).
+	if !durable {
+		c.anchorLag = c.anchorLag || len(c.anchors) > 0
+		return nil
+	}
+	c.anchorLag = false
+	return c.storeAnchors(newGen)
+}
+
+// heldAnchor is an anchor on a container, with the number of handles that gave it.
+type heldAnchor struct {
+	a    ReplayAnchor
+	refs int
+}
+
+// storeAnchors records gen in every anchor. Caller holds c.mu (write).
+func (c *container) storeAnchors(gen uint64) error {
+	var errs []error
+	for _, h := range c.anchors {
+		if err := h.a.StoreGeneration(gen); err != nil {
+			errs = append(errs, fmt.Errorf("vault: replay anchor store: %w", err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
+}
+
+// holdAnchor adds a handle's anchor, and returns it for the handle to drop at
+// Close. Caller holds c.mu (write).
+func (c *container) holdAnchor(a ReplayAnchor) *heldAnchor {
+	for _, h := range c.anchors {
+		if sameAnchor(a, h.a) {
+			h.refs++
+			return h
+		}
+	}
+	h := &heldAnchor{a: a, refs: 1}
+	c.anchors = append(c.anchors, h)
+	return h
+}
+
+// joinAnchor adds the anchor of an opener that joins the open container: it is
+// checked as the first opener's was, and advanced by every durable commit until
+// the handle closes. Caller holds containers.mu.
+func (c *container) joinAnchor(a ReplayAnchor) (*heldAnchor, error) {
+	if a == nil {
+		return nil, nil
+	}
+	floor, err := a.LoadGeneration()
+	if err != nil {
+		return nil, fmt.Errorf("vault: replay anchor load: %w", err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.committedGen < floor {
+		return nil, ErrRolledBack
+	}
+	return c.holdAnchor(a), nil
+}
+
+// dropAnchor removes a closing handle's anchor, first bringing the anchors up to
+// date with a commit that skipped its fsyncs.
+func (c *container) dropAnchor(h *heldAnchor) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var err error
+	if c.anchorLag && !c.readOnly {
+		err = c.syncAnchors()
+	}
+	if h.refs--; h.refs == 0 {
+		if i := slices.Index(c.anchors, h); i >= 0 {
+			c.anchors = slices.Delete(c.anchors, i, i+1)
+		}
+	}
+	return err
+}
+
+// sameAnchor reports whether a and b are the same anchor value. One that can't
+// be compared (a struct holding a slice) is never taken for another.
+func sameAnchor(a, b ReplayAnchor) bool {
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	return va.Type() == vb.Type() && va.Comparable() && vb.Comparable() && a == b
 }
 
 // writeMetaExtent writes one directory-metadata extent — a directory segment, or

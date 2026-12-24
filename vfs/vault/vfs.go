@@ -342,8 +342,15 @@ func openMain(path string, flags vfs.OpenFlags, blockSize, pageSize, segEntries 
 			// The container was opened read-only, and refuses every write.
 			return nil, busyErr(path, "is open read-only in this process")
 		}
+		// A replay anchor of this opener's is held to the same floor as the first's,
+		// and kept up to date by every durable commit while this handle is open,
+		// whoever makes it.
+		held, err := ct.joinAnchor(kc.anchor)
+		if err != nil {
+			return nil, err
+		}
 		ct.refs++
-		return &mainFile{c: ct}, nil
+		return &mainFile{c: ct, anchor: held}, nil
 	}
 
 	oflag := os.O_RDWR
@@ -367,7 +374,13 @@ func openMain(path string, flags vfs.OpenFlags, blockSize, pageSize, segEntries 
 	ct.refs = 1
 	ct.owner = kc.owner
 	containers.m[path] = ct
-	return &mainFile{c: ct}, nil
+	f := &mainFile{c: ct}
+	if kc.anchor != nil {
+		ct.mu.Lock()
+		f.anchor = ct.holdAnchor(kc.anchor)
+		ct.mu.Unlock()
+	}
+	return f, nil
 }
 
 // retain adds a reference to a shared container, which a matching release drops.
@@ -422,7 +435,7 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 		return nil, err
 	}
 
-	c := &container{back: back, blockSize: cfgBlockSize, pageSize: cfgPageSize, segEntries: cfgSegEntries, codec: codec, readOnly: readOnly, anchor: kc.anchor}
+	c := &container{back: back, blockSize: cfgBlockSize, pageSize: cfgPageSize, segEntries: cfgSegEntries, codec: codec, readOnly: readOnly}
 
 	// kc.ctx (an [Open] in progress) is checked between the steps that read an
 	// existing container; each step runs to completion once begun. An empty file's
@@ -492,18 +505,19 @@ func newContainerOver(back backing, readOnly bool, cfgBlockSize, cfgPageSize, cf
 	// Superblock A is always at offset 0; read it first to learn the on-disk
 	// block size, then read superblock B at that block size. The two copies are
 	// fixed-location once the block size is known, so ping-pong recovery does
-	// not depend on A being intact (for the common default-block-size case, B is
-	// found even when A is corrupt).
+	// not depend on A being intact: when it isn't, B is looked for at every block
+	// size a container can have (see findSuperblockB).
 	sbA, err := readSuperblockAt(back, 0)
 	if err != nil {
 		_ = back.Close()
 		return nil, err
 	}
-	bs := cfgBlockSize
+	var sbB []byte
 	if a, e := parseSuperblock(sbA); e == nil {
-		bs = uint64(a.blockSize)
+		sbB, err = readSuperblockAt(back, int64(a.blockSize))
+	} else {
+		sbB, err = findSuperblockB(back, cfgBlockSize, size)
 	}
-	sbB, err := readSuperblockAt(back, int64(bs))
 	if err != nil {
 		_ = back.Close()
 		return nil, err
@@ -696,6 +710,36 @@ func readSuperblockAt(back backing, off int64) ([]byte, error) {
 		return nil, fmt.Errorf("vault: read superblock: %w", err)
 	}
 	return buf, nil
+}
+
+// findSuperblockB reads superblock B of a container whose superblock A can't
+// say where B is: B sits at the container's block size, which the opener need not
+// know (the offline operations pass the default). It tries cfgBlockSize first,
+// then every other block size, and takes the first copy that parses, names that
+// block size, and fits the file. With none, it returns the bytes at cfgBlockSize,
+// for the caller to reject.
+func findSuperblockB(back backing, cfgBlockSize uint64, fileSize int64) ([]byte, error) {
+	fits := func(b []byte, bs uint64) bool {
+		s, err := parseSuperblock(b)
+		return err == nil && uint64(s.blockSize) == bs && s.validate(fileSize) == nil
+	}
+	first, err := readSuperblockAt(back, int64(cfgBlockSize))
+	if err != nil || fits(first, cfgBlockSize) {
+		return first, err
+	}
+	for bs := uint64(512); bs <= 65536; bs *= 2 { // see isPow2InRange
+		if bs == cfgBlockSize || int64(bs) >= fileSize {
+			continue
+		}
+		b, err := readSuperblockAt(back, int64(bs))
+		if err != nil {
+			return nil, err
+		}
+		if fits(b, bs) {
+			return b, nil
+		}
+	}
+	return first, nil
 }
 
 // fileBacking adapts *os.File to the backing interface.
