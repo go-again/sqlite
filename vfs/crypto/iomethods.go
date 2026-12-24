@@ -108,12 +108,17 @@ func xWriteTrampoline(tls *libc.TLS, pFile, buf uintptr, amt int32, off sqlite3.
 	return rc
 }
 
-// xTruncateTrampoline keeps files a whole number of cipher units,
-// rounding the size SQLite asks for up to the next unit boundary: a unit
-// cut short can no longer be decrypted, so the bytes of it that remain
-// would be lost.
+// xTruncateTrampoline keeps every file a whole number of cipher units:
+// a unit cut short could no longer be decrypted.
 //
-// SQLite truncates the WAL and the temporary files to sizes of its own
+// The rollback journals and super-journals keep their exact length,
+// encoded in their size on disk (see ExactLengthOnDisk and
+// truncateExact): SQLite finds a journal's super-journal name a fixed
+// distance before the end of the file, and truncates the journal to end
+// right after the name when it writes one.
+//
+// Every other size is rounded up to the next unit boundary. SQLite
+// truncates the WAL and the temporary files to sizes of its own
 // choosing (journal_size_limit, for one, makes the WAL end wherever the
 // limit or the last frame does), and reads them by their own headers,
 // frame counts and checksums, so it ignores the bytes past the size it
@@ -122,21 +127,16 @@ func xWriteTrampoline(tls *libc.TLS, pFile, buf uintptr, amt int32, off sqlite3.
 // smaller than [Options.PageSize]; then the last unit keeps a few stale
 // pages past the database's end, which SQLite does not read: it takes
 // the page count from the header.
-//
-// The rollback journal is the exception, truncated exactly as asked.
-// SQLite looks for a journal's super-journal name a fixed distance
-// before the end of the file, and truncates the journal to end right
-// after the name when it writes one, so a rounded size would hide the
-// name, and crash recovery would roll back a transaction across
-// attached databases that had committed. Cut short, the journal's last
-// unit cannot be decrypted; see readSpan for how reads treat it.
 func xTruncateTrampoline(tls *libc.TLS, pFile uintptr, size sqlite3.Tsqlite3_int64) int32 {
 	fs := fsForFile(pFile)
 	if fs == nil {
 		return sqlite3.SQLITE_INTERNAL
 	}
 	pst := fs.perFileStateOf(pFile)
-	if unit := sqlite3.Tsqlite3_int64(pst.unit); size%unit != 0 && pst.fileKind != FileKindMainJournal {
+	if exactLength(pst.fileKind) {
+		return truncateExact(tls, pFile, int64(size), fs, pst)
+	}
+	if unit := sqlite3.Tsqlite3_int64(pst.unit); size%unit != 0 {
 		size += unit - size%unit
 	}
 	return cabi.CallXTruncate(tls, defaultMethodsFor(pFile).FxTruncate, pFile, size)
@@ -153,8 +153,23 @@ func xSyncTrampoline(tls *libc.TLS, pFile uintptr, flags int32) int32 {
 	return rc
 }
 
+// xFileSizeTrampoline reports an exact-length file's content length (see
+// ExactLengthOnDisk), and any other file's size on disk.
 func xFileSizeTrampoline(tls *libc.TLS, pFile, pSize uintptr) int32 {
-	return cabi.CallXFileSize(tls, defaultMethodsFor(pFile).FxFileSize, pFile, pSize)
+	fs := fsForFile(pFile)
+	if fs == nil {
+		return sqlite3.SQLITE_INTERNAL
+	}
+	pst := fs.perFileStateOf(pFile)
+	if !exactLength(pst.fileKind) {
+		return cabi.CallXFileSize(tls, defaultMethodsFor(pFile).FxFileSize, pFile, pSize)
+	}
+	disk, rc := diskSize(tls, pFile)
+	if rc != sqlite3.SQLITE_OK {
+		return rc
+	}
+	*(*int64)(unsafe.Pointer(pSize)) = ExactLengthFromDisk(disk, int64(pst.unit))
+	return sqlite3.SQLITE_OK
 }
 
 func xLockTrampoline(tls *libc.TLS, pFile uintptr, level int32) int32 {
@@ -182,14 +197,19 @@ func xSectorSizeTrampoline(tls *libc.TLS, pFile uintptr) int32 {
 }
 
 // xDeviceCharacteristicsTrampoline clears SQLITE_IOCAP_POWERSAFE_OVERWRITE
-// and passes every other flag through. A write that starts or ends inside
-// a cipher unit rewrites the whole unit, bytes SQLite did not ask to
-// write included, so a crash can damage them: the promise powersafe
-// overwrite makes does not hold. Without it SQLite pads each synced WAL
-// commit to a sector boundary, so the next frame never shares a unit
-// with a synced one.
+// and SQLITE_IOCAP_SAFE_APPEND, and passes every other flag through. A write
+// that starts or ends inside a cipher unit rewrites the whole unit, bytes
+// SQLite did not ask to write included, so a crash can damage them:
+//   - Powersafe overwrite promises that it cannot. Without it SQLite pads
+//     each synced WAL commit to a sector boundary, so the next frame never
+//     shares a unit with a synced one.
+//   - Safe append lets SQLite append journal records right after synced
+//     ones, in the unit that holds them. Without it SQLite starts a new
+//     journal header, at a sector boundary, after each sync.
+//
+// The call goes through CallXSectorSize, which has the same C signature.
 func xDeviceCharacteristicsTrampoline(tls *libc.TLS, pFile uintptr) int32 {
-	return cabi.CallXSectorSize(tls, defaultMethodsFor(pFile).FxDeviceCharacteristics, pFile) &^ sqlite3.SQLITE_IOCAP_POWERSAFE_OVERWRITE
+	return cabi.CallXSectorSize(tls, defaultMethodsFor(pFile).FxDeviceCharacteristics, pFile) &^ (sqlite3.SQLITE_IOCAP_POWERSAFE_OVERWRITE | sqlite3.SQLITE_IOCAP_SAFE_APPEND)
 }
 
 // xShm* trampolines forward 1:1 to the wrapped VFS. The WAL
@@ -222,28 +242,22 @@ func xShmUnmapTrampoline(tls *libc.TLS, pFile uintptr, deleteFlag int32) int32 {
 // --- Unit-level encryption helpers ---
 
 // readSpan reads the unit-aligned span starting at offset start into
-// span and decrypts it in place. It returns the file's size when the
-// read came up short (the span's end otherwise), with SQLITE_OK or
-// SQLITE_IOERR_SHORT_READ, or another error code. rmw says the caller
-// is a write that will overwrite what it reads.
+// span and decrypts it in place, for a file that is not exact-length
+// (exact-length files go through readUnits). It returns the file's size
+// when the read came up short (the span's end otherwise), with SQLITE_OK
+// or SQLITE_IOERR_SHORT_READ, or another error code.
 //
 // Past the end of the file, span is zeros, as SQLite expects of a short
-// read. A unit the end of the file cuts short cannot be decrypted, and
-// its bytes are never handed on as data:
-//   - In the main database (which this VFS keeps a whole number of
-//     units long) it is damage, and fails the read with
-//     SQLITE_IOERR_DATA.
-//   - In the rollback journal, which SQLite truncates to sizes of its
-//     own (see xTruncateTrampoline), a read of it fails the same way,
-//     so that crash recovery stops rather than miss a super-journal
-//     name; a write that overwrites it reads it as zeros.
-//   - In the other files it can only be a write torn by a crash, and it
-//     reads as zeros, which SQLite's frame and record checksums reject
-//     like any torn tail, so the database still opens.
-//
-// A cut unit that is all zeros is a hole, and reads as zeros in every
-// file.
-func readSpan(tls *libc.TLS, pFile uintptr, fs *FS, pst *perFileState, span []byte, start int64, rmw bool) (eof int64, rc int32) {
+// read. This VFS keeps these files a whole number of units long (see
+// xTruncateTrampoline), so a unit the end of the file cuts short is
+// damage: a write torn by a crash, or a truncation by something else.
+// It cannot be decrypted, and its bytes are never handed on as data. In
+// the main database it fails the read with SQLITE_IOERR_DATA. In the
+// WAL and the temporary files it reads as zeros, which SQLite's frame
+// and record checksums reject like any torn tail, so a crash cannot
+// leave a database that will not open. A cut unit that is all zeros is
+// a hole, and reads as zeros in every file.
+func readSpan(tls *libc.TLS, pFile uintptr, fs *FS, pst *perFileState, span []byte, start int64) (eof int64, rc int32) {
 	methods := defaultMethodsFor(pFile)
 	unit := int64(pst.unit)
 	end := start + int64(len(span))
@@ -257,18 +271,15 @@ func readSpan(tls *libc.TLS, pFile uintptr, fs *FS, pst *perFileState, span []by
 		return 0, rc
 	}
 
-	// The size goes through C-visible memory, not a Go variable, whose
-	// stack could move while the wrapped VFS writes to it.
-	pSize := tls.Alloc(8)
-	defer tls.Free(8)
-	if rc := cabi.CallXFileSize(tls, methods.FxFileSize, pFile, pSize); rc != sqlite3.SQLITE_OK {
+	disk, rc := diskSize(tls, pFile)
+	if rc != sqlite3.SQLITE_OK {
 		return 0, rc
 	}
-	eof = min(max(*(*int64)(unsafe.Pointer(pSize)), start), end)
+	eof = min(max(disk, start), end)
 	whole := (eof - start) / unit * unit
 	decryptSpan(fs.cipher, span[:whole], start, unit, pst.fileKind)
 	if cut := span[whole:min(whole+unit, int64(len(span)))]; start+whole < eof && !allZero(cut) {
-		if pst.fileKind == FileKindMainDB || pst.fileKind == FileKindMainJournal && !rmw {
+		if pst.fileKind == FileKindMainDB {
 			return 0, sqlite3.SQLITE_IOERR_DATA
 		}
 	}
@@ -283,6 +294,9 @@ func readSpan(tls *libc.TLS, pFile uintptr, fs *FS, pst *perFileState, span []by
 // contract SQLite relies on to tell, say, that a database is fresh.
 func readEncrypted(tls *libc.TLS, pFile, buf uintptr, amt int32, off sqlite3.Tsqlite3_int64, fs *FS) int32 {
 	pst := fs.perFileStateOf(pFile)
+	if exactLength(pst.fileKind) {
+		return readExact(tls, pFile, buf, amt, off, fs, pst)
+	}
 	unit := int64(pst.unit)
 	start := int64(off) / unit * unit
 	end := (int64(off) + int64(amt) + unit - 1) / unit * unit
@@ -290,7 +304,7 @@ func readEncrypted(tls *libc.TLS, pFile, buf uintptr, amt int32, off sqlite3.Tsq
 	bp := getScratch(end - start)
 	defer putScratch(bp)
 	scratch := *bp
-	eof, rc := readSpan(tls, pFile, fs, pst, scratch, start, false)
+	eof, rc := readSpan(tls, pFile, fs, pst, scratch, start)
 	if rc != sqlite3.SQLITE_OK && rc != sqlite3.SQLITE_IOERR_SHORT_READ {
 		return rc
 	}
@@ -314,6 +328,9 @@ func readEncrypted(tls *libc.TLS, pFile, buf uintptr, amt int32, off sqlite3.Tsq
 // units, take the read-modify-write path at their edges.
 func writeEncrypted(tls *libc.TLS, pFile, buf uintptr, amt int32, off sqlite3.Tsqlite3_int64, fs *FS) int32 {
 	pst := fs.perFileStateOf(pFile)
+	if exactLength(pst.fileKind) {
+		return writeExact(tls, pFile, buf, amt, off, fs, pst)
+	}
 	unit := int64(pst.unit)
 	start := int64(off) / unit * unit
 	end := (int64(off) + int64(amt) + unit - 1) / unit * unit
@@ -325,7 +342,7 @@ func writeEncrypted(tls *libc.TLS, pFile, buf uintptr, amt int32, off sqlite3.Ts
 	if int64(off) != start || int64(amt) != end-start {
 		// A short read leaves the units past the end of the file zeroed,
 		// which is right for a first write to them.
-		if _, rc := readSpan(tls, pFile, fs, pst, scratch, start, true); rc != sqlite3.SQLITE_OK && rc != sqlite3.SQLITE_IOERR_SHORT_READ {
+		if _, rc := readSpan(tls, pFile, fs, pst, scratch, start); rc != sqlite3.SQLITE_OK && rc != sqlite3.SQLITE_IOERR_SHORT_READ {
 			return rc
 		}
 	}

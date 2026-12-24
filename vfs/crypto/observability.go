@@ -65,8 +65,6 @@ func FileKindName(kind byte) string {
 		return "sub_journal"
 	case FileKindTransientDB:
 		return "transient_db"
-	case FileKindSuperJournal:
-		return "super_journal"
 	case FileKindOther:
 		return "other"
 	default:

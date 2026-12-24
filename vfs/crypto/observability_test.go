@@ -161,13 +161,12 @@ func TestFileKindName_Table(t *testing.T) {
 		{5, "temp_journal"},
 		{6, "sub_journal"},
 		{7, "transient_db"},
-		{8, "super_journal"},
-		{9, "other"},
+		{8, "other"},
 		// Unrecognized values get a kind_N label so a future format
 		// break that adds a new kind still logs distinctly. 0 is
 		// reserved: no file has it.
 		{0, "kind_0"},
-		{10, "kind_10"},
+		{9, "kind_9"},
 		{100, "kind_100"},
 		{255, "kind_255"},
 	}

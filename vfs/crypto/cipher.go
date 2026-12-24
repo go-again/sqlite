@@ -29,16 +29,15 @@ import (
 //	    if kind == crypto.FileKindWAL { ... }
 //	}
 const (
-	_                    byte = iota // 0 reserved
-	FileKindMainDB                   // 1
-	FileKindMainJournal              // 2
-	FileKindWAL                      // 3
-	FileKindTempDB                   // 4
-	FileKindTempJournal              // 5
-	FileKindSubJournal               // 6
-	FileKindTransientDB              // 7: an ephemeral b-tree spilled by a query (DISTINCT, IN (subquery), …)
-	FileKindSuperJournal             // 8: the super-journal of a transaction across attached databases
-	FileKindOther                    // 9: a file opened with none of SQLite's type flags
+	_                   byte = iota // 0 reserved
+	FileKindMainDB                  // 1
+	FileKindMainJournal             // 2
+	FileKindWAL                     // 3
+	FileKindTempDB                  // 4
+	FileKindTempJournal             // 5
+	FileKindSubJournal              // 6
+	FileKindTransientDB             // 7: an ephemeral b-tree spilled by a query (DISTINCT, IN (subquery), …)
+	FileKindOther                   // 8: a file opened with none of SQLite's type flags
 )
 
 // PageCipher is a length-preserving, tweakable encrypt/decrypt primitive. This

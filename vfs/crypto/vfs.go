@@ -149,6 +149,11 @@ func xOpenTrampoline(tls *libc.TLS, pVfs, zName, pFile uintptr, flags int32, pOu
 // opened with none of SQLite's type flags gets FileKindOther, so
 // nothing reaches the layer below in plaintext.
 //
+// A super-journal shares FileKindMainJournal with the rollback journals:
+// SQLite opens a rollback journal with SQLITE_OPEN_SUPER_JOURNAL too,
+// when crash recovery checks whether a database's journal still names a
+// super-journal (pager_delsuper), so the two kinds must decrypt alike.
+//
 // The -shm companion of a WAL database is not opened here: SQLite
 // reaches it through xShmMap (a separate VFS path), never xRead/xWrite.
 // The shm region stores the WAL index — file offsets and frame
@@ -158,7 +163,7 @@ func fileKindFor(flags int32) byte {
 	switch {
 	case flags&sqlite3.SQLITE_OPEN_MAIN_DB != 0:
 		return FileKindMainDB
-	case flags&sqlite3.SQLITE_OPEN_MAIN_JOURNAL != 0:
+	case flags&(sqlite3.SQLITE_OPEN_MAIN_JOURNAL|sqlite3.SQLITE_OPEN_SUPER_JOURNAL) != 0:
 		return FileKindMainJournal
 	case flags&sqlite3.SQLITE_OPEN_WAL != 0:
 		return FileKindWAL
@@ -170,8 +175,6 @@ func fileKindFor(flags int32) byte {
 		return FileKindSubJournal
 	case flags&sqlite3.SQLITE_OPEN_TRANSIENT_DB != 0:
 		return FileKindTransientDB
-	case flags&sqlite3.SQLITE_OPEN_SUPER_JOURNAL != 0:
-		return FileKindSuperJournal
 	default:
 		return FileKindOther
 	}

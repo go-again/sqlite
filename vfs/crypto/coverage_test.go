@@ -139,10 +139,9 @@ func TestSuperJournalEncrypted(t *testing.T) {
 // TestSuperJournalCrashNotSilent: a crash after a transaction across attached
 // databases commits (SQLite deletes the super-journal) but before the
 // databases' journals are cleaned up. Recovery reads each journal's
-// super-journal name from a fixed distance before its end; it must not miss
-// it and roll the committed transaction back without a word. (This VFS cannot
-// decrypt a journal cut mid-unit, so recovery fails loudly instead; see
-// xTruncateTrampoline.)
+// super-journal name from a fixed distance before its end; it must find it,
+// see the super-journal is gone, and keep the committed transaction, not roll
+// it back. (TestCrashAtEveryPoint covers every other crash point.)
 func TestSuperJournalCrashNotSilent(t *testing.T) {
 	snoop := newSnoopVFS()
 	var crashed map[string][]byte
@@ -182,11 +181,12 @@ func TestSuperJournalCrashNotSilent(t *testing.T) {
 	after := newSnoopVFSFrom(crashed)
 	db2 := openOver(t, crypto.Options{Key: key}, after.registerAs(t, "snoop-after-"+t.Name()), "main.db", "")
 	var n int
-	err = db2.QueryRow(`SELECT count(*) FROM main.a`).Scan(&n)
-	if err == nil && n != 1 {
-		t.Fatalf("recovery silently rolled back a committed transaction: count = %d, want 1", n)
+	if err := db2.QueryRow(`SELECT count(*) FROM main.a`).Scan(&n); err != nil {
+		t.Fatalf("recovery: %v", err)
 	}
-	t.Logf("recovery: count %d, err %v", n, err)
+	if n != 1 {
+		t.Fatalf("recovery rolled back a committed transaction: count = %d, want 1", n)
+	}
 }
 
 // TestNoShmOverVFSWithoutShm: crypto over a VFS whose files have no shared

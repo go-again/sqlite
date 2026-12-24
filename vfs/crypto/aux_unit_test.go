@@ -19,7 +19,6 @@ func TestCryptUnitFor(t *testing.T) {
 		{FileKindTempDB, auxCryptUnit},
 		{FileKindTransientDB, auxCryptUnit},
 		{FileKindMainJournal, auxCryptUnit},
-		{FileKindSuperJournal, auxCryptUnit},
 		{FileKindWAL, auxCryptUnit},
 		{FileKindTempJournal, auxCryptUnit},
 		{FileKindSubJournal, auxCryptUnit},

@@ -11,21 +11,27 @@
 // land on a page boundary, or whose page size need not be the main
 // database's — at a small fixed unit, so misaligned writes don't force
 // a read-modify-write of a whole page (a several-fold speedup on large
-// sequential writes in WAL mode). Every file but the rollback journal
-// is kept a whole number of units long: a truncation that would cut a
-// unit short is rounded up. The WAL `-shm` index stays plaintext —
-// it's an in-process memory-mapped region (not user data), and the WAL
-// path consults it via xShmMap rather than xRead/xWrite. Set PageSize
-// to the database's `PRAGMA page_size` (default 4096); see
-// [Options.PageSize].
+// sequential writes in WAL mode). Units are always encrypted whole. A
+// truncation that would cut one short is rounded up, except in the
+// rollback journals and super-journals, whose exact length SQLite
+// reads: those carry it in their size on disk, every unit whole plus
+// as many bytes of padding as the last unit holds (see
+// [ExactLengthOnDisk]), so a journal is up to one unit longer on disk
+// than its content, and recovers after a crash at any point. The WAL
+// `-shm` index stays plaintext — it's an in-process memory-mapped
+// region (not user data), and the WAL path consults it via xShmMap
+// rather than xRead/xWrite. Set PageSize to the database's
+// `PRAGMA page_size` (default 4096); see [Options.PageSize].
 //
 // Because a write that does not cover whole units rewrites the units it
-// touches, the VFS does not advertise SQLITE_IOCAP_POWERSAFE_OVERWRITE
-// (every other device flag of the wrapped VFS passes through), and it
-// reports a sector size of at least one unit. SQLite therefore pads each
-// synced WAL commit to a sector boundary, so a later frame never shares
-// a unit with a synced one: up to one sector of extra WAL per commit
-// made with synchronous=FULL or EXTRA.
+// touches, the VFS does not advertise SQLITE_IOCAP_POWERSAFE_OVERWRITE or
+// SQLITE_IOCAP_SAFE_APPEND (every other device flag of the wrapped VFS
+// passes through), and it reports a sector size of at least one unit.
+// SQLite therefore pads each synced WAL commit to a sector boundary, so a
+// later frame never shares a unit with a synced one: up to one sector of
+// extra WAL per commit made with synchronous=FULL or EXTRA. Likewise it
+// starts a new rollback-journal header at a sector boundary after each
+// sync, rather than appending records into the unit synced ones are in.
 //
 // Cipher choice: Adiantum (default, 32-byte key, length-preserving
 // wide-block construction from lukechampine.com/adiantum) or
