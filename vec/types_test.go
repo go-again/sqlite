@@ -18,8 +18,9 @@ func TestParseMetric(t *testing.T) {
 		{"L2", vec.L2, false},
 		{"cosine", vec.Cosine, false},
 		{"COSINE", vec.Cosine, false},
-		{"dot", vec.Dot, false},
-		{"l1", vec.Dot, false},
+		{"l1", vec.L1, false},
+		{"L1", vec.L1, false},
+		{"dot", 0, true},
 		{"unknown", 0, true},
 		{"manhattan", 0, true},
 	} {
@@ -41,7 +42,7 @@ func TestParseMetric(t *testing.T) {
 }
 
 func TestParseMetric_KeywordRoundTrip(t *testing.T) {
-	for _, m := range []vec.Metric{vec.L2, vec.Cosine, vec.Dot} {
+	for _, m := range []vec.Metric{vec.L2, vec.Cosine, vec.L1, vec.Hamming} {
 		kw := m.Keyword()
 		round, err := vec.ParseMetric(kw)
 		if err != nil {

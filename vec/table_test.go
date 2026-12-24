@@ -127,19 +127,18 @@ func TestTyped_CosineMetric(t *testing.T) {
 	}
 }
 
-// TestTyped_DotMetric exercises the Dot metric path (mapped to sqlite-vec's
-// inner-product metric). We can't assert specific distance values because
-// sqlite-vec's IP metric is implementation-specific, but we can assert:
+// TestTyped_L1Metric exercises the L1 metric path (sqlite-vec's
+// distance_metric=l1). It asserts:
 //  1. Create + BatchInsert + KNN succeed.
 //  2. The result set has every input row (k = N).
 //  3. Distances are non-decreasing across the result list.
 //
-// That's enough to catch regressions where the "ip" keyword stops being
+// That's enough to catch regressions where the "l1" keyword stops being
 // honored or KNN ordering breaks.
-func TestTyped_DotMetric(t *testing.T) {
+func TestTyped_L1Metric(t *testing.T) {
 	db := openDB(t)
 	ctx := context.Background()
-	tbl, err := vec.Create(ctx, db, "docs", 8, vec.Options{Metric: vec.Dot})
+	tbl, err := vec.Create(ctx, db, "docs", 8, vec.Options{Metric: vec.L1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +154,7 @@ func TestTyped_DotMetric(t *testing.T) {
 	}
 	for i := 1; i < len(matches); i++ {
 		if matches[i].Distance < matches[i-1].Distance {
-			t.Errorf("Dot metric distances not monotonic at [%d]: %+v", i, matches)
+			t.Errorf("L1 metric distances not monotonic at [%d]: %+v", i, matches)
 		}
 	}
 }

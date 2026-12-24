@@ -6,8 +6,8 @@ import (
 )
 
 // Metric identifies the distance function sqlite-vec uses when comparing
-// vectors. The three sqlite-vec-supported metrics are L1, L2, and Cosine;
-// see https://alexgarcia.xyz/sqlite-vec/api-reference.html for the
+// vectors: L2, Cosine and L1 for float and int8 columns, and Hamming for bit
+// columns. See https://alexgarcia.xyz/sqlite-vec/api-reference.html for the
 // authoritative list.
 type Metric int
 
@@ -18,11 +18,11 @@ const (
 	L2 Metric = iota
 	// Cosine selects cosine distance. Range [0, 2]; smaller is more similar.
 	Cosine
-	// Dot maps to sqlite-vec's L1 (Manhattan / taxicab) distance — the name
-	// is kept for plan/historical compatibility but the metric is L1.
-	// Smaller is more similar. Callers wanting a true inner-product score
-	// can compute it client-side from the raw vectors.
-	Dot
+	// L1 selects Manhattan (taxicab) distance, the sum of absolute
+	// differences. Smaller is more similar. sqlite-vec has no inner-product
+	// metric; callers wanting a dot-product score can compute it client-side
+	// from the raw vectors.
+	L1
 	// Hamming is the bit-vector distance: the number of differing bits. It is
 	// the only metric sqlite-vec supports for bit[N] columns (the [Bit]
 	// encoding), where it is the implicit default.
@@ -38,8 +38,8 @@ func (m Metric) String() string {
 		return "L2"
 	case Cosine:
 		return "Cosine"
-	case Dot:
-		return "Dot(L1)"
+	case L1:
+		return "L1"
 	case Hamming:
 		return "Hamming"
 	}
@@ -47,13 +47,13 @@ func (m Metric) String() string {
 }
 
 // Keyword returns the sqlite-vec vec0() constructor keyword for this
-// metric: "l2", "cosine", "l1" (for the Dot alias), or "hamming". Use this
+// metric: "l2", "cosine", "l1", or "hamming". Use this
 // when building CREATE VIRTUAL TABLE statements outside vec.Create.
 func (m Metric) Keyword() string {
 	switch m {
 	case Cosine:
 		return "cosine"
-	case Dot:
+	case L1:
 		return "l1"
 	case Hamming:
 		return "hamming"
@@ -63,7 +63,7 @@ func (m Metric) Keyword() string {
 }
 
 // ParseMetric maps a case-insensitive keyword to a Metric. Recognized
-// values: "l2" (default), "cosine", "dot", "l1", "hamming". Useful when
+// values: "l2" (default), "cosine", "l1", "hamming". Useful when
 // reading metric names from tags, configs, or user input.
 func ParseMetric(s string) (Metric, error) {
 	switch strings.ToLower(s) {
@@ -71,12 +71,12 @@ func ParseMetric(s string) (Metric, error) {
 		return L2, nil
 	case "cosine":
 		return Cosine, nil
-	case "dot", "l1":
-		return Dot, nil
+	case "l1":
+		return L1, nil
 	case "hamming":
 		return Hamming, nil
 	}
-	return 0, fmt.Errorf("vec: unknown metric %q (want l2 | cosine | dot | hamming)", s)
+	return 0, fmt.Errorf("vec: unknown metric %q (want l2 | cosine | l1 | hamming)", s)
 }
 
 // Encoding chooses how this package serializes []float32 vectors when sending

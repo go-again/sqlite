@@ -54,20 +54,17 @@ func TestCosineDistance(t *testing.T) {
 	}
 }
 
-// TestDotDistance asserts the helper returns a finite number for a known
-// pair. We don't pin a specific numeric value because sqlite-vec's
-// vec_distance_l1 (which Dot is aliased to in our API) has a well-defined
-// L1 formula but the exact result depends on version.
-func TestDotDistance(t *testing.T) {
+// TestL1Distance pins the L1 helper to the sum of absolute differences.
+func TestL1Distance(t *testing.T) {
 	db := openDB(t)
 	ctx := context.Background()
-	d, err := vec.DotDistance(ctx, db, []float32{1, 2, 3}, []float32{4, 5, 6})
+	d, err := vec.L1Distance(ctx, db, []float32{1, 2, 3}, []float32{4, 5, 6})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// L1 distance for these = |1-4|+|2-5|+|3-6| = 9.
 	if math.Abs(d-9.0) > 1e-6 {
-		t.Errorf("DotDistance (L1)([1,2,3],[4,5,6])=%f, want 9.0", d)
+		t.Errorf("L1Distance([1,2,3],[4,5,6])=%f, want 9.0", d)
 	}
 }
 

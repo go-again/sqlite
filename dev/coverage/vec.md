@@ -32,7 +32,7 @@ The core construct. `CREATE VIRTUAL TABLE name USING vec0(...)`.
 | `embedding float[N]` (fixed dim float32 column) | ✓ typed | `TestTyped_CreateInsertKNN_JSON`, `TestRaw_SqliteVecSample` | `vec.Create(ctx, db, name, dim, opts)`. |
 | `embedding bit[N]` (bit-packed vector) | ✓ typed | `TestTyped_BitEncoding` | `vec.Options{Encoding: vec.Bit}`; quantized via `vec_quantize_binary` at the SQL layer, ranks by Hamming (forced). |
 | `embedding int8[N]` (int8-packed vector) | ✓ typed | `TestTyped_Int8Encoding` | `vec.Options{Encoding: vec.Int8}`; quantized via `vec_quantize_int8(?, 'unit')` (assumes [-1, 1] range). 4× smaller than float32. |
-| `distance=l1` | ✓ typed | `TestTyped_DotMetric` | Exposed as `vec.Dot` metric (legacy name; semantically L1). |
+| `distance=l1` | ✓ typed | `TestTyped_L1Metric` | Exposed as the `vec.L1` metric. |
 | `distance=l2` (default) | ✓ typed | `TestTyped_CreateInsertKNN_JSON` | Exposed as `vec.L2`. |
 | `distance=cosine` | ✓ typed | `TestTyped_CosineMetric` | Exposed as `vec.Cosine`. |
 | `bit[N]` Hamming | ✓ typed | `TestTyped_BitEncoding` | Exposed as `vec.Hamming`; implicit for bit columns (no `distance=` clause emitted). |
@@ -89,7 +89,7 @@ sqlite-vec exposes a set of scalar SQL functions. These work via raw SQL through
 |---|---|---|
 | `vec_distance_l2(a, b)` | ✓ typed | `TestL2Distance` (wrapped as Go `L2Distance(ctx, db, a, b)`; Euclidean, not squared) |
 | `vec_distance_cosine(a, b)` | ✓ typed | `TestCosineDistance` (wrapped as Go `CosineDistance`) |
-| `vec_distance_l1(a, b)` | ✓ typed | `TestDotDistance` (wrapped as Go `DotDistance`; L1, not a dot product) |
+| `vec_distance_l1(a, b)` | ✓ typed | `TestL1Distance` (wrapped as Go `L1Distance`) |
 | `vec_f32(?)` (binary→float32 vec constructor) | ✓ typed | covered transitively by `TestTyped_BinaryEncoding` |
 | `vec_length(v)` | ✓ raw | `TestRaw_VecLength` | Element count of a json vector. |
 | `vec_normalize(v)` | ✓ raw | `TestRaw_VecNormalize` | L2-normalized output; asserted against (3,4)→(0.6,0.8). |

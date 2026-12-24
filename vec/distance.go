@@ -24,10 +24,10 @@ func CosineDistance(ctx context.Context, db *sql.DB, a, b []float32) (float64, e
 	return distance(ctx, db, "vec_distance_cosine", a, b)
 }
 
-// DotDistance returns the L1 (Manhattan) distance, the sum of absolute
-// differences, via sqlite-vec's vec_distance_l1. It is not a dot product: it
-// pairs with the [Dot] metric, which also ranks by L1.
-func DotDistance(ctx context.Context, db *sql.DB, a, b []float32) (float64, error) {
+// L1Distance returns the L1 (Manhattan) distance, the sum of absolute
+// differences, via sqlite-vec's vec_distance_l1. It pairs with the [L1]
+// metric.
+func L1Distance(ctx context.Context, db *sql.DB, a, b []float32) (float64, error) {
 	return distance(ctx, db, "vec_distance_l1", a, b)
 }
 
