@@ -452,6 +452,12 @@ type collation struct {
 // - if A<B, then B>A
 // - if A<B and B<C, then A<C.
 //
+// A panic in impl is recovered, since a collation has no way to report an
+// error: the two strings then compare equal, and the statement goes on. An
+// index that uses the collation can then be left out of order, which
+// PRAGMA integrity_check reports and REINDEX repairs. Write a collation that
+// cannot panic.
+//
 // The new collation will be available to all new connections opened after
 // executing RegisterCollationUtf8.
 func RegisterCollationUtf8(
@@ -1060,6 +1066,7 @@ func makeAggregate(tls *libc.TLS, ctx uintptr) (AggregateFunction, bool, uintptr
 func cFuncPointer[T any](f T) uintptr { return cabi.FuncPointer(f) }
 
 func funcTrampoline(tls *libc.TLS, ctx uintptr, argc int32, argv uintptr) {
+	defer recoverResultPanic(tls, ctx, "function", nil)
 	id := sqlite3.Xsqlite3_user_data(tls, ctx)
 	xFuncs.mu.RLock()
 	entry := xFuncs.m[id]
@@ -1109,6 +1116,7 @@ func sqlite3AllocCString(tls *libc.TLS, s string) uintptr {
 }
 
 func stepTrampoline(tls *libc.TLS, ctx uintptr, argc int32, argv uintptr) {
+	defer recoverResultPanic(tls, ctx, "aggregate step", nil)
 	impl, volatile, _ := makeAggregate(tls, ctx)
 	if impl == nil {
 		return
@@ -1124,6 +1132,7 @@ func stepTrampoline(tls *libc.TLS, ctx uintptr, argc int32, argv uintptr) {
 }
 
 func inverseTrampoline(tls *libc.TLS, ctx uintptr, argc int32, argv uintptr) {
+	defer recoverResultPanic(tls, ctx, "window inverse", nil)
 	impl, volatile, _ := makeAggregate(tls, ctx)
 	if impl == nil {
 		return
@@ -1139,6 +1148,7 @@ func inverseTrampoline(tls *libc.TLS, ctx uintptr, argc int32, argv uintptr) {
 }
 
 func valueTrampoline(tls *libc.TLS, ctx uintptr) {
+	defer recoverResultPanic(tls, ctx, "window value", nil)
 	impl, _, _ := makeAggregate(tls, ctx)
 	if impl == nil {
 		return
@@ -1157,10 +1167,19 @@ func valueTrampoline(tls *libc.TLS, ctx uintptr) {
 }
 
 func finalTrampoline(tls *libc.TLS, ctx uintptr) {
+	defer recoverResultPanic(tls, ctx, "aggregate final", nil)
 	impl, _, id := makeAggregate(tls, ctx)
 	if impl == nil {
 		return
 	}
+	// Release the aggregate's state even when WindowValue or Final panics.
+	// Deferred calls run last-in first-out: this runs, then the recover.
+	defer func() {
+		xAggregateContext.mu.Lock()
+		defer xAggregateContext.mu.Unlock()
+		delete(xAggregateContext.m, id)
+		xAggregateContext.ids.reclaim(id)
+	}()
 
 	setErrorResult := errorResultFunction(tls, ctx)
 	fc := &FunctionContext{tls: tls, ctx: ctx}
@@ -1173,14 +1192,19 @@ func finalTrampoline(tls *libc.TLS, ctx uintptr) {
 		fc.applyResultSubtype()
 	}
 	impl.Final(&FunctionContext{tls: tls, ctx: ctx})
-
-	xAggregateContext.mu.Lock()
-	defer xAggregateContext.mu.Unlock()
-	delete(xAggregateContext.m, id)
-	xAggregateContext.ids.reclaim(id)
 }
 
-func collationTrampoline(tls *libc.TLS, pApp uintptr, nLeft int32, zLeft uintptr, nRight int32, zRight uintptr) int32 {
+func collationTrampoline(tls *libc.TLS, pApp uintptr, nLeft int32, zLeft uintptr, nRight int32, zRight uintptr) (cmp int32) {
+	// A collation has no error channel. A panic in it must not unwind into
+	// SQLite, so it is recovered and the two strings compare equal. The
+	// statement goes on: SQLite gives a collation no way to fail it, and
+	// checks an interrupt only between loop steps, after a one-row write
+	// has placed its index entry. See RegisterCollationUtf8.
+	defer func() {
+		if recover() != nil {
+			cmp = 0
+		}
+	}()
 	xCollations.mu.RLock()
 	xCollation := xCollations.m[pApp]
 	xCollations.mu.RUnlock()

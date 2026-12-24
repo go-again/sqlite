@@ -67,7 +67,10 @@ func (c *Conn) RegisterAggregator(name string, impl any, pure bool) error {
 
 // RegisterCollation registers a Go comparator as a named SQLite collation for
 // this connection only. The comparator must obey the standard sort contract:
-// negative if a < b, zero if a == b, positive if a > b.
+// negative if a < b, zero if a == b, positive if a > b. A panic in cmp is
+// recovered, as described on [RegisterCollationUtf8]: the two strings compare
+// equal, and an index that uses the collation can be left out of order until
+// REINDEX.
 //
 // Mattn-compatibility API equivalent to SQLiteConn.RegisterCollation.
 func (c *Conn) RegisterCollation(name string, cmp func(a, b string) int) error {
