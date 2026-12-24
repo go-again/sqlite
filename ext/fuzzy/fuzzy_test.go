@@ -124,3 +124,27 @@ func TestFuzzy_Soundex(t *testing.T) {
 }
 
 var _ func(*sqlite.Conn) error = fuzzy.Register
+
+// A NULL argument returns NULL, as SQLite's own scalars do;
+// levenshtein(NULL, 'abc') used to be 3.
+func TestFuzzy_NullInNullOut(t *testing.T) {
+	ctx, db := openDB(t)
+	for _, q := range []string{
+		`SELECT levenshtein(NULL, 'abc')`,
+		`SELECT damerau_levenshtein('abc', NULL)`,
+		`SELECT hamming(NULL, 'abc')`,
+		`SELECT jaro(NULL, 'abc')`,
+		`SELECT jaro_winkler('abc', NULL)`,
+		`SELECT soundex(NULL)`,
+		`SELECT caverphone(NULL)`,
+	} {
+		var got any
+		if err := db.QueryRowContext(ctx, q).Scan(&got); err != nil {
+			t.Errorf("%s: %v", q, err)
+			continue
+		}
+		if got != nil {
+			t.Errorf("%s = %v, want NULL", q, got)
+		}
+	}
+}

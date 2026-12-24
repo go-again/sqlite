@@ -238,3 +238,30 @@ func TestRegexp_UnmatchedGroupAndNegativeSubexpr(t *testing.T) {
 		t.Errorf("huge subexpr = %q, want no match", sub.String)
 	}
 }
+
+// A NULL argument returns NULL, as SQLite's own scalars do; x REGEXP NULL
+// used to match everything against the empty pattern.
+func TestRegexp_NullInNullOut(t *testing.T) {
+	_, sc := openDB(t)
+	ctx := context.Background()
+	for _, q := range []string{
+		`SELECT 'abc' REGEXP NULL`,
+		`SELECT NULL REGEXP 'a'`,
+		`SELECT regexp_like(NULL, 'a')`,
+		`SELECT regexp_count('a', NULL)`,
+		`SELECT regexp_count('a', 'a', NULL)`,
+		`SELECT regexp_instr(NULL, 'a')`,
+		`SELECT regexp_substr('a', 'a', 1, NULL)`,
+		`SELECT regexp_replace('a', 'a', NULL)`,
+		`SELECT regexp_replace(NULL, 'a', 'b')`,
+	} {
+		var got any
+		if err := sc.QueryRowContext(ctx, q).Scan(&got); err != nil {
+			t.Errorf("%s: %v", q, err)
+			continue
+		}
+		if got != nil {
+			t.Errorf("%s = %v, want NULL", q, got)
+		}
+	}
+}

@@ -3,6 +3,7 @@ package series_test
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"testing"
 
 	sqlite "gosqlite.org"
@@ -143,3 +144,32 @@ func TestSeries_StepZeroErrors(t *testing.T) {
 }
 
 var _ func(*sqlite.Conn) error = series.Register
+
+// A NULL bound makes the series empty, as in SQLite's generate_series; it
+// used to count as 0. A TEXT bound converts the way sqlite3_value_int64
+// does (its leading integer); it also used to count as 0.
+func TestSeries_NullAndTextBounds(t *testing.T) {
+	db := openDB(t)
+	cases := []struct {
+		q    string
+		args []any
+		want []int64
+	}{
+		{`SELECT value FROM generate_series(NULL, 3)`, nil, nil},
+		{`SELECT value FROM generate_series(1, NULL)`, nil, nil},
+		{`SELECT value FROM generate_series(1, 3, NULL)`, nil, nil},
+		{`SELECT value FROM generate_series(?, ?)`, []any{nil, 3}, nil},
+		{`SELECT value FROM generate_series('2', '4')`, nil, []int64{2, 3, 4}},
+		{`SELECT value FROM generate_series(?, ?)`, []any{"2", "4"}, []int64{2, 3, 4}},
+		{`SELECT value FROM generate_series(' 2', '4abc', '1')`, nil, []int64{2, 3, 4}},
+		{`SELECT value FROM generate_series(x'32', 3)`, nil, []int64{2, 3}},
+		{`SELECT value FROM generate_series(1, 2.9)`, nil, []int64{1, 2}},
+		{`SELECT value FROM generate_series('9223372036854775806', '99999999999999999999')`, nil, []int64{9223372036854775806, 9223372036854775807}},
+	}
+	for _, tc := range cases {
+		got := collect(t, db, tc.q, tc.args...)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s %v = %v, want %v", tc.q, tc.args, got, tc.want)
+		}
+	}
+}

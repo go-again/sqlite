@@ -111,3 +111,23 @@ func TestDecode_Ascii85ZeroGroups(t *testing.T) {
 		t.Errorf("zeroblob(1000) round-trip length = %d, want 1000", n)
 	}
 }
+
+// A NULL argument returns NULL, as SQLite's own scalars do.
+func TestEncode_NullInNullOut(t *testing.T) {
+	ctx, db := openDB(t)
+	for _, q := range []string{
+		`SELECT encode(NULL, 'base64')`,
+		`SELECT encode('a', NULL)`,
+		`SELECT decode(NULL, 'base64')`,
+		`SELECT decode('YQ==', NULL)`,
+	} {
+		var got any
+		if err := db.QueryRowContext(ctx, q).Scan(&got); err != nil {
+			t.Errorf("%s: %v", q, err)
+			continue
+		}
+		if got != nil {
+			t.Errorf("%s = %v, want NULL", q, got)
+		}
+	}
+}

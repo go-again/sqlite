@@ -5,7 +5,10 @@
 //	SELECT value FROM generate_series(0, 100, 25); -- 0,25,50,75,100
 //	SELECT value FROM generate_series(5, 1, -1);   -- 5,4,3,2,1 (descending)
 //
-// start and stop are required; step defaults to 1 and may be negative.
+// start and stop are required; step defaults to 1 and may be negative. As
+// in SQLite's version, a NULL start, stop or step gives an empty series,
+// and other values convert as sqlite3_value_int64 converts them: a REAL
+// truncates and TEXT yields its leading integer, so '2' is 2.
 // (SQLite's built-in generate_series treats stop as optional and unbounded;
 // this port requires it to avoid an unbounded scan.)
 //

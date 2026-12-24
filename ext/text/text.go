@@ -7,8 +7,9 @@
 //	text_rpad(s, n[, pad])   -- right-pad to n runes
 //	text_split(s, sep, n)    -- the 1-based nth field of s split on sep
 //
-// All counts are in runes, not bytes. Casing/normalization live in
-// ext/unicode; digests in ext/hash; codecs in ext/encode.
+// All counts are in runes, not bytes. A NULL argument returns NULL.
+// Casing/normalization live in ext/unicode; digests in ext/hash; codecs in
+// ext/encode.
 package text
 
 import (
@@ -17,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	sqlite "gosqlite.org"
+	"gosqlite.org/ext/internal/strict"
 )
 
 // maxResult caps the size of text_repeat / text_*pad output to keep a hostile
@@ -31,11 +33,11 @@ const maxResult = 1 << 28 // 256 MiB
 //	import _ "gosqlite.org/ext/text/auto"
 func Register(c *sqlite.Conn) error {
 	return errors.Join(
-		c.RegisterFunc("text_reverse", textReverse, true),
-		c.RegisterFunc("text_repeat", textRepeat, true),
-		c.RegisterFunc("text_lpad", textLpad, true),
-		c.RegisterFunc("text_rpad", textRpad, true),
-		c.RegisterFunc("text_split", textSplit, true),
+		c.RegisterFunc("text_reverse", strict.Func(textReverse), true),
+		c.RegisterFunc("text_repeat", strict.Func(textRepeat), true),
+		c.RegisterFunc("text_lpad", strict.Func(textLpad), true),
+		c.RegisterFunc("text_rpad", strict.Func(textRpad), true),
+		c.RegisterFunc("text_split", strict.Func(textSplit), true),
 	)
 }
 

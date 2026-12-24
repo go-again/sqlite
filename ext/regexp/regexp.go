@@ -14,6 +14,9 @@
 // [RE2 syntax]; PCRE-only features (backreferences, lookahead, etc.) are
 // not supported and surface as a "regexp: parse pattern: …" error.
 //
+// A NULL argument returns NULL; x REGEXP NULL is NULL, not a match
+// against the empty pattern.
+//
 // The start and N arguments are 1-based to match the nalgeon/sqlean
 // convention. start defaults to 1, N defaults to 1 (first match).
 // subexpr defaults to 0, the whole match; a positive subexpr selects that
@@ -54,6 +57,7 @@ import (
 	"unicode/utf8"
 
 	sqlite "gosqlite.org"
+	"gosqlite.org/ext/internal/strict"
 )
 
 // Exported names of the SQL functions Register installs. Exposed as
@@ -72,12 +76,12 @@ const (
 // lineup on c.
 func Register(c *sqlite.Conn) error {
 	return errors.Join(
-		c.RegisterFunc(FuncRegexp, regexpMatch, true),
-		c.RegisterFunc(FuncRegexpLike, regexpLike, true),
-		c.RegisterFunc(FuncRegexpCount, regexpCount, true),
-		c.RegisterFunc(FuncRegexpInstr, regexpInstr, true),
-		c.RegisterFunc(FuncRegexpSubstr, regexpSubstr, true),
-		c.RegisterFunc(FuncRegexpReplace, regexpReplace, true),
+		c.RegisterFunc(FuncRegexp, strict.Func(regexpMatch), true),
+		c.RegisterFunc(FuncRegexpLike, strict.Func(regexpLike), true),
+		c.RegisterFunc(FuncRegexpCount, strict.Func(regexpCount), true),
+		c.RegisterFunc(FuncRegexpInstr, strict.Func(regexpInstr), true),
+		c.RegisterFunc(FuncRegexpSubstr, strict.Func(regexpSubstr), true),
+		c.RegisterFunc(FuncRegexpReplace, strict.Func(regexpReplace), true),
 	)
 }
 

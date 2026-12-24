@@ -334,3 +334,22 @@ func TestFsdir_MissingRootErrors(t *testing.T) {
 		}
 	}
 }
+
+// readfile and lsmode return NULL for NULL, as SQLite's own scalars do;
+// lsmode(NULL) used to render mode 0.
+func TestFileio_NullInNullOut(t *testing.T) {
+	_, osc := openOS(t)
+	_, fsc := openFS(t, fstest.MapFS{"a": {Data: []byte("a")}})
+	for _, sc := range []*sql.Conn{osc, fsc} {
+		for _, q := range []string{`SELECT readfile(NULL)`, `SELECT lsmode(NULL)`} {
+			var got any
+			if err := sc.QueryRowContext(context.Background(), q).Scan(&got); err != nil {
+				t.Errorf("%s: %v", q, err)
+				continue
+			}
+			if got != nil {
+				t.Errorf("%s = %v, want NULL", q, got)
+			}
+		}
+	}
+}

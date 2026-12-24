@@ -71,3 +71,18 @@ func TestEval_Error(t *testing.T) {
 		t.Error("eval of a bad query did not error")
 	}
 }
+
+// eval(NULL) returns NULL without running anything; it used to run the
+// empty string.
+func TestEval_NullReturnsNull(t *testing.T) {
+	ctx, db := openDB(t)
+	for _, q := range []string{`SELECT eval(NULL)`, `SELECT eval('SELECT 1', NULL)`} {
+		var got any
+		if err := db.QueryRowContext(ctx, q).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != nil {
+			t.Errorf("%s = %v, want NULL", q, got)
+		}
+	}
+}

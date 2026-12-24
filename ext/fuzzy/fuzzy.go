@@ -10,10 +10,10 @@
 //	soundex(s)                 -- 4-character American Soundex code
 //	caverphone(s)              -- 10-character Caverphone 2.0 phonetic code
 //
-// Distances/similarities are rune-aware (Unicode-correct); Soundex and
-// Caverphone operate on ASCII letters as those algorithms are defined. The
-// cousin to ext/spellfix1 (a
-// vtab-based fuzzy vocabulary): these are stateless scalars over two strings.
+// A NULL argument returns NULL. Distances/similarities are rune-aware
+// (Unicode-correct); Soundex and Caverphone operate on ASCII letters as
+// those algorithms are defined. The cousin to ext/spellfix1 (a vtab-based
+// fuzzy vocabulary): these are stateless scalars over two strings.
 // Ported in spirit from the sqlean `fuzzy` module.
 //
 // # Usage
@@ -32,18 +32,19 @@ import (
 	"fmt"
 
 	sqlite "gosqlite.org"
+	"gosqlite.org/ext/internal/strict"
 )
 
 // Register installs the fuzzy SQL functions on c. All are deterministic.
 func Register(c *sqlite.Conn) error {
 	return errors.Join(
-		c.RegisterFunc("levenshtein", levenshtein, true),
-		c.RegisterFunc("damerau_levenshtein", damerauLevenshtein, true),
-		c.RegisterFunc("hamming", hamming, true),
-		c.RegisterFunc("jaro", jaro, true),
-		c.RegisterFunc("jaro_winkler", jaroWinkler, true),
-		c.RegisterFunc("soundex", soundex, true),
-		c.RegisterFunc("caverphone", caverphone, true),
+		c.RegisterFunc("levenshtein", strict.Func(levenshtein), true),
+		c.RegisterFunc("damerau_levenshtein", strict.Func(damerauLevenshtein), true),
+		c.RegisterFunc("hamming", strict.Func(hamming), true),
+		c.RegisterFunc("jaro", strict.Func(jaro), true),
+		c.RegisterFunc("jaro_winkler", strict.Func(jaroWinkler), true),
+		c.RegisterFunc("soundex", strict.Func(soundex), true),
+		c.RegisterFunc("caverphone", strict.Func(caverphone), true),
 	)
 }
 

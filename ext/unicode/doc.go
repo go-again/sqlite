@@ -11,7 +11,8 @@
 //   - normalize(text [, form]) — NFC (default) / NFD / NFKC / NFKD
 //   - unaccent(text) — strip combining marks (NFD → remove unicode.Mn → NFC)
 //
-// All scalar functions are deterministic.
+// All scalar functions are deterministic, and a NULL argument, text,
+// locale or form, returns NULL.
 //
 // # Collations
 //
@@ -46,7 +47,8 @@
 // case-insensitive match that handles most real-world Unicode cases
 // correctly, with documented gaps around Turkish-specific case folding
 // (Turkish 'i' / 'İ' / 'I' / 'ı'). For Turkish-specific semantics,
-// register a language-tagged collation instead.
+// register a language-tagged collation instead. Like the built-in, it
+// follows three-valued logic: a NULL operand or ESCAPE gives NULL.
 //
 // # Usage
 //

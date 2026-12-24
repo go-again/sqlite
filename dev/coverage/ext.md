@@ -39,6 +39,7 @@ Status legend:
 | fileio | `fsdir` reads a file's contents only when `data` is selected (every file was loaded into memory during the walk) | `TestFsdir_DataReadLazily` |
 | fileio | `fsdir` on a root that can't be read is an error, not one row naming the root | `TestFsdir_MissingRootErrors` |
 | spellfix1 | `Vocab.Correct` returns every match within the distance bound, or `WithLimit` of them, by binding `top` (the vtab capped it at 20); raw SQL keeps the default of 20 unless `top` is set; `srchcnt` counts the candidates scored | `TestVocab_CorrectNotCappedAt20` |
+| series | a NULL start, stop or step gives an empty series, as SQLite's does (NULL counted as 0); TEXT and BLOB bounds convert like `sqlite3_value_int64` ('2' was 0) | `TestSeries_NullAndTextBounds` |
 | bloom, spellfix1 | dropping the virtual table succeeds when its `<name>_storage` shadow table is already gone, on a fresh connection too (`Destroy` uses `DROP TABLE IF EXISTS`; bloom's reconnect no longer fails) | `TestDestroyWithoutStorage` (both packages), `TestBloom_DropWithoutStorage` |
 
 `array` supports two binding styles: transparent via `sqlite.Pointer(slice)` (preferred — the binding lasts one execution and is released when it ends, no caller cleanup needed) and explicit `array.Bind(c, slice) → token, release()` for long-lived bindings or int64-sentinel use cases.
@@ -84,6 +85,8 @@ Status legend:
 |---|---|---|
 | regexp | an optional group that took no part in the match is no match (`regexp_instr` 0, `regexp_substr` ''); a negative subexpr is an error, a subexpr past the group count no match (both panicked) | `TestRegexp_UnmatchedGroupAndNegativeSubexpr` |
 | encode | `decode(…, 'ascii85')` expands each `z` to four zero bytes in full (it truncated) | `TestDecode_Ascii85ZeroGroups` |
+| hash, text, fuzzy, encode, regexp, ipaddr, zorder, fileio, blobio, eval, unicode | a NULL in any argument returns NULL (`md5(NULL)` hashed '', `levenshtein(NULL, 'abc')` was 3, `x REGEXP NULL` matched, `ipfamily(NULL)` failed to parse, `upper('a', NULL)` rejected the locale); `uuid_*` still reject NULL by design; shared `ext/internal/strict` wrapper | `TestHash_NullInNullOut`, `TestText_NullInNullOut`, `TestFuzzy_NullInNullOut`, `TestEncode_NullInNullOut`, `TestRegexp_NullInNullOut`, `TestIPAddr_NullInNullOut`, `TestZOrder_NullInNullOut`, `TestFileio_NullInNullOut`, `TestBlobio_NullInNullOut`, `TestEval_NullReturnsNull`, `TestUnicode_NullOptionalArgs`, `ext/internal/strict` `TestFunc` |
+| unicode | the opt-in LIKE override returns NULL for a NULL operand or ESCAPE (it returned 0 or 1) | `TestUnicode_LikeNull` |
 
 `uuid` covers every RFC 4122 / DCE version: v1, v2 (DCE Security, via `uuid(2, domain, id)` with `uuid_extract_domain` / `uuid_extract_id`), v3, v4, v5, v6, v7, plus parsing, formatting, and version/timestamp extraction. The v2 id is supplied explicitly rather than read from the process (`os.Getuid`/`Getgid`), keeping generation portable and deterministic.
 
@@ -99,6 +102,8 @@ Status legend:
 | ext | Behavior | Test pin |
 |---|---|---|
 | stats | a NaN or infinite position in `percentile` / `percentile_cont` / `percentile_disc` is an out-of-range error (NaN indexed with `int(NaN)`) | `TestStats_PercentileNonFinitePosition` |
+| stats | `every` / `some` judge TEXT and BLOB by their leading number, as SQLite's WHERE does ('false' counted as true); checked against `CASE WHEN v` | `TestStats_EveryTextTruthiness` |
+| stats | `cbrt(NULL)` and `cot(NULL)` are NULL (`cbrt` gave 0) | `TestStats_ScalarNull` |
 
 `unicode` is ⚠ partial because the REGEXP override is intentionally not registered (would conflict with `ext/regexp`'s richer surface) and the `icu_load_collation` SQL-side helper isn't exposed (collations register through Go-side [unicode.RegisterLocaleCollation] instead). Auto-registration intentionally leaves SQLite's LIKE built-in alone to preserve the LIKE optimization; opt in via [unicode.RegisterLike] = true or [unicode.RegisterLikeOnly].
 

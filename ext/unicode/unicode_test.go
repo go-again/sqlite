@@ -328,3 +328,42 @@ func TestUnicode_LikeEscapeChar(t *testing.T) {
 		t.Error("LIKE with ESCAPE '\\' should match literal '%'")
 	}
 }
+
+// The LIKE override follows SQL's three-valued logic: a NULL operand or
+// escape makes the result NULL, so WHERE name LIKE ” doesn't match NULL
+// names. It used to return 1 for NULL LIKE ” and 0 for 'a' LIKE NULL.
+func TestUnicode_LikeNull(t *testing.T) {
+	_, sc := openDB(t)
+	testhelp.RegisterOn(t, sc, unicode.RegisterLikeOnly)
+	ctx := context.Background()
+	for _, q := range []string{
+		`SELECT NULL LIKE ''`,
+		`SELECT 'a' LIKE NULL`,
+		`SELECT 'a' LIKE 'a' ESCAPE NULL`,
+		`SELECT NOT (NULL LIKE 'x%')`,
+	} {
+		var got any
+		if err := sc.QueryRowContext(ctx, q).Scan(&got); err != nil {
+			t.Errorf("%s: %v", q, err)
+			continue
+		}
+		if got != nil {
+			t.Errorf("%s = %v, want NULL", q, got)
+		}
+	}
+}
+
+// A NULL locale or form returns NULL like a NULL text does; it used to be
+// read as the default.
+func TestUnicode_NullOptionalArgs(t *testing.T) {
+	_, sc := openDB(t)
+	for _, q := range []string{`SELECT upper('a', NULL)`, `SELECT lower('A', NULL)`, `SELECT initcap('a', NULL)`, `SELECT normalize('a', NULL)`, `SELECT casefold(NULL)`} {
+		var got any
+		if err := sc.QueryRowContext(context.Background(), q).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != nil {
+			t.Errorf("%s = %v, want NULL", q, got)
+		}
+	}
+}

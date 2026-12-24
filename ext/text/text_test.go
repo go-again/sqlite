@@ -117,3 +117,29 @@ func TestText_Split(t *testing.T) {
 }
 
 var _ func(*sqlite.Conn) error = text.Register
+
+// A NULL argument returns NULL, as SQLite's own scalars do;
+// text_reverse(NULL) used to be ”.
+func TestText_NullInNullOut(t *testing.T) {
+	ctx, db := openDB(t)
+	for _, q := range []string{
+		`SELECT text_reverse(NULL)`,
+		`SELECT text_repeat(NULL, 3)`,
+		`SELECT text_repeat('a', NULL)`,
+		`SELECT text_lpad(NULL, 5)`,
+		`SELECT text_lpad('a', NULL)`,
+		`SELECT text_rpad('a', 5, NULL)`,
+		`SELECT text_split(NULL, ',', 1)`,
+		`SELECT text_split('a,b', NULL, 1)`,
+		`SELECT text_split('a,b', ',', NULL)`,
+	} {
+		var got any
+		if err := db.QueryRowContext(ctx, q).Scan(&got); err != nil {
+			t.Errorf("%s: %v", q, err)
+			continue
+		}
+		if got != nil {
+			t.Errorf("%s = %v, want NULL", q, got)
+		}
+	}
+}

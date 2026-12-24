@@ -12,6 +12,8 @@
 //   - unzorder(z, N, i) → INTEGER: extracts dimension i (0-based) from a
 //     z value that was encoded with N dimensions.
 //
+// A NULL argument returns NULL.
+//
 // Ported from [ncruces/ext/zorder] and the SQLite-bundled `zorder.c`.
 // Pure Go, no external dependencies.
 //
@@ -38,6 +40,7 @@ import (
 	"fmt"
 
 	sqlite "gosqlite.org"
+	"gosqlite.org/ext/internal/strict"
 )
 
 // Exported names of the SQL functions Register installs.
@@ -49,8 +52,8 @@ const (
 // Register installs zorder + unzorder on c.
 func Register(c *sqlite.Conn) error {
 	return errors.Join(
-		c.RegisterFunc(FuncZOrder, encode, true),
-		c.RegisterFunc(FuncUnZOrder, decode, true),
+		c.RegisterFunc(FuncZOrder, strict.Func(encode), true),
+		c.RegisterFunc(FuncUnZOrder, strict.Func(decode), true),
 	)
 }
 

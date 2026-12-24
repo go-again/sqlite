@@ -109,3 +109,30 @@ func TestHash_BlobInput(t *testing.T) {
 		t.Errorf("sha256(blob)=%s, want %s", got, want)
 	}
 }
+
+// A NULL argument returns NULL, as SQLite's own scalars do; md5(NULL)
+// used to be the digest of the empty string.
+func TestHash_NullInNullOut(t *testing.T) {
+	_, sc := openDB(t)
+	ctx := context.Background()
+	for _, q := range []string{
+		`SELECT md5(NULL)`,
+		`SELECT sha1(NULL)`,
+		`SELECT sha256(NULL)`,
+		`SELECT sha256(NULL, 224)`,
+		`SELECT sha256('a', NULL)`,
+		`SELECT sha512(NULL)`,
+		`SELECT blake3(NULL)`,
+		`SELECT blake3('a', NULL)`,
+		`SELECT xxh64(NULL)`,
+	} {
+		var got any
+		if err := sc.QueryRowContext(ctx, q).Scan(&got); err != nil {
+			t.Errorf("%s: %v", q, err)
+			continue
+		}
+		if got != nil {
+			t.Errorf("%s = %v, want NULL", q, got)
+		}
+	}
+}

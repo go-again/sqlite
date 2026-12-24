@@ -6,6 +6,8 @@
 //	eval(sql)         -- run sql, return its result values concatenated
 //	eval(sql, sep)    -- ...joined by sep (default '')
 //
+// A NULL sql or sep returns NULL without running anything.
+//
 // Example:
 //
 //	SELECT eval('SELECT 6 * 7');                 -- '42'
@@ -34,6 +36,7 @@ import (
 	"strings"
 
 	sqlite "gosqlite.org"
+	"gosqlite.org/ext/internal/strict"
 )
 
 // Register installs eval() on c, closing over c so the dynamic SQL runs
@@ -45,9 +48,9 @@ import (
 //	import _ "gosqlite.org/ext/eval/auto"
 func Register(c *sqlite.Conn) error {
 	// Not deterministic: it reads (and may mutate) database state.
-	return c.RegisterFunc("eval", func(sql string, sep ...string) (any, error) {
+	return c.RegisterFunc("eval", strict.Func(func(sql string, sep ...string) (any, error) {
 		return run(c, sql, sep)
-	}, false)
+	}), false)
 }
 
 func run(c *sqlite.Conn, sql string, sepArg []string) (any, error) {

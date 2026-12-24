@@ -18,6 +18,9 @@
 //     zeroblob operands under `||`, silently truncating. For an unbounded,
 //     growable byte stream, use [gosqlite.org/blobstore].
 //
+//     readblob and writeblob return NULL, and write nothing, when any
+//     argument is NULL.
+//
 //   - openblob(schema, table, column, rowid, write, callback, args...) → INTEGER
 //     Opens a handle at (schema, table, column, rowid) and invokes callback
 //     with it plus any trailing args. The callback must be bound via
@@ -41,6 +44,7 @@ import (
 	"io"
 
 	sqlite "gosqlite.org"
+	"gosqlite.org/ext/internal/strict"
 )
 
 // OpenCallback is the type for the openblob() callback. Bound via
@@ -58,8 +62,8 @@ type OpenCallback func(*sqlite.Blob, ...any) error
 //	import _ "gosqlite.org/ext/blobio/auto"
 func Register(c *sqlite.Conn) error {
 	return errors.Join(
-		c.RegisterFunc(FuncReadBlob, makeReadblob(c), false),
-		c.RegisterFunc(FuncWriteBlob, makeWriteblob(c), false),
+		c.RegisterFunc(FuncReadBlob, strict.Func(makeReadblob(c)), false),
+		c.RegisterFunc(FuncWriteBlob, strict.Func(makeWriteblob(c)), false),
 		c.RegisterFunc(FuncOpenBlob, makeOpenblob(c), false),
 	)
 }

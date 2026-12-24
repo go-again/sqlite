@@ -412,3 +412,35 @@ func TestStats_PercentileNonFinitePosition(t *testing.T) {
 		}
 	}
 }
+
+// every and some judge a TEXT or BLOB value the way SQLite's WHERE does,
+// by its leading number: 'false' and 'true' are both false, '0.5' and
+// ' 1x' true. Any text not starting with '0' used to count as true. SQLite
+// itself is the oracle.
+func TestStats_EveryTextTruthiness(t *testing.T) {
+	_, sc := openDB(t)
+	ctx := context.Background()
+	for _, v := range []any{"false", "true", "0", "1", "0.5", "-0.0", " 1x", "x1", "", "0x10", "1e-400", ".1", []byte("2"), []byte("no")} {
+		var every, some, want sql.NullInt64
+		if err := sc.QueryRowContext(ctx, `SELECT every(v), some(v), CASE WHEN v THEN 1 ELSE 0 END FROM (SELECT ? AS v)`, v).Scan(&every, &some, &want); err != nil {
+			t.Fatal(err)
+		}
+		if every != want || some != want {
+			t.Errorf("%q: every %v, some %v; SQLite truth %v", v, every, some, want)
+		}
+	}
+}
+
+// cbrt and cot return NULL for NULL, as SQLite's math functions do.
+func TestStats_ScalarNull(t *testing.T) {
+	_, sc := openDB(t)
+	for _, q := range []string{`SELECT cbrt(NULL)`, `SELECT cot(NULL)`} {
+		var got any
+		if err := sc.QueryRowContext(context.Background(), q).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != nil {
+			t.Errorf("%s = %v, want NULL", q, got)
+		}
+	}
+}

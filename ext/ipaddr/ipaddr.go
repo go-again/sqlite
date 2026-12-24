@@ -10,6 +10,8 @@
 //   - ipmasklen(prefix) → INTEGER: prefix bit count
 //   - ipnetwork(prefix) → TEXT: the prefix's masked network address
 //
+// A NULL argument returns NULL.
+//
 // Ported from [ncruces/ext/ipaddr] with one upstream bug fix: ipoverlaps
 // in ncruces parses arg[0] twice (lines 50-51 of upstream ipaddr.go),
 // effectively comparing prefix1 to itself. Our version reads each prefix
@@ -41,6 +43,7 @@ import (
 	"net/netip"
 
 	sqlite "gosqlite.org"
+	"gosqlite.org/ext/internal/strict"
 )
 
 // Exported names of the SQL functions Register installs.
@@ -56,12 +59,12 @@ const (
 // Register installs all six functions on c.
 func Register(c *sqlite.Conn) error {
 	return errors.Join(
-		c.RegisterFunc(FuncIPContains, contains, true),
-		c.RegisterFunc(FuncIPOverlaps, overlaps, true),
-		c.RegisterFunc(FuncIPFamily, family, true),
-		c.RegisterFunc(FuncIPHost, host, true),
-		c.RegisterFunc(FuncIPMaskLen, masklen, true),
-		c.RegisterFunc(FuncIPNetwork, network, true),
+		c.RegisterFunc(FuncIPContains, strict.Func(contains), true),
+		c.RegisterFunc(FuncIPOverlaps, strict.Func(overlaps), true),
+		c.RegisterFunc(FuncIPFamily, strict.Func(family), true),
+		c.RegisterFunc(FuncIPHost, strict.Func(host), true),
+		c.RegisterFunc(FuncIPMaskLen, strict.Func(masklen), true),
+		c.RegisterFunc(FuncIPNetwork, strict.Func(network), true),
 	)
 }
 

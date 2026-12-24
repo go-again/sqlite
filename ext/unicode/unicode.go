@@ -16,6 +16,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	sqlite "gosqlite.org"
+	"gosqlite.org/ext/internal/strict"
 )
 
 // Option configures [Register]. Functional options keep optional behavior
@@ -50,7 +51,7 @@ func Register(c *sqlite.Conn, opts ...Option) error {
 	}
 	var errs []error
 	add := func(name string, fn any) {
-		errs = append(errs, c.RegisterFunc(name, fn, true))
+		errs = append(errs, c.RegisterFunc(name, strict.Func(fn), true))
 	}
 
 	add("upper", upper)
@@ -81,8 +82,8 @@ func Register(c *sqlite.Conn, opts ...Option) error {
 // [WithLike] for context.
 func RegisterLikeOnly(c *sqlite.Conn) error {
 	return errors.Join(
-		c.RegisterFunc("like", likeTwo, true),
-		c.RegisterFunc("like", likeThree, true),
+		c.RegisterFunc("like", strict.Func(likeTwo), true),
+		c.RegisterFunc("like", strict.Func(likeThree), true),
 	)
 }
 

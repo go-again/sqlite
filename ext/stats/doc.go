@@ -20,7 +20,9 @@
 //   - percentile(x, p) — alias for percentile_cont with p in [0, 100]
 //   - median(x) — alias for percentile_cont(x, 0.5)
 //   - mode(x) — most frequent value (deterministic tiebreak by sort order)
-//   - every(b), some(b) — boolean AND / OR aggregates
+//   - every(b), some(b) — boolean AND / OR aggregates; a value is true
+//     the way SQLite's WHERE judges it, so TEXT counts by its leading
+//     number: '1' is true, while 'false' and 'true' are both false
 //
 // Every aggregate doubles as a window function: SQLite's window machinery
 // drives the streaming Step / Inverse / Value lifecycle without
@@ -31,6 +33,8 @@
 // frames; O(N log N) once for non-windowed aggregation).
 //
 // # Scalar helpers
+//
+// Both return NULL for a NULL argument.
 //
 //   - cbrt(x) — cube root via [math.Cbrt]
 //   - cot(x) — cotangent (1/tan x); returns NaN for x = 0

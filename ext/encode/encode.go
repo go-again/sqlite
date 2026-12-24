@@ -6,8 +6,9 @@
 //	SELECT decode('aGVsbG8=', 'base64'); -- x'68656c6c6f' (the blob "hello")
 //
 // Supported formats: base64, base64url, base32, base32hex, base16 / hex,
-// ascii85 / base85, and url (percent-encoding). This is the codec half of the
-// sqlean `crypto` surface; the digest half is covered by ext/hash.
+// ascii85 / base85, and url (percent-encoding). A NULL argument returns
+// NULL. This is the codec half of the sqlean `crypto` surface; the digest
+// half is covered by ext/hash.
 package encode
 
 import (
@@ -21,6 +22,7 @@ import (
 	"strings"
 
 	sqlite "gosqlite.org"
+	"gosqlite.org/ext/internal/strict"
 )
 
 // Register installs the encode and decode scalar functions on c.
@@ -31,8 +33,8 @@ import (
 //	import _ "gosqlite.org/ext/encode/auto"
 func Register(c *sqlite.Conn) error {
 	return errors.Join(
-		c.RegisterFunc("encode", encode, true),
-		c.RegisterFunc("decode", decode, true),
+		c.RegisterFunc("encode", strict.Func(encode), true),
+		c.RegisterFunc("decode", strict.Func(decode), true),
 	)
 }
 

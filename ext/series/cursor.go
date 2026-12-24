@@ -2,6 +2,8 @@ package series
 
 import (
 	"errors"
+	"math"
+	"strings"
 
 	sqlite "gosqlite.org"
 )
@@ -17,10 +19,14 @@ type seriesCursor struct {
 
 func (c *seriesCursor) Filter(idxNum int, _ string, args []sqlite.Value) error {
 	plan := int64(idxNum)
+	null := false
 	arg := func(shift uint) (int64, bool) {
 		n := (plan >> shift) & 0xf
 		if n == 0 || int(n-1) >= len(args) {
 			return 0, false
+		}
+		if args[n-1] == nil {
+			null = true
 		}
 		return toInt64(args[n-1]), true
 	}
@@ -29,6 +35,12 @@ func (c *seriesCursor) Filter(idxNum int, _ string, args []sqlite.Value) error {
 	step, okStep := arg(8)
 	if !okStart || !okStop {
 		return errors.New("generate_series: start and stop arguments are required")
+	}
+	if null {
+		// As in SQLite's generate_series, a NULL bound or step selects
+		// nothing.
+		c.eof = true
+		return nil
 	}
 	if !okStep {
 		step = 1
@@ -85,15 +97,56 @@ func (c *seriesCursor) Column(col int) (sqlite.Value, error) {
 func (c *seriesCursor) Rowid() (int64, error) { return c.value, nil }
 func (c *seriesCursor) Close() error          { return nil }
 
-// toInt64 coerces a value arriving from SQLite (INTEGER → int64, REAL →
-// float64) to int64.
+// toInt64 converts a bound the way sqlite3_value_int64 does: a REAL is
+// truncated toward zero and clamped to the int64 range, and TEXT or a BLOB
+// yields its leading integer (after optional spaces and a sign), clamped
+// likewise, or 0 when it has none.
 func toInt64(v sqlite.Value) int64 {
 	switch x := v.(type) {
 	case int64:
 		return x
 	case float64:
+		switch {
+		case math.IsNaN(x):
+			return 0
+		case x <= math.MinInt64:
+			return math.MinInt64
+		case x >= math.MaxInt64:
+			return math.MaxInt64
+		}
 		return int64(x)
+	case string:
+		return leadingInt(x)
+	case []byte:
+		return leadingInt(string(x))
 	default:
 		return 0
 	}
+}
+
+func leadingInt(s string) int64 {
+	s = strings.TrimLeft(s, " \t\n\r\f\v")
+	neg := false
+	if s != "" && (s[0] == '+' || s[0] == '-') {
+		neg = s[0] == '-'
+		s = s[1:]
+	}
+	var u uint64
+	for i := 0; i < len(s) && s[i] >= '0' && s[i] <= '9'; i++ {
+		d := uint64(s[i] - '0')
+		if u > (math.MaxUint64-d)/10 {
+			u = math.MaxUint64
+			break
+		}
+		u = u*10 + d
+	}
+	switch {
+	case neg && u > 1<<63:
+		return math.MinInt64
+	case neg:
+		return -int64(u)
+	case u > math.MaxInt64:
+		return math.MaxInt64
+	}
+	return int64(u)
 }

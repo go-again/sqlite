@@ -16,6 +16,8 @@
 //   - xxh64(data) — XXH64, 8-byte big-endian (fast, non-cryptographic)
 //   - ripemd160(data)
 //
+// A NULL argument, data or size, returns NULL.
+//
 // Each SQL function is registered only when the corresponding
 // [crypto.Hash] is available — registration is gated on
 // `crypto.Hash.Available()`, which is true only when the implementing
@@ -60,6 +62,7 @@ import (
 
 	"github.com/cespare/xxhash/v2"
 	sqlite "gosqlite.org"
+	"gosqlite.org/ext/internal/strict"
 	"lukechampine.com/blake3"
 )
 
@@ -70,7 +73,7 @@ import (
 func Register(c *sqlite.Conn) error {
 	var errs []error
 	reg := func(name string, fn any) {
-		errs = append(errs, c.RegisterFunc(name, fn, true))
+		errs = append(errs, c.RegisterFunc(name, strict.Func(fn), true))
 	}
 	if crypto.MD4.Available() {
 		reg("md4", func(data []byte) []byte { return hashBytes(crypto.MD4, data) })

@@ -174,3 +174,28 @@ func TestIP_BadInputSurfaces(t *testing.T) {
 		}
 	}
 }
+
+// A NULL argument returns NULL, as SQLite's own scalars do; it used to
+// fail to parse.
+func TestIPAddr_NullInNullOut(t *testing.T) {
+	_, sc := openDB(t)
+	ctx := context.Background()
+	for _, q := range []string{
+		`SELECT ipcontains(NULL, '10.0.0.1')`,
+		`SELECT ipcontains('10.0.0.0/8', NULL)`,
+		`SELECT ipoverlaps(NULL, '10.0.0.0/8')`,
+		`SELECT ipfamily(NULL)`,
+		`SELECT iphost(NULL)`,
+		`SELECT ipmasklen(NULL)`,
+		`SELECT ipnetwork(NULL)`,
+	} {
+		var got any
+		if err := sc.QueryRowContext(ctx, q).Scan(&got); err != nil {
+			t.Errorf("%s: %v", q, err)
+			continue
+		}
+		if got != nil {
+			t.Errorf("%s = %v, want NULL", q, got)
+		}
+	}
+}

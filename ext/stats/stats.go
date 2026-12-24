@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	sqlite "gosqlite.org"
+	"gosqlite.org/ext/internal/strict"
 )
 
 // Register installs every statistics aggregate / window function plus
@@ -58,8 +59,8 @@ func Register(c *sqlite.Conn) error {
 		reg("every", 1, func() sqlite.WindowAccumulator { return &boolean{kind: every} }),
 		reg("some", 1, func() sqlite.WindowAccumulator { return &boolean{kind: some} }),
 		reg("mode", 1, func() sqlite.WindowAccumulator { return &mode{} }),
-		scalar("cbrt", math.Cbrt),
-		scalar("cot", cot),
+		scalar("cbrt", strict.Func(math.Cbrt)),
+		scalar("cot", strict.Func(cot)),
 	)
 }
 
@@ -388,11 +389,53 @@ func asBool(v driver.Value) bool {
 	case float64:
 		return x != 0
 	case []byte:
-		return len(x) > 0 && x[0] != '0'
+		return leadingNumber(string(x)) != 0
 	case string:
-		return len(x) > 0 && x[0] != '0'
+		return leadingNumber(x) != 0
 	}
 	return false
+}
+
+// leadingNumber reads the number at the start of s the way SQLite does
+// when it tests text for truth: after optional spaces, the longest prefix
+// in its numeric syntax (sign, digits, point, exponent), or 0 if there is
+// none. So 'false' and 'true' are both 0, and '0.5' is not.
+func leadingNumber(s string) float64 {
+	s = strings.TrimLeft(s, " \t\n\r\f\v")
+	i := 0
+	if i < len(s) && (s[i] == '+' || s[i] == '-') {
+		i++
+	}
+	digits := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+		digits++
+	}
+	if i < len(s) && s[i] == '.' {
+		i++
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+			digits++
+		}
+	}
+	if digits == 0 {
+		return 0
+	}
+	end := i
+	if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
+		j := i + 1
+		if j < len(s) && (s[j] == '+' || s[j] == '-') {
+			j++
+		}
+		if j < len(s) && s[j] >= '0' && s[j] <= '9' {
+			for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+				j++
+			}
+			end = j
+		}
+	}
+	f, _ := strconv.ParseFloat(s[:end], 64) // the prefix is well formed; ErrRange keeps ±Inf or 0
+	return f
 }
 
 // percentile accumulator: median / percentile / percentile_cont / percentile_disc.

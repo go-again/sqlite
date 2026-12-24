@@ -92,3 +92,25 @@ func TestZorder_LocalityPreservation(t *testing.T) {
 		t.Errorf("z-order locality broke: zorder(101,200) - zorder(100,200) = %d", diff)
 	}
 }
+
+// A NULL argument returns NULL, as SQLite's own scalars do; it used to
+// count as 0.
+func TestZOrder_NullInNullOut(t *testing.T) {
+	_, sc := openDB(t)
+	ctx := context.Background()
+	for _, q := range []string{
+		`SELECT zorder(NULL, 1)`,
+		`SELECT zorder(1, NULL)`,
+		`SELECT unzorder(NULL, 2, 0)`,
+		`SELECT unzorder(5, NULL, 0)`,
+	} {
+		var got any
+		if err := sc.QueryRowContext(ctx, q).Scan(&got); err != nil {
+			t.Errorf("%s: %v", q, err)
+			continue
+		}
+		if got != nil {
+			t.Errorf("%s = %v, want NULL", q, got)
+		}
+	}
+}

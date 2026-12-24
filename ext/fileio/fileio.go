@@ -5,7 +5,7 @@
 // # Functions and modules
 //
 //   - readfile(path) → BLOB: returns the contents of path, or NULL if the
-//     file does not exist. Errors on other I/O failures.
+//     file does not exist or path is NULL. Errors on other I/O failures.
 //
 //   - writefile(path, data [, mode]) → INTEGER: writes data to path,
 //     returning the number of bytes written. mode is interpreted as a Go
@@ -13,7 +13,8 @@
 //     needed.
 //
 //   - lsmode(mode_int) → TEXT: the 10-character ls(1)-style rendering of
-//     a [io/fs.FileMode] integer (e.g. "drwxr-xr-x" for 0o20000000755).
+//     a [io/fs.FileMode] integer (e.g. "drwxr-xr-x" for 0o20000000755);
+//     NULL for NULL.
 //
 //   - fsdir(root [, depth]) virtual table: recursively walks root. A
 //     root that can't be read is an error. Columns:
@@ -60,6 +61,7 @@ import (
 	"strings"
 
 	sqlite "gosqlite.org"
+	"gosqlite.org/ext/internal/strict"
 )
 
 // Register installs readfile, writefile, lsmode, and the fsdir vtab on c
@@ -88,8 +90,8 @@ const (
 
 func register(c *sqlite.Conn, fsys fs.FS) error {
 	errs := []error{
-		c.RegisterFunc(FuncReadFile, makeReadfile(fsys), false),
-		c.RegisterFunc(FuncLSMode, lsmode, true),
+		c.RegisterFunc(FuncReadFile, strict.Func(makeReadfile(fsys)), false),
+		c.RegisterFunc(FuncLSMode, strict.Func(lsmode), true),
 		c.CreateEponymousModule(FSDirModuleName, func(conn *sqlite.Conn, _, _, _ string, _ []string) (sqlite.VTab, error) {
 			if err := conn.DeclareVTab(`CREATE TABLE x(name TEXT, mode INTEGER, mtime INTEGER, data BLOB, level INTEGER, path HIDDEN, depth HIDDEN)`); err != nil {
 				return nil, err

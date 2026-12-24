@@ -156,3 +156,27 @@ func TestBlobio_TextWriteAccepted(t *testing.T) {
 		t.Errorf("got %q, want \"hello\"", got)
 	}
 }
+
+// readblob and writeblob return NULL for a NULL argument and touch nothing.
+func TestBlobio_NullInNullOut(t *testing.T) {
+	_, sc := openDB(t)
+	ctx := context.Background()
+	if _, err := sc.ExecContext(ctx, `CREATE TABLE b(v BLOB); INSERT INTO b(rowid, v) VALUES (1, x'0102')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`SELECT readblob('main', 'b', 'v', NULL, 0, 1)`,
+		`SELECT readblob('main', 'b', 'v', 1, 0, NULL)`,
+		`SELECT writeblob('main', 'b', 'v', 1, 0, NULL)`,
+		`SELECT writeblob(NULL, 'b', 'v', 1, 0, x'ff')`,
+	} {
+		var got any
+		if err := sc.QueryRowContext(ctx, q).Scan(&got); err != nil {
+			t.Errorf("%s: %v", q, err)
+			continue
+		}
+		if got != nil {
+			t.Errorf("%s = %v, want NULL", q, got)
+		}
+	}
+}
