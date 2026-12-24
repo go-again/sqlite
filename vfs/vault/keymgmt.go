@@ -226,10 +226,10 @@ func (c *container) installKeyslot(blob []byte) error {
 }
 
 // openAtRest opens an existing encrypted container directly over its file for a
-// key-management operation, recovering the data key with identity. It refuses a
-// database currently open in this process (whose in-memory container this would
-// bypass) and an empty/absent file (which the create path would otherwise turn
-// into a new plaintext container).
+// key-management operation, recovering the data key with identity. It refuses, with
+// [ErrBusy], a database currently open in this process (whose in-memory container
+// this would bypass) or in another one, and it refuses an empty/absent file (which
+// the create path would otherwise turn into a new plaintext container).
 //
 // When the operation commits, what an earlier session left in the -wal or a hot
 // -journal is first folded into the container with identity and writeAs (see
@@ -248,7 +248,7 @@ func openAtRest(path string, identity keyring.Identity, writeAs keyring.WriterId
 	// Reserve the path for the whole operation so a concurrent Open cannot register
 	// a live container over it mid-rewrite; closeContainer releases it.
 	if !reservePath(abs) {
-		return nil, fmt.Errorf("vault: %q is open or busy; close it before key management", path)
+		return nil, busyErr(path, "is open or busy; close it before key management")
 	}
 	if commits {
 		if err := requireNoWAL(path); err != nil {
@@ -257,7 +257,9 @@ func openAtRest(path string, identity keyring.Identity, writeAs keyring.WriterId
 		}
 	}
 
-	file, err := os.OpenFile(path, os.O_RDWR, 0o600)
+	// The advisory lock keeps other processes off the file while the operation
+	// runs: exclusively when it commits, shared when it only reads.
+	file, err := openLocked(path, os.O_RDWR, !commits)
 	if err != nil {
 		releasePath(abs)
 		return nil, err
@@ -288,11 +290,13 @@ func openAtRest(path string, identity keyring.Identity, writeAs keyring.WriterId
 // earlier error over a close error (so a successful operation still surfaces a
 // close failure).
 func closeContainer(c *container, err *error) {
+	// The file, and its advisory lock, go first: an open in this process after the
+	// reservation goes must not find the lock still held.
+	if cerr := c.back.Close(); cerr != nil && *err == nil {
+		*err = cerr
+	}
 	if c.reserved != "" {
 		releasePath(c.reserved)
 		c.reserved = ""
-	}
-	if cerr := c.back.Close(); cerr != nil && *err == nil {
-		*err = cerr
 	}
 }

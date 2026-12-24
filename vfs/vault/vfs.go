@@ -142,10 +142,13 @@ func (v *VFS) Open(name string, flags vfs.OpenFlags) (vfs.File, vfs.OpenFlags, e
 			v.cipherMu.Lock()
 			v.mainOpenErr = err
 			v.cipherMu.Unlock()
-			if errors.Is(err, ErrTampered) {
-				// A connection the pool opens later reports only the result code, so
-				// give it the one [ErrTampered] matches.
+			// A connection the pool opens later reports only the result code, so give
+			// it the one the error stands for.
+			switch {
+			case errors.Is(err, ErrTampered):
 				err = &vfs.VFSError{Code: sqlite.SQLITE_IOERR_AUTH, Err: err}
+			case errors.Is(err, ErrBusy):
+				err = &vfs.VFSError{Code: sqlite.SQLITE_BUSY, Err: err}
 			}
 			return nil, 0, err
 		}
@@ -239,17 +242,23 @@ func (v *VFS) FullPathname(name string) (string, error) { return filepath.Abs(na
 // by canonical path. Every connection that opens the same path shares one
 // container, so they observe the same committed state with no disk re-read.
 var containers = struct {
-	mu     sync.Mutex
-	m      map[string]*container
-	locked map[string]struct{} // canonical paths reserved by an offline op (Compact/Rewrap/Rekey)
-}{m: map[string]*container{}, locked: map[string]struct{}{}}
+	mu sync.Mutex
+	m  map[string]*container
+	// locked holds the canonical paths reserved by an offline operation, each with
+	// the VFS allowed to open it meanwhile (nil for none).
+	locked map[string]*VFS
+}{m: map[string]*container{}, locked: map[string]*VFS{}}
 
 // reservePath marks a canonical path as exclusively held by an offline operation
 // so a concurrent Open cannot register a live container over it mid-rewrite. It
 // returns false if the path is already open or already reserved. Pair with
 // releasePath. This closes the check-then-open race in Compact/Rewrap/Rekey: the
 // check and the take are atomic under containers.mu.
-func reservePath(abs string) bool {
+func reservePath(abs string) bool { return reservePathFor(abs, nil) }
+
+// reservePathFor is reservePath for an operation that opens the database itself,
+// through owner: owner's opens go through, every other one fails with [ErrBusy].
+func reservePathFor(abs string, owner *VFS) bool {
 	containers.mu.Lock()
 	defer containers.mu.Unlock()
 	if containers.m[abs] != nil {
@@ -258,8 +267,14 @@ func reservePath(abs string) bool {
 	if _, ok := containers.locked[abs]; ok {
 		return false
 	}
-	containers.locked[abs] = struct{}{}
+	containers.locked[abs] = owner
 	return true
+}
+
+// busyErr is the error of an operation refused because path is open or reserved
+// in this process.
+func busyErr(path, why string) error {
+	return fmt.Errorf("%w: %q %s", ErrBusy, path, why)
 }
 
 func releasePath(abs string) {
@@ -308,6 +323,14 @@ func openMain(path string, flags vfs.OpenFlags, blockSize, pageSize, segEntries 
 	containers.mu.Lock()
 	defer containers.mu.Unlock()
 
+	if owner, busy := containers.locked[path]; busy && (owner == nil || owner != kc.owner) {
+		// An offline operation (Compact/Rewrap/Rekey) is rewriting this file; opening
+		// a live container over it now would race two writers onto the same bytes,
+		// and joining the one CompactLogical reads would lose the writes to its
+		// rename.
+		return nil, busyErr(path, "is being rewritten (offline maintenance in progress)")
+	}
+	readOnly := flags.Has(vfs.OpenReadOnly)
 	if ct := containers.m[path]; ct != nil {
 		// A second opener shares the live container, so it must hold the same key
 		// — otherwise a wrong/absent key would silently inherit the first opener's
@@ -315,16 +338,14 @@ func openMain(path string, flags vfs.OpenFlags, blockSize, pageSize, segEntries 
 		if err := ct.matchesKeyConfig(kc); err != nil {
 			return nil, err
 		}
+		if ct.readOnly && !readOnly {
+			// The container was opened read-only, and refuses every write.
+			return nil, busyErr(path, "is open read-only in this process")
+		}
 		ct.refs++
 		return &mainFile{c: ct}, nil
 	}
-	if _, busy := containers.locked[path]; busy {
-		// An offline operation (Compact/Rewrap/Rekey) is rewriting this file; opening
-		// a live container over it now would race two writers onto the same bytes.
-		return nil, fmt.Errorf("vault: %q is busy (offline maintenance in progress)", path)
-	}
 
-	readOnly := flags.Has(vfs.OpenReadOnly)
 	oflag := os.O_RDWR
 	if readOnly {
 		oflag = os.O_RDONLY
@@ -332,7 +353,9 @@ func openMain(path string, flags vfs.OpenFlags, blockSize, pageSize, segEntries 
 	if flags.Has(vfs.OpenCreate) {
 		oflag |= os.O_CREATE
 	}
-	file, err := os.OpenFile(path, oflag, 0o600)
+	// The advisory lock keeps the database to this process (shared among readers
+	// when it is opened read-only); it goes when the backing is closed.
+	file, err := openLocked(path, oflag, readOnly)
 	if err != nil {
 		return nil, err // dispatcher maps a not-exist error to SQLITE_CANTOPEN
 	}
@@ -982,18 +1005,21 @@ func Open(ctx context.Context, cfg sqlite.Config, opts Options) (*sqlite.DB, err
 		closeCallerCloser(cfg.VFSCloser)
 		return nil, err
 	}
-	return openThroughVault(ctx, ctx, cfg, opts, false)
+	return openThroughVault(ctx, ctx, cfg, opts, nil)
 }
 
 // openThroughVault registers a vault VFS for opts, wires it into cfg with the
 // standard pragmas (page size, no mmap, a default busy timeout and journal), and
 // opens the database under ctx; the statements that follow the open — auto_vacuum,
-// the header-writing pragmas, journal_mode — run under setupCtx ([Open] passes ctx for both). preserveNewFiles
-// makes a NEW main-DB file created through the VFS — a VACUUM INTO target — seal to
-// the first-opened database's key and membership; only [CompactLogical] sets it. The
-// caller has already run [checkLiveConfig] on cfg. cfg.VFSCloser, if set, is closed on every error
-// return and otherwise after the VFS when the handle closes.
-func openThroughVault(ctx, setupCtx context.Context, cfg sqlite.Config, opts Options, preserveNewFiles bool) (*sqlite.DB, error) {
+// the header-writing pragmas, journal_mode — run under setupCtx ([Open] passes ctx
+// for both). The caller has already run [checkLiveConfig] on cfg. cfg.VFSCloser, if
+// set, is closed on every error return and otherwise after the VFS when the handle
+// closes.
+//
+// Only [CompactLogical] passes compacting. It is called with the VFS before the
+// open, and makes a NEW main-DB file created through the VFS — a VACUUM INTO target
+// — seal to the first-opened database's key and membership.
+func openThroughVault(ctx, setupCtx context.Context, cfg sqlite.Config, opts Options, compacting func(*VFS) error) (*sqlite.DB, error) {
 	callerCloser := cfg.VFSCloser
 	if err := ctx.Err(); err != nil {
 		closeCallerCloser(callerCloser)
@@ -1004,7 +1030,14 @@ func openThroughVault(ctx, setupCtx context.Context, cfg sqlite.Config, opts Opt
 		closeCallerCloser(callerCloser)
 		return nil, err
 	}
-	v.preserveNewFiles = preserveNewFiles
+	if compacting != nil {
+		v.preserveNewFiles = true
+		if err := compacting(v); err != nil {
+			_ = v.Close()
+			closeCallerCloser(callerCloser)
+			return nil, err
+		}
+	}
 	// Let the first connection's container load see ctx, and drop it before
 	// returning so connections opened later never do.
 	v.cipherMu.Lock()

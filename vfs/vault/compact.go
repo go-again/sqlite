@@ -108,17 +108,6 @@ func CompactLogical(cfg sqlite.Config, opts Options) error {
 	if err != nil {
 		return err
 	}
-	// We open the source ourselves and atomically replace it, so it must not already
-	// be open (a live container) or reserved (an offline op) in this process.
-	containers.mu.Lock()
-	busy := containers.m[abs] != nil
-	if _, locked := containers.locked[abs]; locked {
-		busy = true
-	}
-	containers.mu.Unlock()
-	if busy {
-		return fmt.Errorf("vault: %q is open or busy; close it before CompactLogical", cfg.Path)
-	}
 
 	// The rebuild target: a unique sibling VACUUM INTO creates, then we rename over the
 	// original. Remove the placeholder so VACUUM INTO can create it fresh.
@@ -145,12 +134,36 @@ func CompactLogical(cfg sqlite.Config, opts Options) error {
 	// The open keeps the 5-second bound sqlite.Open used to apply to its ping; the
 	// setup statements after it stay unbounded, and a Config.VFSCloser is not
 	// CompactLogical's to close.
+	//
+	// The source path is reserved for that VFS from before the open until after the
+	// rename: it must not be open in this process already, and an open that comes
+	// meanwhile fails with ErrBusy, as it would write to the file the rename
+	// replaces. For the same reason the container, and the advisory lock that keeps
+	// other processes out, stay held across the rename.
 	openCtx, cancel := boundedOpenContext()
 	cfg.VFSCloser = nil
-	db, err := openThroughVault(openCtx, context.Background(), cfg, opts, true)
+	var through *VFS
+	db, err := openThroughVault(openCtx, context.Background(), cfg, opts, func(v *VFS) error {
+		if !reservePathFor(abs, v) {
+			return busyErr(cfg.Path, "is open or busy; close it before CompactLogical")
+		}
+		through = v
+		return nil
+	})
 	cancel()
+	if through != nil {
+		defer releasePath(abs)
+	}
 	if err != nil {
 		return err
+	}
+	through.cipherMu.Lock()
+	readOnly := through.mainReadOnly
+	through.cipherMu.Unlock()
+	if readOnly {
+		// Its lock is shared with other readers, and the file it replaces is theirs.
+		_ = db.Close()
+		return fmt.Errorf("vault: CompactLogical replaces %q, and needs to open it read-write (and, in a writer-signed database, with a WriteAs)", cfg.Path)
 	}
 	db.SetMaxOpenConns(1)
 	// A query_only in cfg is for the caller's statements, and would refuse this one.
@@ -158,6 +171,23 @@ func CompactLogical(cfg sqlite.Config, opts Options) error {
 		_ = db.Close()
 		return fmt.Errorf("vault: CompactLogical VACUUM INTO: %w", err)
 	}
+	if testHookCompactLogicalCopied != nil {
+		testHookCompactLogicalCopied()
+	}
+	containers.mu.Lock()
+	src := containers.m[abs]
+	containers.mu.Unlock()
+	if src == nil {
+		_ = db.Close()
+		return fmt.Errorf("vault: CompactLogical: %q is not open", cfg.Path)
+	}
+	src.retain()
+	held := true
+	defer func() {
+		if held {
+			_ = src.release()
+		}
+	}()
 	if err := db.Close(); err != nil {
 		return fmt.Errorf("vault: CompactLogical close source: %w", err)
 	}
@@ -166,13 +196,12 @@ func CompactLogical(cfg sqlite.Config, opts Options) error {
 	if err := requireNoWAL(abs); err != nil {
 		return err
 	}
-
-	// Reserve the now-closed source path for the swap: this fails if another opener
-	// raced in after we closed, so we never rename out from under a live container.
-	if !reservePath(abs) {
-		return fmt.Errorf("vault: %q was reopened during CompactLogical; not replacing it", cfg.Path)
+	if renameNeedsClose {
+		held = false
+		if err := src.release(); err != nil {
+			return err
+		}
 	}
-	defer releasePath(abs)
 	if err := os.Rename(tmpPath, abs); err != nil {
 		return err
 	}
@@ -229,6 +258,27 @@ func Snapshot(dst, src string, readOpts, writeOpts Options) error {
 	return rewrite(dst, src, readKc, writeKc, writeOpts.Level, false, false)
 }
 
+// openExclusive opens path to hold its exclusive advisory lock. It opens for
+// writing where it may, as NFS takes an exclusive lock only on a file open for
+// writing.
+func openExclusive(path string) (*os.File, error) {
+	f, err := openLocked(path, os.O_RDWR, false)
+	if errors.Is(err, os.ErrPermission) {
+		f, err = openLocked(path, os.O_RDONLY, false)
+	}
+	return f, err
+}
+
+func closeIfOpen(f *os.File) {
+	if f != nil {
+		_ = f.Close()
+	}
+}
+
+// testHookCompactLogicalCopied, when set, runs once CompactLogical has copied the
+// database, before it closes it.
+var testHookCompactLogicalCopied func()
+
 // rewrite copies every live page of the container at srcPath into a fresh,
 // densely-packed container at dstPath, atomically (a temp sibling renamed into
 // place). readKc opens and reads src; writeKc and writeLevel seal and write dst.
@@ -251,21 +301,43 @@ func rewrite(dstPath, srcPath string, readKc, writeKc keyConfig, writeLevel Comp
 	// files through its own unregistered containers, so a concurrent live container
 	// over either would race two writers onto it.
 	if !reservePath(absSrc) {
-		return fmt.Errorf("vault: %q is open or busy; close it first", srcPath)
+		return busyErr(srcPath, "is open or busy; close it first")
 	}
 	defer releasePath(absSrc)
 	if absDst != absSrc {
 		if !reservePath(absDst) {
-			return fmt.Errorf("vault: destination %q is open or busy", dstPath)
+			return busyErr(dstPath, "is open or busy")
 		}
 		defer releasePath(absDst)
 	}
-	if err := requireNoWAL(srcPath); err != nil {
+
+	// The advisory lock keeps other processes off src, exclusively when it is
+	// rewritten in place (shared for a copy), and off an existing dst, until after
+	// the rename. It is taken before the -wal check, so no other process can leave
+	// one meanwhile.
+	inPlace := absDst == absSrc
+	var srcFile *os.File
+	if inPlace {
+		srcFile, err = openExclusive(srcPath)
+	} else {
+		srcFile, err = openLocked(srcPath, os.O_RDONLY, true)
+	}
+	if err != nil {
 		return err
 	}
-
-	srcFile, err := os.Open(srcPath)
-	if err != nil {
+	var dstFile *os.File
+	if !inPlace {
+		if dstFile, err = openExclusive(dstPath); errors.Is(err, os.ErrNotExist) {
+			dstFile, err = nil, nil
+		}
+		if err != nil {
+			_ = srcFile.Close()
+			return err
+		}
+	}
+	if err := requireNoWAL(srcPath); err != nil {
+		_ = srcFile.Close()
+		closeIfOpen(dstFile)
 		return err
 	}
 	// Open src with the package defaults: an existing container overrides its
@@ -273,12 +345,14 @@ func rewrite(dstPath, srcPath string, readKc, writeKc keyConfig, writeLevel Comp
 	// validated here (dst keeps the source geometry).
 	src, err := newContainerOver(fileBacking{srcFile}, true, defaultBlockSize, defaultPageSize, defaultSegEntries, writeLevel, readKc)
 	if err != nil {
+		closeIfOpen(dstFile)
 		return err // newContainerOver closes srcFile on error
 	}
 	srcClosed := false
 	closeSrc := func() {
 		if !srcClosed {
 			_ = src.back.Close()
+			closeIfOpen(dstFile)
 			srcClosed = true
 		}
 	}
@@ -365,8 +439,9 @@ func rewrite(dstPath, srcPath string, readKc, writeKc keyConfig, writeLevel Comp
 		_ = os.Remove(tmpPath)
 		return err
 	}
-	closeSrc()
-
+	if renameNeedsClose {
+		closeSrc()
+	}
 	if err := os.Rename(tmpPath, dstPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return err

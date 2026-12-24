@@ -35,15 +35,19 @@
 //	defer db.Close()
 //	// use db exactly like *sql.DB
 //
-// [Open] supports multiple pooled connections: they share one in-memory
-// container and coordinate through the VFS's in-process advisory locks — many
-// concurrent readers, one writer at a time. It sets a large page size to match
-// the container, disables mmap, and defaults a busy timeout. The default is a
-// rollback journal; set Pragmas.JournalMode to WAL to opt into WAL mode, where the
-// main DB stays in container form and the -wal frames are written uncompressed
-// (encrypted under a key), folded back into container slots on checkpoint. (WAL
-// coordination is in-process only — multiple connections in one process, not
-// cross-process.) It refuses a non-container file rather than risk clobbering it.
+// [Open] supports multiple pooled connections: they share one in-memory container
+// and coordinate through the VFS's in-process advisory locks — many concurrent
+// readers, one writer at a time. It sets a large page size to match the container,
+// disables mmap, and defaults a busy timeout. The default is a rollback journal;
+// set Pragmas.JournalMode to WAL to opt into WAL mode, where the main DB stays in
+// container form and the -wal frames are written uncompressed (encrypted under a
+// key), folded back into container slots on checkpoint. A database is open in one
+// process at a time: vault takes an advisory lock on the file (shared when it is
+// opened read-only), and an open or an offline operation from another process
+// fails with [ErrBusy]. The lock is flock on Unix and LockFileEx on Windows; on a
+// filesystem that doesn't support it, nothing stops a second process. In one
+// process, a read-write open of a database already open read-only fails with
+// ErrBusy too. It refuses a non-container file rather than risk clobbering it.
 // [NewVFS] exposes the underlying [VFS] for advanced wiring; most callers want
 // [Open].
 //
