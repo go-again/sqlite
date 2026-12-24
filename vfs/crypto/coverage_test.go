@@ -399,7 +399,8 @@ func TestSmallerPageSizeSurvivesTruncation(t *testing.T) {
 
 // TestOpenSetsPageSize: crypto.Open creates a fresh database with
 // Options.PageSize pages even in WAL mode, where a page_size set after open
-// is ignored, and refuses a cfg page_size that contradicts it.
+// is ignored, and refuses a cfg page_size that contradicts it, however SQLite
+// would read it, or that it cannot read.
 func TestOpenSetsPageSize(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "p8k.db")
 	db, err := crypto.Open(context.Background(), sqlite.Config{Path: path, Pragmas: sqlite.RecommendedPragmas()}, crypto.Options{Key: freshKey(46), PageSize: 8192})
@@ -422,12 +423,30 @@ func TestOpenSetsPageSize(t *testing.T) {
 	for _, cfg := range []sqlite.Config{
 		{Path: filepath.Join(t.TempDir(), "x.db"), Pragmas: sqlite.Pragmas{Extra: map[string]string{"page_size": "1024"}}},
 		{Path: filepath.Join(t.TempDir(), "y.db"), URIParams: url.Values{"_pragma": {"page_size(1024)"}}},
+		{Path: filepath.Join(t.TempDir(), "q.db"), Pragmas: sqlite.Pragmas{Extra: map[string]string{"page_size": "'1024'"}}},
+		{Path: filepath.Join(t.TempDir(), "h.db"), URIParams: url.Values{"_pragma": {"page_size(0x400)"}}},
+		{Path: filepath.Join(t.TempDir(), "n.db"), URIParams: url.Values{"_pragma": {"page_size=abc"}}},
 	} {
 		db, err := crypto.Open(context.Background(), cfg, crypto.Options{Key: freshKey(46)})
 		if err == nil {
 			_ = db.Close()
-			t.Errorf("crypto.Open with page_size 1024 under PageSize 4096: want an error")
+			t.Errorf("crypto.Open with %v %v under PageSize 4096: want an error", cfg.Pragmas.Extra, cfg.URIParams)
 		}
+	}
+	// A bare page_size only reads it: Open still sets Options.PageSize.
+	db3, err := crypto.Open(context.Background(), sqlite.Config{Path: filepath.Join(t.TempDir(), "r.db"), URIParams: url.Values{"_pragma": {"page_size"}}}, crypto.Options{Key: freshKey(46), PageSize: 8192})
+	if err != nil {
+		t.Fatalf("crypto.Open with a bare page_size: %v", err)
+	}
+	defer db3.Close()
+	if _, err := db3.Exec(`CREATE TABLE t (v)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db3.QueryRow(`PRAGMA page_size`).Scan(&ps); err != nil {
+		t.Fatal(err)
+	}
+	if ps != 8192 {
+		t.Errorf("with a bare page_size: page_size = %d, want 8192", ps)
 	}
 	// One that agrees is kept.
 	db2, err := crypto.Open(context.Background(), sqlite.Config{Path: filepath.Join(t.TempDir(), "z.db"), Pragmas: sqlite.Pragmas{Extra: map[string]string{"page_size": "4096"}}}, crypto.Options{Key: freshKey(46)})

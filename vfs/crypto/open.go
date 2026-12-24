@@ -43,8 +43,9 @@ import (
 // connection unless cfg sets page_size itself, so a new database gets the page
 // size the cipher is sized for, in WAL mode too (the driver applies page_size
 // before journal_mode, after which a new page size no longer takes). A page_size
-// cfg sets that is not Options.PageSize is refused before Open registers
-// anything. An existing database keeps the page size it has.
+// cfg sets that is not Options.PageSize, read as SQLite reads it (decimal or
+// 0x hexadecimal, quoted or not), or that is not a number, is refused before
+// Open registers anything. An existing database keeps the page size it has.
 func Open(ctx context.Context, cfg sqlite.Config, opts Options) (*sqlite.DB, error) {
 	fail := func(err error) (*sqlite.DB, error) {
 		if cfg.VFSCloser != nil {
@@ -100,7 +101,8 @@ func Open(ctx context.Context, cfg sqlite.Config, opts Options) (*sqlite.DB, err
 
 // withPageSize returns p with page_size = pageSize added to its Extra pragmas,
 // unless p or uriParams already set page_size, in which case it must be
-// pageSize. The caller's Extra map is not modified.
+// pageSize. A bare page_size, which only reads it, does not count. The
+// caller's Extra map is not modified.
 func withPageSize(p sqlite.Pragmas, uriParams url.Values, pageSize int) (sqlite.Pragmas, error) {
 	// A key may be schema-qualified (main.page_size); a _pragma value is
 	// written page_size(N) or page_size=N.
@@ -109,7 +111,15 @@ func withPageSize(p sqlite.Pragmas, uriParams url.Values, pageSize int) (sqlite.
 		if name != "page_size" && name != "main.page_size" {
 			return false, nil
 		}
-		if n, err := strconv.Atoi(strings.TrimSpace(value)); err == nil && n != pageSize {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			return false, nil
+		}
+		n, ok := pragmaInt(value)
+		if !ok {
+			return true, fmt.Errorf("crypto: page_size %q is not a number; leave it out, Open sets Options.PageSize", value)
+		}
+		if n != int64(pageSize) {
 			return true, fmt.Errorf("crypto: page_size %d contradicts Options.PageSize %d; set Options.PageSize to the page size you want", n, pageSize)
 		}
 		return true, nil
@@ -143,6 +153,41 @@ func withPageSize(p sqlite.Pragmas, uriParams url.Values, pageSize int) (sqlite.
 	extra["page_size"] = strconv.Itoa(pageSize)
 	p.Extra = extra
 	return p, nil
+}
+
+// pragmaInt reads a pragma's integer value as SQLite does: decimal or 0x
+// hexadecimal, optionally signed, and optionally quoted as a string or an
+// identifier ('8192', "8192", [8192], `8192`).
+func pragmaInt(v string) (int64, bool) {
+	if len(v) >= 2 {
+		switch q := v[0]; {
+		case (q == '\'' || q == '"' || q == '`') && v[len(v)-1] == q,
+			q == '[' && v[len(v)-1] == ']':
+			v = strings.TrimSpace(v[1 : len(v)-1])
+		}
+	}
+	neg := false
+	switch {
+	case strings.HasPrefix(v, "-"):
+		neg, v = true, v[1:]
+	case strings.HasPrefix(v, "+"):
+		v = v[1:]
+	}
+	base := 10
+	if len(v) > 2 && v[0] == '0' && (v[1] == 'x' || v[1] == 'X') {
+		base, v = 16, v[2:]
+	}
+	if v == "" || strings.ContainsAny(v[:1], "+-") {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(v, base, 64)
+	if err != nil {
+		return 0, false
+	}
+	if neg {
+		n = -n
+	}
+	return n, true
 }
 
 // closerChain closes its closers in order, each once it has succeeded. A failure
