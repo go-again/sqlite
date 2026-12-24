@@ -19,6 +19,14 @@
 // to the database's `PRAGMA page_size` (default 4096); see
 // [Options.PageSize].
 //
+// Because a write that does not cover whole units rewrites the units it
+// touches, the VFS does not advertise SQLITE_IOCAP_POWERSAFE_OVERWRITE
+// (every other device flag of the wrapped VFS passes through), and it
+// reports a sector size of at least one unit. SQLite therefore pads each
+// synced WAL commit to a sector boundary, so a later frame never shares
+// a unit with a synced one: up to one sector of extra WAL per commit
+// made with synchronous=FULL or EXTRA.
+//
 // Cipher choice: Adiantum (default, 32-byte key, length-preserving
 // wide-block construction from lukechampine.com/adiantum) or
 // AES-XTS-256 (64-byte key = two AES-256 keys, golang.org/x/crypto/xts).

@@ -173,12 +173,23 @@ func xFileControlTrampoline(tls *libc.TLS, pFile uintptr, op int32, pArg uintptr
 	return cabi.CallXFileControl(tls, defaultMethodsFor(pFile).FxFileControl, pFile, op, pArg)
 }
 
+// xSectorSizeTrampoline reports at least auxCryptUnit. SQLite starts a
+// journal header after a sync, and pads a synced WAL commit, at sector
+// boundaries; a sector that is a whole number of cipher units keeps
+// what it writes next out of the units that hold what it has synced.
 func xSectorSizeTrampoline(tls *libc.TLS, pFile uintptr) int32 {
-	return cabi.CallXSectorSize(tls, defaultMethodsFor(pFile).FxSectorSize, pFile)
+	return max(cabi.CallXSectorSize(tls, defaultMethodsFor(pFile).FxSectorSize, pFile), auxCryptUnit)
 }
 
+// xDeviceCharacteristicsTrampoline clears SQLITE_IOCAP_POWERSAFE_OVERWRITE
+// and passes every other flag through. A write that starts or ends inside
+// a cipher unit rewrites the whole unit, bytes SQLite did not ask to
+// write included, so a crash can damage them: the promise powersafe
+// overwrite makes does not hold. Without it SQLite pads each synced WAL
+// commit to a sector boundary, so the next frame never shares a unit
+// with a synced one.
 func xDeviceCharacteristicsTrampoline(tls *libc.TLS, pFile uintptr) int32 {
-	return cabi.CallXSectorSize(tls, defaultMethodsFor(pFile).FxDeviceCharacteristics, pFile)
+	return cabi.CallXSectorSize(tls, defaultMethodsFor(pFile).FxDeviceCharacteristics, pFile) &^ sqlite3.SQLITE_IOCAP_POWERSAFE_OVERWRITE
 }
 
 // xShm* trampolines forward 1:1 to the wrapped VFS. The WAL

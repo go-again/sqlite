@@ -599,3 +599,45 @@ func TestCutWALUnitReadsAsTorn(t *testing.T) {
 		t.Errorf("integrity_check = %q, %v", ok, err)
 	}
 }
+
+// TestPowersafeOverwriteCleared: a unit rewrite rewrites bytes SQLite did not
+// ask to write, so the VFS must not promise powersafe overwrite. Without the
+// promise SQLite pads each synced WAL commit to a sector boundary, so the next
+// frame never shares a cipher unit with a synced one: a one-page commit leaves
+// a WAL longer than its header and one frame.
+func TestPowersafeOverwriteCleared(t *testing.T) {
+	name, cfs, err := crypto.New(crypto.Options{Key: freshKey(52)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cfs.Close() })
+	path := filepath.Join(t.TempDir(), "psow.db")
+	db, err := sql.Open(sqlite.DriverName, fmt.Sprintf("file:%s?vfs=%s&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)", path, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	defer db.Close()
+	for _, q := range []string{
+		`PRAGMA wal_autocheckpoint = 0`,
+		`CREATE TABLE t (v)`,
+		`PRAGMA wal_checkpoint(TRUNCATE)`,
+		`INSERT INTO t VALUES (1)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	fi, err := os.Stat(path + "-wal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const oneFrame = 32 + 24 + 4096
+	if fi.Size() <= oneFrame+auxUnit {
+		t.Errorf("WAL is %d bytes after a one-page synced commit: not padded, so powersafe overwrite is still advertised", fi.Size())
+	}
+}
+
+// auxUnit mirrors the package's 512-byte cipher unit for the files other than
+// the main database.
+const auxUnit = 512
