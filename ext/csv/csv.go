@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"strconv"
 	"strings"
 
@@ -249,26 +250,94 @@ func (c *cursor) Column(col int) (driver.Value, error) {
 		return nil, nil
 	}
 	txt := c.row[col]
-	typ := affinityText
+	typ := affinityBlob
 	if col < len(c.table.types) {
 		typ = c.table.types[col]
 	}
-	// SQLite's CSV semantics: empty cell in a non-TEXT column → NULL.
-	if txt == "" && typ != affinityText {
-		return nil, nil
-	}
 	switch typ {
-	case affinityInteger, affinityNumeric:
-		if i, err := strconv.ParseInt(txt, 10, 64); err == nil {
-			return i, nil
+	case affinityInteger, affinityNumeric, affinityReal:
+		// SQLite's CSV semantics: an empty cell in a numeric column is NULL.
+		if txt == "" {
+			return nil, nil
 		}
-		fallthrough
-	case affinityReal:
-		if f, err := strconv.ParseFloat(txt, 64); err == nil {
-			return f, nil
-		}
+		return numericAffinity(txt, typ == affinityReal), nil
 	}
 	return txt, nil
+}
+
+// numericAffinity converts txt the way SQLite converts text stored in a
+// column of NUMERIC or INTEGER affinity, or of REAL affinity when real is
+// set. Only SQLite's own numeric syntax converts: decimal digits with an
+// optional sign, point and exponent, inside optional spaces. Hex, NaN,
+// Inf, underscores and trailing junk stay text, as they do in SQLite.
+// Under NUMERIC and INTEGER affinity a real with an exact integer value,
+// like 3.0 or 1e3, becomes an integer when it lies strictly inside the
+// int64 range, the bound SQLite uses.
+func numericAffinity(txt string, real bool) driver.Value {
+	num, isInt := sqliteNumber(txt)
+	if num == "" {
+		return txt
+	}
+	if isInt && !real {
+		if i, err := strconv.ParseInt(num, 10, 64); err == nil {
+			return i
+		}
+	}
+	f, err := strconv.ParseFloat(num, 64)
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
+		return txt
+	}
+	if !real && f == math.Trunc(f) && f > -(1<<63) && f < 1<<63 {
+		return int64(f)
+	}
+	return f
+}
+
+// sqliteNumber returns txt with its surrounding spaces trimmed when it is
+// a well-formed SQLite numeric literal, and "" when it is not. isInt
+// reports that it has neither a point nor an exponent.
+func sqliteNumber(txt string) (num string, isInt bool) {
+	s := strings.Trim(txt, " \t\n\r\f\v")
+	i := 0
+	if i < len(s) && (s[i] == '+' || s[i] == '-') {
+		i++
+	}
+	digits := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+		digits++
+	}
+	isInt = true
+	if i < len(s) && s[i] == '.' {
+		isInt = false
+		i++
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+			digits++
+		}
+	}
+	if digits == 0 {
+		return "", false
+	}
+	if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
+		isInt = false
+		i++
+		if i < len(s) && (s[i] == '+' || s[i] == '-') {
+			i++
+		}
+		exp := 0
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+			exp++
+		}
+		if exp == 0 {
+			return "", false
+		}
+	}
+	if i != len(s) {
+		return "", false
+	}
+	return s, isInt
 }
 
 // --- named-arg value parsing helpers ---

@@ -51,13 +51,23 @@
 //
 // # Type affinity
 //
-// When `schema` is provided, the vtab scans each column declaration for
-// the keywords INTEGER / INT / REAL / FLOAT / DOUBLE / NUMERIC. Matching
-// columns return INTEGER or REAL when their CSV string parses; otherwise
-// the value is returned as TEXT (best-effort coercion, matches the
-// SQLite-bundled `csv.c` semantics). All other columns return TEXT.
+// When `schema` is provided, each column gets the affinity SQLite would
+// give it from its declared type alone, never its name: a type containing
+// INT is INTEGER; CHAR, CLOB or TEXT is TEXT; BLOB or no type at all is
+// BLOB; REAL, FLOA or DOUB is REAL; any other type is NUMERIC. A cell then
+// reads back the way SQLite would store it in a column of that affinity:
+// under INTEGER, NUMERIC and REAL affinity a cell in SQLite's numeric
+// syntax (digits with an optional sign, point and exponent) becomes a
+// number, and a NUMERIC or INTEGER cell like 3.0 or 1e3 becomes an
+// integer. Anything else, including hex, NaN and Inf, stays TEXT, as do
+// all cells of TEXT and BLOB columns, so "007" in a `zip` or `zip TEXT`
+// column keeps its leading zeros.
 //
-// Empty CSV cells in non-TEXT columns return SQL NULL.
+// Empty CSV cells in INTEGER, NUMERIC and REAL columns return SQL NULL.
+//
+// Header cells become column names quoted as identifiers, so a header
+// such as `order` or `group` is a valid column; quote it in queries
+// (`SELECT "order" FROM t`).
 //
 // # Sandboxed filesystems
 //
@@ -77,8 +87,9 @@
 // # Acknowledgement
 //
 // Ported from [ncruces/ext/csv]. Function lineup and named-arg shape
-// match upstream; the type-affinity parser is intentionally simpler
-// (keyword scan, not a full DDL parser).
+// match upstream; the schema parser is intentionally simpler than
+// SQLite's (it reads column names and declared types, not a full DDL
+// grammar).
 //
 // [ncruces/ext/csv]: https://pkg.go.dev/github.com/ncruces/go-sqlite3/ext/csv
 package csv

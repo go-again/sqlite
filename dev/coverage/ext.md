@@ -30,6 +30,8 @@ Status legend:
 | ext | Behavior | Test pin |
 |---|---|---|
 | bloom | on reconnect, a shadow row with an empty or NULL bit array (which divided by zero), no hash functions (every word looked present) or no row at all makes queries and inserts fail with an error, while `DROP TABLE` still works; `k`, given or default, is bounded to 1..1024 | `TestBloom_CorruptStorageRefused`, `TestBloom_HashCountBounded`, `TestBloom_DefaultHashCountBounded` |
+| csv | a header cell that is an SQL keyword (`order`, `group`, `check`, …) makes a valid quoted column (the DDL failed) | `TestCSV_KeywordHeaders` |
+| csv | `schema=` affinity comes from the declared type alone, never the column name; no type is BLOB affinity (text kept); only SQLite's numeric syntax converts, so `nan`, `Infinity`, `0x1p3` stay text; checked cell by cell against a real table with the same declaration | `TestCSV_AffinityMatchesSQLite` |
 | bloom, spellfix1 | dropping the virtual table succeeds when its `<name>_storage` shadow table is already gone, on a fresh connection too (`Destroy` uses `DROP TABLE IF EXISTS`; bloom's reconnect no longer fails) | `TestDestroyWithoutStorage` (both packages), `TestBloom_DropWithoutStorage` |
 
 `array` supports two binding styles: transparent via `sqlite.Pointer(slice)` (preferred — the binding lasts one execution and is released when it ends, no caller cleanup needed) and explicit `array.Bind(c, slice) → token, release()` for long-lived bindings or int64-sentinel use cases.
