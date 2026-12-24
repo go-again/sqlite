@@ -43,9 +43,9 @@ func (s *Store) Clone(ctx context.Context, srcID int64) (int64, error) {
 func (s *Store) cloneObjectTx(ctx context.Context, sc *sql.Conn, srcID int64) (int64, bool, error) {
 	// Stamp created_at with the store clock, like Create — a clone (and the
 	// version snapshot built on it) is a new object born now, NOT a copy of the
-	// source's age. This keeps 0 meaning only "back-filled legacy row", which the
-	// age-based sweep relies on; copying the source's time would let a fresh clone
-	// read as arbitrarily old.
+	// source's age: copying the source's time would let a fresh clone read as
+	// arbitrarily old to an age-based sweep. last_version starts at 0 (its
+	// default): the clone has no versions of its own.
 	res, err := sc.ExecContext(ctx,
 		`INSERT INTO `+s.objs+` (size, chunk, codec, level, keep_versions, max_age, created_at) `+
 			`SELECT size, chunk, codec, level, keep_versions, max_age, ? FROM `+s.objs+` WHERE id = ?`,

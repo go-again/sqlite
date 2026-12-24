@@ -15,12 +15,14 @@
 // block — the reference-counted row that actually holds its bytes. A block is
 // allocated full (via zeroblob, the one correct use) the first time any byte in
 // its chunk is written, then written in place with incremental BLOB I/O — so a
-// value never grows and the zeroblob/`||` trap never arises. Growth is just new
-// chunk and block rows. The object's logical size is authoritative: reads clamp
-// to it, and a chunk that was never written reads back as zeros (sparse holes
-// are free). When a block is referenced by more than one chunk it is copied
-// before an in-place write (copy-on-write), so chunks that share a block stay
-// independent — the foundation for cheap whole-object copies.
+// value never grows and the zeroblob/`||` trap never arises. (Under [WithDedup]
+// a write of a whole raw chunk stores the chunk-size block whole instead, so it
+// can be shared.) Growth is just new chunk and block rows. The object's logical
+// size is authoritative: reads clamp to it, and a chunk that was never written
+// reads back as zeros (sparse holes are free). When a block is referenced by
+// more than one chunk it is copied before an in-place write (copy-on-write), so
+// chunks that share a block stay independent — the foundation for cheap
+// whole-object copies.
 //
 // # Usage
 //
@@ -103,7 +105,7 @@
 //
 // # Bulk and atomic writes
 //
-// [Store.WriteAt] commits each write in its own transaction. To run many writes
+// [Writer.WriteAt] commits each write in its own transaction. To run many writes
 // in one transaction — amortizing the per-write commit (and fsync) for a bulk
 // load or stream, and committing them atomically — use [Store.Batch]:
 //

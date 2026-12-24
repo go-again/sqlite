@@ -18,7 +18,7 @@ import (
 
 // VersionInfo describes one stored version of an object.
 type VersionInfo struct {
-	VersionNo int64     // monotonically increasing per object, starting at 1
+	VersionNo int64     // per object: 1 for the first, then increasing; never reused, even after a prune
 	CreatedAt time.Time // when the version was taken (store clock)
 	Label     string    // optional caller label ("" if none)
 	Size      int64     // logical size of the object at the time of the snapshot
@@ -39,7 +39,8 @@ func WithLabel(label string) VersionOption {
 }
 
 // NewVersion snapshots object objID's current content as a new version and
-// returns its version number (1 for the first, increasing thereafter). The
+// returns its version number (1 for the first, increasing thereafter, and never
+// reused: pruning a version does not free its number). The
 // snapshot shares all blocks with the live object copy-on-write, so it is
 // O(metadata). After recording it, the object's retention [Policy] is applied
 // (see [Store.SetRetention]). Returns [ErrNotFound] if objID does not exist, and
@@ -58,8 +59,10 @@ func (s *Store) NewVersion(ctx context.Context, objID int64, opts ...VersionOpti
 		if !existed {
 			return fmt.Errorf("blobstore: NewVersion %d: %w", objID, ErrNotFound)
 		}
+		// Numbered from the object's own counter, not from the versions it still
+		// has, so a number is never reused after a prune removes the newest.
 		if err := sc.QueryRowContext(ctx,
-			`SELECT coalesce(max(version_no), 0) + 1 FROM `+s.versions+` WHERE obj = ?`, objID).Scan(&versionNo); err != nil {
+			`UPDATE `+s.objs+` SET last_version = last_version + 1 WHERE id = ? RETURNING last_version`, objID).Scan(&versionNo); err != nil {
 			return fmt.Errorf("blobstore: NewVersion %d: %w", objID, err)
 		}
 		var label any

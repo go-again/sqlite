@@ -12,7 +12,7 @@
 
 | Feature | Status | Test | Notes |
 |---|---|---|---|
-| `Open(db, name, …Option)` + auto-migrate four tables | ✓ typed | `TestRoundTrip`, `TestReattachAcrossStore` | `<name>_objects` + `<name>_blocks` (refcounted chunk bytes) + `<name>_chunks` (the (obj,seq)→block mapping) + `<name>_versions`, plus a partial unique `<name>_blocks_hash` index; idempotent (`IF NOT EXISTS`); name validated as a SQL identifier (`TestOpenInvalidName`, `TestValidIdent`). |
+| `Open(db, name, …Option)` + auto-migrate four tables | ✓ typed | `TestRoundTrip`, `TestReattachAcrossStore`, `TestOpenRefusesIncompatibleSchema` | `<name>_objects` + `<name>_blocks` (refcounted chunk bytes) + `<name>_chunks` (the (obj,seq)→block mapping) + `<name>_versions`, plus a partial unique `<name>_blocks_hash` index; idempotent (`IF NOT EXISTS`); name validated as a SQL identifier (`TestOpenInvalidName`, `TestValidIdent`). A store whose tables an earlier, incompatible version created (no `last_version` column) is refused by `Open` and `OpenReadOnly` before any DDL runs. |
 | `OpenReadOnly(db, name)` + `ErrReadOnly` | ✓ typed | `TestOpenReadOnly`, `TestOpenReadOnlyNotProvisioned` | Reattaches with no DDL (read-only media / snapshot browsing); errors if the store is not provisioned; every mutator returns `ErrReadOnly`; reads behave normally. |
 | `Create(ctx) → id` | ✓ typed | `TestRoundTrip` | New empty object; chunk size frozen per object. |
 | `Size(ctx, id)` | ✓ typed | `TestRoundTrip`, `TestNotFound` | Logical length; `ErrNotFound` for a missing id. |
@@ -44,6 +44,11 @@
 | Object metadata + at-rest ratio (`Stat`) | ✓ typed | `TestStatRatioAndMetadata`, `TestCloneSharesAndStat` | Returns logical size, stored bytes split into `UniqueBytes` (blocks this object alone references) and `SharedBytes` (shared with a clone/version), the at-rest compression ratio (computed from block sizes — not a maintained column), chunk size, mode, level. |
 | Compression: bounded decode (bomb defense) | ✓ typed | `TestDecodeChunkBoundRejectsBomb` | Decode capped at chunk size + 1; rejects over-large frames. |
 | Exported `Compress`/`Decompress` (standalone codec) | ✓ typed | `TestCompressDecompressExported` | The store's chunk codec for values kept outside the store (inlined in a row): round-trips and shrinks compressible input, verbatim fallback for `CompressionNone`/incompressible (never grown), and a bounded `Decompress` (bomb guard). |
+| Object ids are never reused (`AUTOINCREMENT`) | ✓ typed | `TestObjectIDsNotReused` | A `Writer` kept across `Delete` gets `ErrNotFound`, never writes into a later object. |
+| Version numbers are never reused | ✓ typed | `TestVersionNumbersNotReusedAfterPrune` | Numbered from the object's `last_version` counter, so a prune that removes the newest version does not free its number. |
+| Dedup across dedup and non-dedup handles | ✓ typed | `TestDedupHashClearedByNonDedupWrite` | Any in-place raw write drops the block's content hash, whatever the writing handle's `WithDedup` setting, so a later dedup write can never map onto mutated bytes. |
+| Dedup of raw full-chunk writes | ✓ typed | `TestDedupRawFullChunk` | Under `WithDedup` a raw write covering a whole chunk is stored as a whole (hashed) block; a partial write diverges copy-on-write. |
+| `WriteAtFrom` on a missing or corrupt object | ✓ typed | `TestWriteAtFromNotFound`, `TestWriteAtFromCorruptChunk` | `ErrNotFound` for a missing id (`Store` and `ConnStore`); an invalid stored chunk size is an error before any read. |
 | Caller-transaction writes (`OnConn`) | ✓ typed | `TestOnConnJoinsTx`, `TestOnConnRollback`, `TestOnConnMultiChunkOneTx` | `Store.OnConn(*sql.Conn)` runs `Create`/`WriteAt`/`Batch`/`WriteAtFrom`/`Truncate`/`Delete`/`ReadAt`/`Size` on a caller-held connection, joining its open transaction (per-connection): content is invisible to other connections until commit, commits atomically with the caller's own rows, rolls back with them, multi-chunk content shares one transaction, and an in-tx read sees uncommitted writes. The `*OnConn` transaction bodies are shared with the pooled methods. |
 
 ## Design invariants (asserted by the tests above)

@@ -59,9 +59,11 @@ func WithCompression(c Compression) Option {
 // whose resulting block is byte-identical to one already stored references that
 // block (bumping its refcount) instead of inserting a copy, giving cross-object
 // dedup of identical content. It costs a content hash per full-block write, so
-// leave it off for write-hot or already-unique data. It applies to compressed
-// objects and full-chunk writes; raw in-place partial writes are not
-// deduplicated (their bytes are mutated in place, not written whole).
+// leave it off for write-hot or already-unique data. It applies to every write
+// of a whole block: any write to a compressed object, a write covering a whole
+// chunk of a raw object, and the chunks rewritten by a mode change. A raw
+// write of part of a chunk is not deduplicated: its bytes are mutated in
+// place, not written whole.
 func WithDedup() Option {
 	return func(s *Store) { s.dedup = true }
 }

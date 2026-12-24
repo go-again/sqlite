@@ -12,8 +12,8 @@ import (
 // chunk (id, seq), but first looks for an already-stored block with identical
 // content and references that instead of writing a copy. A write of unchanged
 // content is a no-op; a write to new content repoints the chunk and releases its
-// previous block. Only full-block writes (compressed objects, full-chunk
-// updates, mode conversion) flow through here — raw in-place partial writes are
+// previous block. Only full-block writes (compressed objects, raw full-chunk
+// writes, mode conversion) flow through here — raw in-place partial writes are
 // not deduplicated.
 func (s *Store) putBlockDedup(ctx context.Context, sc *sql.Conn, id, seq int64, data []byte, enc int) error {
 	h := blockHash(data, enc)

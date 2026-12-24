@@ -664,9 +664,9 @@ func TestEmptyAndNegativeArgs(t *testing.T) {
 
 // TestInvalidChunkGuard verifies a row with a non-positive chunk size (which
 // only a foreign writer could create — our own CHECK forbids it) yields an
-// error rather than an integer divide-by-zero panic. The objects table is
-// pre-created WITHOUT the CHECK so the poison row can be inserted; the guard
-// fires on the chunk size before any chunk/block row is touched.
+// error rather than an integer divide-by-zero panic. The poison rows go in
+// through a connection with CHECK constraints ignored; the guard fires on the
+// chunk size before any chunk/block row is touched.
 func TestInvalidChunkGuard(t *testing.T) {
 	db, err := sqlite.OpenWAL(filepath.Join(t.TempDir(), "poison.db"))
 	if err != nil {
@@ -674,15 +674,19 @@ func TestInvalidChunkGuard(t *testing.T) {
 	}
 	t.Cleanup(func() { db.Close() })
 	ctx := context.Background()
-	if _, err := db.ExecContext(ctx,
-		`CREATE TABLE files_objects(id INTEGER PRIMARY KEY, size INTEGER NOT NULL DEFAULT 0, chunk INTEGER NOT NULL)`); err != nil {
-		t.Fatal(err)
-	}
-	s, err := Open(db, "files") // reuses the no-CHECK objects table (IF NOT EXISTS)
+	s, err := Open(db, "files")
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := db.ExecContext(ctx, `INSERT INTO files_objects(size, chunk) VALUES (10, 0)`)
+	foreign, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer foreign.Close()
+	if _, err := foreign.ExecContext(ctx, `PRAGMA ignore_check_constraints = ON`); err != nil {
+		t.Fatal(err)
+	}
+	res, err := foreign.ExecContext(ctx, `INSERT INTO files_objects(size, chunk) VALUES (10, 0)`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -704,7 +708,7 @@ func TestInvalidChunkGuard(t *testing.T) {
 
 	// A chunk size past the ceiling is rejected before any allocation, rather
 	// than driving a multi-GiB make/Grow.
-	res, err = db.ExecContext(ctx, `INSERT INTO files_objects(size, chunk) VALUES (10, ?)`, int64(maxChunkSize)+1)
+	res, err = foreign.ExecContext(ctx, `INSERT INTO files_objects(size, chunk) VALUES (10, ?)`, int64(maxChunkSize)+1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -943,64 +947,6 @@ func TestListObjects(t *testing.T) {
 	}
 	if recs[0].Size != 0 || recs[1].Size != 5 {
 		t.Fatalf("ListObjects sizes = [%d %d], want [0 5]", recs[0].Size, recs[1].Size)
-	}
-}
-
-// TestListObjectsLegacyMigration provisions a store whose objects table predates
-// the created_at column, confirms Open back-fills the column, and confirms a row
-// written before the migration reports a zero CreatedAt while a freshly created
-// one carries the real clock.
-func TestListObjectsLegacyMigration(t *testing.T) {
-	skipUnderRace(t)
-	db, err := sqlite.OpenWAL(filepath.Join(t.TempDir(), "legacy.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-	ctx := context.Background()
-
-	// Pre-create the objects table in its pre-created_at shape and drop in a row;
-	// Open's CREATE TABLE IF NOT EXISTS leaves it alone, and addColumnIfMissing
-	// must then add created_at (the legacy row defaulting to 0 = unknown).
-	if _, err := db.ExecContext(ctx,
-		`CREATE TABLE files_objects (id INTEGER PRIMARY KEY, size INTEGER NOT NULL DEFAULT 0, `+
-			`chunk INTEGER NOT NULL CHECK(chunk > 0), codec INTEGER NOT NULL DEFAULT 0, `+
-			`level INTEGER NOT NULL DEFAULT 0, `+
-			`keep_versions INTEGER NOT NULL DEFAULT 0, max_age INTEGER NOT NULL DEFAULT 0)`); err != nil {
-		t.Fatal(err)
-	}
-	res, err := db.ExecContext(ctx, `INSERT INTO files_objects (size, chunk) VALUES (7, 4096)`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacyID, _ := res.LastInsertId()
-
-	s, err := Open(db, "files")
-	if err != nil {
-		t.Fatalf("Open on legacy store: %v", err)
-	}
-	clk := time.Unix(1_700_000_000, 0)
-	s.now = func() time.Time { return clk }
-	fresh, _ := s.Create(ctx)
-
-	recs, err := s.ListObjects(ctx)
-	if err != nil {
-		t.Fatalf("ListObjects: %v", err)
-	}
-	byID := map[int64]ObjectRecord{}
-	for _, r := range recs {
-		byID[r.ID] = r
-	}
-	if got := byID[legacyID]; !got.CreatedAt.IsZero() {
-		t.Errorf("legacy row CreatedAt = %v, want zero", got.CreatedAt)
-	}
-	if got := byID[fresh]; !got.CreatedAt.Equal(clk) {
-		t.Errorf("fresh row CreatedAt = %v, want %v", got.CreatedAt, clk)
-	}
-
-	// Re-Open must be a no-op (idempotent migration, no "duplicate column" error).
-	if _, err := Open(db, "files"); err != nil {
-		t.Fatalf("re-Open after migration: %v", err)
 	}
 }
 

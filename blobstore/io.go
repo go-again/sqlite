@@ -161,7 +161,7 @@ func (s *Store) writeOnConn(ctx context.Context, sc *sql.Conn, id int64, p []byt
 //
 // The [io.WriterAt] passed to fn is valid only for the duration of the call and
 // is NOT safe for concurrent use (it is bound to one connection/transaction);
-// drive its WriteAt calls sequentially. [Store.WriteAt] is unaffected — it keeps
+// drive its WriteAt calls sequentially. [Writer.WriteAt] is unaffected — it keeps
 // its own per-call transaction and stays safe for concurrent use across handles.
 //
 // Batch holds the write lock for the whole callback, so keep fn tight: do not
@@ -270,8 +270,15 @@ type (
 // differ.
 func (s *Store) chunkSizeOf(ctx context.Context, q queryRower, id int64) (int64, error) {
 	var chunk int64
-	if err := q.QueryRowContext(ctx, `SELECT chunk FROM `+s.objs+` WHERE id = ?`, id).Scan(&chunk); err != nil {
+	err := q.QueryRowContext(ctx, `SELECT chunk FROM `+s.objs+` WHERE id = ?`, id).Scan(&chunk)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("blobstore: WriteAtFrom %d: %w", id, ErrNotFound)
+	}
+	if err != nil {
 		return 0, fmt.Errorf("blobstore: WriteAtFrom %d: %w", id, err)
+	}
+	if err := checkChunk(id, chunk); err != nil {
+		return 0, err
 	}
 	return chunk, nil
 }
@@ -398,7 +405,12 @@ func eachChunkSpan(off, n, chunk int64, fn func(seq, inOff, span, bufOff int64) 
 // in-place incremental BLOB I/O. It resolves a privately-owned block for the
 // chunk first (allocating a zeroblob on first use, copy-on-write if the block is
 // shared) so the in-place write never disturbs another chunk sharing the block.
+// Under [WithDedup] a write of the whole chunk is stored as a whole block
+// instead, so identical full chunks share one block.
 func (s *Store) writeChunkRaw(ctx context.Context, sc *sql.Conn, id, seq, chunk, inOff int64, src []byte) error {
+	if s.dedup && inOff == 0 && int64(len(src)) == chunk {
+		return s.chunkPutRaw(ctx, sc, id, seq, src)
+	}
 	block, err := s.privateRawBlock(ctx, sc, id, seq, chunk)
 	if err != nil {
 		return err

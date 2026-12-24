@@ -121,12 +121,11 @@ func main() {
 		log.Fatalf("compressed WriteAt: %v", err)
 	}
 	cw.Close()
-	csize, _ := cstore.Size(ctx, cid)
-
 	// The logical size is the full payload; the bytes on disk are far fewer.
-	var stored int64
-	_ = db.QueryRowContext(ctx,
-		`SELECT COALESCE(SUM(length(data)), 0) FROM compressed_chunks WHERE obj = ?`, cid).Scan(&stored)
-	fmt.Printf("compressed object: logical=%d bytes, stored=%d bytes (%.1fx)\n",
-		csize, stored, float64(csize)/float64(stored))
+	info, err := cstore.Stat(ctx, cid)
+	if err != nil {
+		log.Fatalf("Stat compressed: %v", err)
+	}
+	fmt.Printf("compressed object: logical=%d bytes, stored=%d bytes (%.1fx smaller)\n",
+		info.Size, info.StoredBytes, 1/info.Ratio)
 }

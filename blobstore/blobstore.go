@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"iter"
-	"strings"
 	"time"
 
 	sqlite "gosqlite.org"
@@ -108,6 +107,9 @@ func OpenReadOnly(db *sqlite.DB, name string) (*Store, error) {
 	if err := s.requireProvisioned(context.Background()); err != nil {
 		return nil, err
 	}
+	if err := s.checkSchema(context.Background()); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 
@@ -141,17 +143,24 @@ func prepareStore(db *sqlite.DB, name string, opts ...Option) (*Store, error) {
 }
 
 func (s *Store) migrate(ctx context.Context) error {
+	if err := s.checkSchema(ctx); err != nil {
+		return err
+	}
 	stmts := []string{
 		// keep_versions/max_age hold the per-object retention policy ([Policy]);
 		// 0 means unlimited / no age bound.
+		// AUTOINCREMENT: an id is never handed out twice, so a handle or an
+		// external reference to a deleted object can never reach a new one.
 		`CREATE TABLE IF NOT EXISTS ` + s.objs + ` (` +
-			`id INTEGER PRIMARY KEY, size INTEGER NOT NULL DEFAULT 0, ` +
+			`id INTEGER PRIMARY KEY AUTOINCREMENT, size INTEGER NOT NULL DEFAULT 0, ` +
 			`chunk INTEGER NOT NULL CHECK(chunk > 0), codec INTEGER NOT NULL DEFAULT 0, ` +
 			`level INTEGER NOT NULL DEFAULT 0, ` +
 			`keep_versions INTEGER NOT NULL DEFAULT 0, max_age INTEGER NOT NULL DEFAULT 0, ` +
-			// created_at is the store-clock time (UnixNano) at Create; 0 for rows
-			// back-filled by the migration below (their true age is unknown).
-			`created_at INTEGER NOT NULL DEFAULT 0)`,
+			// created_at is the store-clock time (UnixNano) at Create.
+			`created_at INTEGER NOT NULL DEFAULT 0, ` +
+			// last_version is the number of the object's newest version ever
+			// taken, pruned or not, so a version number is never reused.
+			`last_version INTEGER NOT NULL DEFAULT 0)`,
 		// blocks holds the chunk bytes once, refcounted: refs counts the chunk
 		// mappings pointing at the row, so a block shared by a clone is copied on
 		// write and freed when the last reference goes. enc records the byte
@@ -183,38 +192,22 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("blobstore: migrate: %w", err)
 		}
 	}
-	// created_at was added after the initial objects schema. CREATE TABLE IF NOT
-	// EXISTS leaves an already-provisioned store untouched, so add the column
-	// explicitly on stores that predate it. SQLite requires a constant default on
-	// ADD COLUMN, so back-filled rows read as 0 (unknown age) — the safe direction
-	// for an age-based orphan sweep, which then treats them as old enough to reap.
-	if err := s.addColumnIfMissing(ctx, s.name+"_objects", "created_at",
-		`ALTER TABLE `+s.objs+` ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0`); err != nil {
-		return err
-	}
 	return nil
 }
 
-// addColumnIfMissing runs ddl (an ALTER TABLE ADD COLUMN) only when table lacks
-// col, keeping the migration idempotent — a second Open on an already-migrated
-// store is a no-op rather than a "duplicate column name" error. The check and the
-// ALTER are not one atomic step, so two Opens racing on the same fresh store can
-// both see the column missing; the loser's ALTER then fails with duplicate-column,
-// which is treated as success (the column exists either way).
-func (s *Store) addColumnIfMissing(ctx context.Context, table, col, ddl string) error {
-	var n int
+// checkSchema refuses a store whose tables an earlier version of this package
+// created with a different, incompatible schema. CREATE TABLE IF NOT EXISTS
+// leaves such tables as they are, so without the check the store would fail
+// later, on the first statement that reads a missing column.
+// A store not created yet passes.
+func (s *Store) checkSchema(ctx context.Context) error {
+	var cols, n int
 	if err := s.db.QueryRowContext(ctx,
-		`SELECT count(*) FROM pragma_table_info(?) WHERE name = ?`, table, col).Scan(&n); err != nil {
-		return fmt.Errorf("blobstore: migrate: %w", err)
+		`SELECT count(*), count(*) FILTER (WHERE name = 'last_version') FROM pragma_table_info(?)`, s.name+"_objects").Scan(&cols, &n); err != nil {
+		return fmt.Errorf("blobstore: %q: %w", s.name, err)
 	}
-	if n > 0 {
-		return nil
-	}
-	if _, err := s.db.ExecContext(ctx, ddl); err != nil {
-		if strings.Contains(err.Error(), "duplicate column name") {
-			return nil // lost the race with a concurrent Open; the column is present
-		}
-		return fmt.Errorf("blobstore: migrate: %w", err)
+	if cols > 0 && n == 0 {
+		return fmt.Errorf("blobstore: %q has an incompatible schema, created by an earlier version of this package; create a new store and copy the objects into it", s.name)
 	}
 	return nil
 }
@@ -499,21 +492,18 @@ func (s *Store) List(ctx context.Context) ([]int64, error) {
 // single indexed scan, without a per-object [Store.Stat].
 type ObjectRecord struct {
 	ID        int64     // object id
-	CreatedAt time.Time // when [Store.Create] / [Store.Clone] made it (store clock); zero only for a row predating created_at tracking
+	CreatedAt time.Time // when [Store.Create] / [Store.Clone] made it (store clock)
 	Size      int64     // logical (uncompressed) length in bytes
 }
 
-// scanObjectRecord reads one row of (id, created_at, size) into an ObjectRecord,
-// mapping a zero created_at (a back-filled legacy row) to a zero CreatedAt.
+// scanObjectRecord reads one row of (id, created_at, size) into an ObjectRecord.
 func scanObjectRecord(rows *sql.Rows) (ObjectRecord, error) {
 	var rec ObjectRecord
 	var createdAt int64
 	if err := rows.Scan(&rec.ID, &createdAt, &rec.Size); err != nil {
 		return ObjectRecord{}, err
 	}
-	if createdAt != 0 {
-		rec.CreatedAt = time.Unix(0, createdAt)
-	}
+	rec.CreatedAt = time.Unix(0, createdAt)
 	return rec, nil
 }
 
@@ -562,8 +552,6 @@ func (s *Store) Objects(ctx context.Context) iter.Seq2[ObjectRecord, error] {
 // plus each object's creation time and logical size, for an age-aware referential
 // sweep — e.g. reaping objects that no application row references AND that are
 // older than a grace period — without tracking creation times out of band.
-// Objects created before the store gained created_at tracking report a zero
-// CreatedAt.
 //
 // It materializes every record; for a store with a very large object count,
 // stream with [Store.Objects] or page with [Store.ListObjectsAfter] instead.
@@ -818,8 +806,9 @@ func (s *Store) chunkPutCompressed(ctx context.Context, sc *sql.Conn, id, seq in
 
 // chunkPutRaw stores plain (length == chunk) as the raw chunk (id, seq): the
 // stored value is the plaintext itself — a chunk-size blob OpenBlob can address
-// in place — with enc verbatim. Used when converting an object to raw mode; the
-// normal raw write path allocates with zeroblob and writes in place instead.
+// in place — with enc verbatim. Used when converting an object to raw mode, and
+// for a whole-chunk raw write under [WithDedup]; the normal raw write path
+// allocates with zeroblob and writes in place instead.
 func (s *Store) chunkPutRaw(ctx context.Context, sc *sql.Conn, id, seq int64, plain []byte) error {
 	return s.putBlock(ctx, sc, id, seq, plain, encVerbatim)
 }
@@ -894,12 +883,11 @@ func (s *Store) privateRawBlock(ctx context.Context, sc *sql.Conn, id, seq, chun
 	if refs <= 1 {
 		// The block is about to be mutated in place. If dedup gave it a content
 		// hash, drop the hash first so the index can never match a block whose
-		// bytes are about to change underneath it.
-		if s.dedup {
-			if _, err := sc.ExecContext(ctx,
-				`UPDATE `+s.blocks+` SET hash = NULL WHERE id = ? AND hash IS NOT NULL`, cur); err != nil {
-				return 0, err
-			}
+		// bytes are about to change underneath it. Whatever this handle's own
+		// dedup setting: a dedup handle over the same tables may have hashed it.
+		if _, err := sc.ExecContext(ctx,
+			`UPDATE `+s.blocks+` SET hash = NULL WHERE id = ? AND hash IS NOT NULL`, cur); err != nil {
+			return 0, err
 		}
 		return cur, nil
 	}
