@@ -14,7 +14,9 @@
 // time the database is open and queries it in place. The main database is never
 // on disk in a weaker form than configured: never uncompressed when compression is
 // on, never plaintext when a key is set. The rollback journal and the -wal hold
-// uncompressed page images; they are encrypted when a key is set. Durability is
+// uncompressed page images; they are encrypted when a key is set, and an
+// encrypted rollback journal keeps its exact length, which SQLite's crash
+// recovery reads. Durability is
 // per-TRANSACTION: each commit atomically flips a ping-pong superblock, so a crash
 // leaves the last committed state whole, and under WAL SQLite recovers the commits
 // the -wal holds (in an authenticated container, as far as it is sealed; see

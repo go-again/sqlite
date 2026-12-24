@@ -230,6 +230,9 @@ func passDomain(flags vfs.OpenFlags) byte {
 
 // Delete removes a file (a journal, typically). A missing file is not an error.
 func (v *VFS) Delete(name string, _ bool) error {
+	if testHookDeleted != nil {
+		defer testHookDeleted(name)
+	}
 	if c, kind := authSidecar(name); c != nil {
 		return c.deleteSidecar(name, kind)
 	}
@@ -238,6 +241,9 @@ func (v *VFS) Delete(name string, _ bool) error {
 	}
 	return nil
 }
+
+// testHookDeleted, when set, runs after each [VFS.Delete], with the name.
+var testHookDeleted func(name string)
 
 // Access reports whether name exists / is accessible.
 //
@@ -813,6 +819,7 @@ type passFile struct {
 	cipher crypto.PageCipher // nil = plain passthrough
 	domain byte
 	side   *sideState // the file's authentication, in an authenticated container (see sideState)
+	exact  bool       // an encrypted rollback journal: its exact length is kept (see exactOnDisk)
 }
 
 func openPass(name string, flags vfs.OpenFlags, cipher crypto.PageCipher) (*passFile, error) {
@@ -837,7 +844,7 @@ func openPass(name string, flags vfs.OpenFlags, cipher crypto.PageCipher) (*pass
 	if err != nil {
 		return nil, err
 	}
-	return &passFile{f: f, cipher: cipher, domain: passDomain(flags)}, nil
+	return &passFile{f: f, cipher: cipher, domain: passDomain(flags), exact: cipher != nil && flags.Has(vfs.OpenMainJournal)}, nil
 }
 
 // cryptPages encrypts or decrypts each whole auxCryptUnit-sized unit in span (a
@@ -891,6 +898,9 @@ func (p *passFile) ReadAt(b []byte, off int64) (int, error) {
 	if p.cipher == nil {
 		return p.f.ReadAt(b, off)
 	}
+	if p.exact {
+		return p.readExact(b, off)
+	}
 	u := auxCryptUnit
 	unitStart := (off / u) * u
 	unitEnd := (off + int64(len(b)) + u - 1) / u * u
@@ -922,6 +932,9 @@ func (p *passFile) WriteAt(b []byte, off int64) (int, error) {
 	}
 	if p.cipher == nil {
 		return p.f.WriteAt(b, off)
+	}
+	if p.exact {
+		return p.writeExact(b, off)
 	}
 	u := auxCryptUnit
 	unitStart := (off / u) * u
@@ -955,10 +968,14 @@ func (p *passFile) WriteAt(b []byte, off int64) (int, error) {
 // Truncate resizes the file. An encrypted one is cut at the next whole cipher
 // unit at or above n, never inside one, which could no longer be decrypted. The
 // few bytes kept past n are ones SQLite already ignores: frames of an earlier
-// WAL generation, or records past a journal's count.
+// WAL generation. An encrypted rollback journal keeps n exactly (see
+// [exactOnDisk]).
 func (p *passFile) Truncate(n int64) error {
 	if p.side != nil {
 		return p.truncateAuth(n)
+	}
+	if p.exact {
+		return p.truncateExact(n)
 	}
 	if p.cipher != nil {
 		n = (n + auxCryptUnit - 1) / auxCryptUnit * auxCryptUnit
@@ -982,15 +999,19 @@ func (p *passFile) SectorSize() int { return defaultBlockSize }
 // synced (see [mainFile.DeviceCharacteristics]).
 func (p *passFile) DeviceCharacteristics() vfs.DeviceFlags { return 0 }
 
-// Size is the file's length; for an encrypted one, its whole cipher units. The
-// VFS writes only whole units, so a unit cut short is the tail of a write torn
-// by a crash. It can't be decrypted, and is reported as past the end, where
-// SQLite ignores an incomplete WAL frame or journal record.
+// Size is the file's length; for an encrypted one other than a rollback journal,
+// its whole cipher units. The VFS writes only whole units, so a unit cut short
+// is the tail of a write torn by a crash. It can't be decrypted, and is reported
+// as past the end, where SQLite ignores an incomplete WAL frame. An encrypted
+// rollback journal reports its exact length (see [exactOnDisk]).
 func (p *passFile) Size() (int64, error) {
 	if st := p.side; st != nil {
 		st.mu.RLock()
 		defer st.mu.RUnlock()
 		return st.size, st.initErr
+	}
+	if p.exact {
+		return p.sizeExact()
 	}
 	fi, err := p.f.Stat()
 	if err != nil {
