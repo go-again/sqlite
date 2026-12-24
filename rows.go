@@ -198,30 +198,30 @@ func (r *rows) value(i int) (driver.Value, error) {
 		// but we put make this compatibility optional behind a DSN query
 		// parameter, because this changes API behavior, so an opt-in is
 		// needed.
-		switch r.ColumnTypeDatabaseTypeName(i) {
-		case "DATE", "DATETIME", "TIMESTAMP":
-			// Check for explicit opt-in first. This fixes the bug for
-			// micro/nano users without breaking the legacy heuristic for
-			// existing users.
-			switch r.c.integerTimeFormat {
-			case "unix_micro":
-				return r.c.applyTimezone(time.UnixMicro(v).UTC()), nil
-			case "unix_nano":
-				return r.c.applyTimezone(time.Unix(0, v).UTC()), nil
-			}
-
-			// Legacy Heuristic (mattn/go-sqlite3 compatibility). NOTE: This
-			// heuristic fails for Millisecond timestamps representing dates
-			// before Sept 9, 2001 (value < 1e12).
-
-			// Is it a seconds timestamp or a milliseconds timestamp?
-			if v > 1e12 || v < -1e12 {
-				return r.c.applyTimezone(time.UnixMilli(v).UTC()), nil
-			}
-			return r.c.applyTimezone(time.Unix(v, 0).UTC()), nil
-		default:
+		if !timeDeclType(r.c.columnDeclType(r.pstmt, i)) {
 			return v, nil
 		}
+		// The connection's _time_integer_format is the unit the value was
+		// written in, so it is read back in that unit.
+		switch r.c.integerTimeFormat {
+		case "unix":
+			return r.c.applyTimezone(time.Unix(v, 0).UTC()), nil
+		case "unix_milli":
+			return r.c.applyTimezone(time.UnixMilli(v).UTC()), nil
+		case "unix_micro":
+			return r.c.applyTimezone(time.UnixMicro(v).UTC()), nil
+		case "unix_nano":
+			return r.c.applyTimezone(time.Unix(0, v).UTC()), nil
+		}
+
+		// No format set: mattn/go-sqlite3's heuristic, which reads a value
+		// beyond ±1e12 as milliseconds and any other as seconds — so a
+		// millisecond time from 1938 to 2001 reads as seconds. Set
+		// _time_integer_format to read such values right.
+		if v > 1e12 || v < -1e12 {
+			return r.c.applyTimezone(time.UnixMilli(v).UTC()), nil
+		}
+		return r.c.applyTimezone(time.Unix(v, 0).UTC()), nil
 	case sqlite3.SQLITE_FLOAT:
 		return r.c.columnDouble(r.pstmt, i)
 	case sqlite3.SQLITE_TEXT:
@@ -230,13 +230,11 @@ func (r *rows) value(i int) (driver.Value, error) {
 			return nil, err
 		}
 
-		switch r.ColumnTypeDatabaseTypeName(i) {
-		case "DATE", "DATETIME", "TIMESTAMP":
+		if timeDeclType(r.c.columnDeclType(r.pstmt, i)) {
 			t, _ := r.c.parseTime(v)
 			return t, nil
-		default:
-			return v, nil
 		}
+		return v, nil
 	case sqlite3.SQLITE_BLOB:
 		return r.c.columnBlob(r.pstmt, i)
 	case sqlite3.SQLITE_NULL:
@@ -244,6 +242,13 @@ func (r *rows) value(i int) (driver.Value, error) {
 	default:
 		return nil, fmt.Errorf("internal error: column type %d", ct)
 	}
+}
+
+// timeDeclType reports whether decl, a column's declared type, is one whose
+// values Next delivers as a time.Time: DATE, DATETIME or TIMESTAMP, in any
+// case. ColumnTypeScanType uses the same set.
+func timeDeclType(decl string) bool {
+	return strings.EqualFold(decl, "DATE") || strings.EqualFold(decl, "DATETIME") || strings.EqualFold(decl, "TIMESTAMP")
 }
 
 // RowsColumnTypeDatabaseTypeName may be implemented by Rows. It should return
@@ -328,10 +333,12 @@ func (r *rows) ColumnTypeScanType(index int) reflect.Type {
 
 	switch t {
 	case sqlite3.SQLITE_INTEGER:
-		switch strings.ToLower(r.c.columnDeclType(r.pstmt, index)) {
-		case "boolean":
+		decl := r.c.columnDeclType(r.pstmt, index)
+		switch {
+		case strings.EqualFold(decl, "boolean"):
 			return reflect.TypeOf(false)
-		case "date", "datetime", "time", "timestamp":
+		case r.c.intToTime && timeDeclType(decl):
+			// Next delivers a time.Time only under _inttotime.
 			return reflect.TypeOf(time.Time{})
 		default:
 			return reflect.TypeOf(int64(0))
@@ -339,11 +346,8 @@ func (r *rows) ColumnTypeScanType(index int) reflect.Type {
 	case sqlite3.SQLITE_FLOAT:
 		return reflect.TypeOf(float64(0))
 	case sqlite3.SQLITE_TEXT:
-		if r.c.textToTime {
-			switch strings.ToLower(r.c.columnDeclType(r.pstmt, index)) {
-			case "date", "datetime", "time", "timestamp":
-				return reflect.TypeOf(time.Time{})
-			}
+		if r.c.textToTime && timeDeclType(r.c.columnDeclType(r.pstmt, index)) {
+			return reflect.TypeOf(time.Time{})
 		}
 		return reflect.TypeOf("")
 	case sqlite3.SQLITE_BLOB:
