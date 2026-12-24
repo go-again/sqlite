@@ -35,6 +35,9 @@ type FileControl interface {
 var _ FileControl = (*conn)(nil)
 
 func (c *conn) FileControlPersistWAL(dbName string, mode int) (int, error) {
+	if c.closed() {
+		return 0, errConnClosed
+	}
 	pi32 := c.tls.Alloc(4)
 	defer c.tls.Free(4)
 
@@ -44,6 +47,9 @@ func (c *conn) FileControlPersistWAL(dbName string, mode int) (int, error) {
 }
 
 func (c *conn) FileControlDataVersion(dbName string) (uint32, error) {
+	if c.closed() {
+		return 0, errConnClosed
+	}
 	pu32 := c.tls.Alloc(4)
 	defer c.tls.Free(4)
 
@@ -53,6 +59,9 @@ func (c *conn) FileControlDataVersion(dbName string) (uint32, error) {
 }
 
 func (c *conn) FileControlReserveBytes(dbName string, n int) (int, error) {
+	if c.closed() {
+		return 0, errConnClosed
+	}
 	pi32 := c.tls.Alloc(4)
 	defer c.tls.Free(4)
 
@@ -75,6 +84,9 @@ func (c *conn) FileControlReserveBytes(dbName string, n int) (int, error) {
 //
 // Mirrors the same-named convenience on ncruces/go-sqlite3's *Conn.
 func (c *Conn) EnableChecksums(schema string) error {
+	if c.closed() {
+		return errConnClosed
+	}
 	if schema == "" {
 		schema = "main"
 	}
@@ -138,6 +150,9 @@ func (c *conn) fileControl(dbName string, op int, pArg uintptr) error {
 //
 // https://sqlite.org/c3ref/file_control.html
 func (c *Conn) SetFileControlInt(schema string, op, val int) (int, error) {
+	if c.closed() {
+		return 0, errConnClosed
+	}
 	if schema == "" {
 		schema = "main"
 	}
@@ -160,6 +175,9 @@ func (c *Conn) SetFileControlInt(schema string, op, val int) (int, error) {
 //
 // https://sqlite.org/c3ref/c_fcntl_begin_atomic_write.html
 func (c *Conn) ResetCache(schema string) error {
+	if c.closed() {
+		return errConnClosed
+	}
 	if schema == "" {
 		schema = "main"
 	}

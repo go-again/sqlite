@@ -37,6 +37,9 @@ const (
 //
 // https://sqlite.org/c3ref/wal_checkpoint_v2.html
 func (c *Conn) WALCheckpoint(schema string, mode CheckpointMode) (logFrames, checkpointed int, err error) {
+	if c.closed() {
+		return 0, 0, errConnClosed
+	}
 	var zDb uintptr
 	if schema != "" {
 		z, e := libc.CString(schema)
@@ -61,6 +64,9 @@ func (c *Conn) WALCheckpoint(schema string, mode CheckpointMode) (logFrames, che
 //
 // https://sqlite.org/c3ref/wal_autocheckpoint.html
 func (c *Conn) WALAutoCheckpoint(frames int) error {
+	if c.closed() {
+		return errConnClosed
+	}
 	if rc := sqlite3.Xsqlite3_wal_autocheckpoint(c.tls, c.db, int32(frames)); rc != sqlite3.SQLITE_OK {
 		return fmt.Errorf("sqlite: WALAutoCheckpoint: %w", c.errstr(rc))
 	}
@@ -90,6 +96,9 @@ var xWALHooks = struct {
 //
 // Per-connection registration.
 func (c *Conn) RegisterWALHook(hook WALHook) {
+	if c.closed() {
+		return
+	}
 	if hook == nil {
 		xWALHooks.mu.Lock()
 		delete(xWALHooks.m, c.db)

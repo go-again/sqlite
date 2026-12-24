@@ -50,12 +50,15 @@ var (
 // returns the [FTS5Tokenizer] that table will use.
 //
 // The registration is per-connection (the fts5_api is bound to one connection),
-// so create the table on the same connection — pin the pool (see
-// internal/testhelp.OpenPinned). No other pure-Go SQLite driver exposes custom
-// FTS5 tokenizers.
+// so create the table on the same connection: run both through one *sql.Conn,
+// or register in a ConnectHook so every connection has it. No other pure-Go
+// SQLite driver exposes custom FTS5 tokenizers.
 //
 // https://sqlite.org/fts5.html#custom_tokenizers
 func (c *Conn) RegisterFTS5Tokenizer(name string, newTokenizer func(args []string) (FTS5Tokenizer, error)) error {
+	if c.closed() {
+		return errConnClosed
+	}
 	if newTokenizer == nil {
 		return errors.New("sqlite: RegisterFTS5Tokenizer: nil factory")
 	}

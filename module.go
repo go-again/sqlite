@@ -157,6 +157,9 @@ type VTabCtor func(c *Conn, module, db, table string, args []string) (VTab, erro
 // Optional interfaces ([VTabUpdater], [VTabRenamer], [VTabTransactional]) are
 // recognized automatically when the returned [VTab] implements them.
 func (c *Conn) CreateModule(name string, ctor VTabCtor) error {
+	if c.closed() {
+		return errConnClosed
+	}
 	if ctor == nil {
 		return fmt.Errorf("sqlite: CreateModule %q: ctor is nil", name)
 	}
@@ -179,6 +182,9 @@ func (c *Conn) CreateModule(name string, ctor VTabCtor) error {
 // Registration is per-connection; for pool-wide application use a
 // [Driver.ConnectHook].
 func (c *Conn) CreateEponymousModule(name string, ctor VTabCtor) error {
+	if c.closed() {
+		return errConnClosed
+	}
 	if ctor == nil {
 		return fmt.Errorf("sqlite: CreateEponymousModule %q: ctor is nil", name)
 	}
@@ -192,6 +198,9 @@ func (c *Conn) CreateEponymousModule(name string, ctor VTabCtor) error {
 // columns to SQLite. Only callable from inside a [VTabCtor]; calling it
 // elsewhere returns SQLITE_MISUSE wrapped in a Go error.
 func (c *Conn) DeclareVTab(schema string) error {
+	if c.closed() {
+		return errConnClosed
+	}
 	zSchema, err := libc.CString(schema)
 	if err != nil {
 		return err
@@ -210,6 +219,9 @@ func (c *Conn) DeclareVTab(schema string) error {
 // before any vtab is consulted. It never changes the behavior of a function that
 // already exists. Equivalent to sqlite3_overload_function.
 func (c *Conn) OverloadFunction(name string, nArg int) error {
+	if c.closed() {
+		return errConnClosed
+	}
 	zName, err := libc.CString(name)
 	if err != nil {
 		return err
@@ -271,6 +283,9 @@ func (m *vtabCtorModule) invoke(c *Conn, ctor VTabCtor, args []string) (vtab.Tab
 // functions) only ever go through xConnect; use
 // [Conn.CreateEponymousModule] for those.
 func (c *Conn) CreateModuleSplit(name string, create, connect VTabCtor) error {
+	if c.closed() {
+		return errConnClosed
+	}
 	if create == nil {
 		return fmt.Errorf("sqlite: CreateModuleSplit %q: create ctor is nil", name)
 	}

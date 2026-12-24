@@ -7,13 +7,20 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
-// EnableLoadExtension toggles the sqlite3_load_extension C API on or off for
-// this connection. SQLite requires this to be enabled before LoadExtension can
-// be called; it is disabled by default for security.
+// EnableLoadExtension toggles extension loading on or off for this
+// connection. SQLite requires it to be enabled before LoadExtension can be
+// called; it is disabled by default for security. It enables both the C API
+// that LoadExtension calls and the SQL function load_extension(), so any SQL
+// the connection runs, an injected string included, can then load a library.
+// To enable only the C API, use [Conn.SetDBConfig] with
+// sqlite3.SQLITE_DBCONFIG_ENABLE_LOAD_EXTENSION, as [Driver.Extensions] does.
 //
 // Mattn compatibility: equivalent to enabling the extension flag before
 // calling LoadExtension.
 func (c *Conn) EnableLoadExtension(on bool) error {
+	if c.closed() {
+		return errConnClosed
+	}
 	return c.enableLoadExtension(on)
 }
 
@@ -44,6 +51,9 @@ func (c *conn) enableLoadExtension(on bool) error {
 // LoadExtension tests on darwin and windows for that reason; the
 // positive path is platform-dependent.
 func (c *Conn) LoadExtension(libPath, entry string) error {
+	if c.closed() {
+		return errConnClosed
+	}
 	return c.loadExtension(libPath, entry)
 }
 

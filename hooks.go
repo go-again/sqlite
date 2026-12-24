@@ -203,6 +203,9 @@ func (c *conn) dropHookHandlers() {
 //
 // Per-connection registration. Mattn-compatibility API.
 func (c *Conn) RegisterUpdateHook(fn UpdateHookFn) {
+	if c.closed() {
+		return
+	}
 	if fn == nil {
 		xUpdateHandlers.mu.Lock()
 		delete(xUpdateHandlers.m, c.db)
@@ -222,6 +225,9 @@ func (c *Conn) RegisterUpdateHook(fn UpdateHookFn) {
 //
 // Per-connection registration. Mattn-compatibility API.
 func (c *Conn) RegisterAuthorizer(fn AuthorizerFn) {
+	if c.closed() {
+		return
+	}
 	if fn == nil {
 		xAuthorizerHandlers.mu.Lock()
 		delete(xAuthorizerHandlers.m, c.db)
@@ -240,6 +246,9 @@ func (c *Conn) RegisterAuthorizer(fn AuthorizerFn) {
 //
 // Per-connection registration. Mattn-compatibility API.
 func (c *Conn) SetTrace(cfg *TraceConfig) error {
+	if c.closed() {
+		return errConnClosed
+	}
 	if cfg == nil || cfg.Callback == nil || cfg.EventMask == 0 {
 		xTraceHandlers.mu.Lock()
 		delete(xTraceHandlers.m, c.db)

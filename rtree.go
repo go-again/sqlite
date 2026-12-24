@@ -90,6 +90,9 @@ var (
 // Wraps sqlite3_rtree_geometry_callback:
 // https://sqlite.org/rtree.html#custom_r_tree_queries
 func (c *Conn) RegisterRTreeGeometry(name string, fn RTreeGeometryFunc) error {
+	if c.closed() {
+		return errConnClosed
+	}
 	if fn == nil {
 		return errors.New("sqlite: RegisterRTreeGeometry: nil function")
 	}
@@ -120,6 +123,9 @@ func (c *Conn) RegisterRTreeGeometry(name string, fn RTreeGeometryFunc) error {
 // Wraps sqlite3_rtree_query_callback:
 // https://sqlite.org/rtree.html#custom_r_tree_queries
 func (c *Conn) RegisterRTreeQuery(name string, fn RTreeQueryFunc) error {
+	if c.closed() {
+		return errConnClosed
+	}
 	if fn == nil {
 		return errors.New("sqlite: RegisterRTreeQuery: nil function")
 	}

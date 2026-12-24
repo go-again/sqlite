@@ -33,6 +33,9 @@ type ColumnMetadata struct {
 //
 // https://sqlite.org/c3ref/table_column_metadata.html
 func (c *Conn) TableColumnMetadata(schema, table, column string) (ColumnMetadata, error) {
+	if c.closed() {
+		return ColumnMetadata{}, errConnClosed
+	}
 	var md ColumnMetadata
 
 	var zSchema uintptr
@@ -110,6 +113,9 @@ const (
 //
 // https://sqlite.org/c3ref/db_status.html
 func (c *Conn) Status(op DBStatus, reset bool) (current, highwater int, err error) {
+	if c.closed() {
+		return 0, 0, errConnClosed
+	}
 	bp := c.tls.Alloc(8)
 	defer c.tls.Free(8)
 	rc := sqlite3.Xsqlite3_db_status(c.tls, c.db, int32(op), bp, bp+4, libc.Bool32(reset))
@@ -154,6 +160,9 @@ func (s TxnState) String() string {
 // TxnState returns the transaction state of the given schema on this
 // connection. schema="" asks for the most advanced state across all schemas.
 func (c *Conn) TxnState(schema string) TxnState {
+	if c.closed() {
+		return TxnNone
+	}
 	var zSchema uintptr
 	if schema != "" {
 		z, err := libc.CString(schema)
@@ -172,6 +181,9 @@ func (c *Conn) TxnState(schema string) TxnState {
 //
 // https://sqlite.org/c3ref/db_filename.html
 func (c *Conn) Filename(schema string) string {
+	if c.closed() {
+		return ""
+	}
 	if schema == "" {
 		schema = "main"
 	}
@@ -193,6 +205,9 @@ func (c *Conn) Filename(schema string) string {
 //
 // https://sqlite.org/c3ref/get_autocommit.html
 func (c *Conn) AutoCommit() bool {
+	if c.closed() {
+		return true
+	}
 	return sqlite3.Xsqlite3_get_autocommit(c.tls, c.db) != 0
 }
 
@@ -202,5 +217,8 @@ func (c *Conn) AutoCommit() bool {
 //
 // https://sqlite.org/c3ref/error_offset.html
 func (c *Conn) ErrorOffset() int {
+	if c.closed() {
+		return -1
+	}
 	return int(sqlite3.Xsqlite3_error_offset(c.tls, c.db))
 }

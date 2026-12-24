@@ -23,6 +23,9 @@ type Snapshot struct {
 //
 // https://sqlite.org/c3ref/snapshot_get.html
 func (c *Conn) GetSnapshot(schema string) (*Snapshot, error) {
+	if c.closed() {
+		return nil, errConnClosed
+	}
 	if schema == "" {
 		schema = "main"
 	}
@@ -49,6 +52,9 @@ func (c *Conn) GetSnapshot(schema string) (*Snapshot, error) {
 //
 // https://sqlite.org/c3ref/snapshot_open.html
 func (c *Conn) OpenSnapshot(schema string, snap *Snapshot) error {
+	if c.closed() {
+		return errConnClosed
+	}
 	if snap == nil || snap.ptr == 0 {
 		return errors.New("sqlite: OpenSnapshot: nil or closed snapshot")
 	}
@@ -72,6 +78,9 @@ func (c *Conn) OpenSnapshot(schema string, snap *Snapshot) error {
 //
 // https://sqlite.org/c3ref/snapshot_recover.html
 func (c *Conn) SnapshotRecover(schema string) error {
+	if c.closed() {
+		return errConnClosed
+	}
 	if schema == "" {
 		schema = "main"
 	}

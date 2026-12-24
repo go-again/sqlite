@@ -28,6 +28,9 @@ var collationNeeded = newCallbackTable[func(*Conn, string)]()
 //
 // https://sqlite.org/c3ref/collation_needed.html
 func (c *Conn) CollationNeeded(fn func(conn *Conn, name string)) error {
+	if c.closed() {
+		return errConnClosed
+	}
 	if fn == nil {
 		return errors.New("sqlite: CollationNeeded: nil function")
 	}
@@ -51,6 +54,9 @@ func (c *Conn) CollationNeeded(fn func(conn *Conn, name string)) error {
 // (e.g. locale-aware) order. When ordering fidelity matters, use
 // [Conn.CollationNeeded] with a real comparator instead.
 func (c *Conn) AnyCollationNeeded() error {
+	if c.closed() {
+		return errConnClosed
+	}
 	return c.CollationNeeded(func(conn *Conn, name string) {
 		// strings.Compare is byte-wise over the UTF-8 bytes, i.e. SQLite BINARY.
 		_ = conn.RegisterCollation(name, func(a, b string) int { return strings.Compare(a, b) })

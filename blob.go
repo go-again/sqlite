@@ -48,6 +48,12 @@ type Blob struct {
 //
 // Wraps sqlite3_blob_open: https://sqlite.org/c3ref/blob_open.html
 func (c *Conn) OpenBlob(schema, table, column string, rowid int64, write bool) (*Blob, error) {
+	if c.closed() {
+		return nil, errConnClosed
+	}
+	if write && c.readOnlyTx {
+		return nil, errReadOnlyTx
+	}
 	if schema == "" {
 		schema = "main"
 	}
@@ -251,6 +257,9 @@ func (b *Blob) WriteAt(p []byte, off int64) (int, error) {
 	}
 	if !b.write {
 		return 0, errors.New("sqlite: Blob.WriteAt on read-only handle")
+	}
+	if b.c.readOnlyTx {
+		return 0, errReadOnlyTx
 	}
 	if off < 0 {
 		return 0, errors.New("sqlite: Blob.WriteAt: negative offset")

@@ -62,6 +62,9 @@ type PreUpdateHookFn func(SQLitePreUpdateData)
 // coexists with the [Session]s on the connection, which SQLite drives through
 // the same hook.
 func (c *conn) RegisterPreUpdateHook(callback PreUpdateHookFn) {
+	if c.closed() {
+		return
+	}
 	xPreUpdateHandlers.mu.Lock()
 	defer xPreUpdateHandlers.mu.Unlock()
 	st := xPreUpdateHandlers.m[c.db]
@@ -115,6 +118,9 @@ func (c *conn) withSessionSlot(fn func()) {
 type CommitHookFn func() int32
 
 func (c *conn) RegisterCommitHook(callback CommitHookFn) {
+	if c.closed() {
+		return
+	}
 	if callback == nil {
 		xCommitHandlers.mu.Lock()
 		delete(xCommitHandlers.m, c.db)
@@ -131,6 +137,9 @@ func (c *conn) RegisterCommitHook(callback CommitHookFn) {
 type RollbackHookFn func()
 
 func (c *conn) RegisterRollbackHook(callback RollbackHookFn) {
+	if c.closed() {
+		return
+	}
 	if callback == nil {
 		xRollbackHandlers.mu.Lock()
 		delete(xRollbackHandlers.m, c.db)

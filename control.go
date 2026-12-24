@@ -50,6 +50,9 @@ const cancelProgressInterval = 1000
 //
 // https://sqlite.org/c3ref/progress_handler.html
 func (c *Conn) SetProgressHandler(n int, handler ProgressHandler) {
+	if c.closed() {
+		return
+	}
 	xProgressHandlers.mu.Lock()
 	if handler == nil || n <= 0 {
 		delete(xProgressHandlers.m, c.db)
@@ -163,12 +166,18 @@ const (
 //
 // https://sqlite.org/c3ref/db_config.html
 func (c *Conn) SetDBConfig(op DBConfigOp, enable bool) (bool, error) {
+	if c.closed() {
+		return false, errConnClosed
+	}
 	return c.dbConfigBool(op, libc.Bool32(enable))
 }
 
 // QueryDBConfig returns the current value of a boolean connection flag without
 // changing it.
 func (c *Conn) QueryDBConfig(op DBConfigOp) (bool, error) {
+	if c.closed() {
+		return false, errConnClosed
+	}
 	return c.dbConfigBool(op, -1)
 }
 
@@ -231,6 +240,9 @@ func (c *Conn) dbConfigBool(op DBConfigOp, onoff int32) (bool, error) {
 //
 // https://sqlite.org/c3ref/db_cacheflush.html
 func (c *Conn) CacheFlush() error {
+	if c.closed() {
+		return errConnClosed
+	}
 	if rc := sqlite3.Xsqlite3_db_cacheflush(c.tls, c.db); rc != sqlite3.SQLITE_OK {
 		return fmt.Errorf("sqlite: CacheFlush: %w", c.errstr(rc))
 	}

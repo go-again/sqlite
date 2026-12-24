@@ -36,6 +36,9 @@ func (dst *Conn) Backup(destSchema string, src *Conn, srcSchema string) (*Backup
 	if src == nil {
 		return nil, errors.New("Backup: src conn is nil")
 	}
+	if dst.closed() || src.closed() {
+		return nil, errConnClosed
+	}
 	cDest, err := allocCStringOrMain(dst, destSchema)
 	if err != nil {
 		return nil, err
@@ -108,6 +111,9 @@ func (b *Backup) Close() error {
 // Convenience wrapper around the existing *conn.Serialize method that hides
 // the schema argument from callers who only need the default.
 func (c *Conn) SerializeSchema(schema string) ([]byte, error) {
+	if c.closed() {
+		return nil, errConnClosed
+	}
 	if schema == "" || schema == "main" {
 		return c.Serialize()
 	}

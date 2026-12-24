@@ -31,9 +31,8 @@ var errReadOnlyTx = &Error{msg: "sqlite: attempt to write in a read-only transac
 // runs: it costs no PRAGMA, so it leaves every prepared statement as it is.
 // SQLite counts PRAGMA journal_mode and PRAGMA wal_checkpoint as writing even
 // when they only read, so both are refused too; an EXPLAIN never runs its
-// statement and is allowed. Deserialize and NewRestore are refused as well.
-// Writes that are not statements, through an incremental Blob or
-// ApplyChangeset, are not checked.
+// statement and is allowed. Deserialize, NewRestore, ApplyChangeset, a
+// writable OpenBlob and Blob.WriteAt are refused as well.
 func newTx(ctx context.Context, c *conn, opts driver.TxOptions) (*tx, error) {
 	// An already-done context fails at once, as ExecContext does, rather
 	// than running BEGIN — which with _txlock=immediate could wait out the
