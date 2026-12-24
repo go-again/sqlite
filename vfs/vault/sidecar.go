@@ -14,7 +14,8 @@ import (
 // has its own key, and the one this VFS opened last need not be the right one (an
 // ATTACHed database, or another connection's). A file of no database — a temp
 // database or journal, a sub-journal, a transient file — lives only as long as
-// the connection, and takes the VFS's ephemeral key, under [Options.Cipher].
+// the connection, and takes the VFS's ephemeral key, under [Options.Cipher],
+// once any database this VFS opened is encrypted.
 //
 // A super-journal, which ties together the journals of one transaction across
 // ATTACHed databases, is not encrypted. It holds only the names of those
@@ -35,7 +36,7 @@ func (v *VFS) sidecarCipher(name string, flags vfs.OpenFlags) (crypto.PageCipher
 	}
 	v.cipherMu.Lock()
 	defer v.cipherMu.Unlock()
-	if v.cipher == nil {
+	if !v.tempEncrypted {
 		return nil, nil // no database this VFS opened is encrypted
 	}
 	if v.ephemeral == nil {

@@ -29,7 +29,7 @@ const (
 	// reader would undo the root's HMAC: earlier formats let an encrypted container
 	// go without an HMAC, so relabeling a file as such would be enough for someone
 	// without the key to get past it.
-	containerVersion = 3
+	containerVersion = 4
 
 	// defaultBlockSize is the physical block granularity B: every physical
 	// read and write is a multiple of it. 4 KiB matches common device sectors
@@ -53,12 +53,13 @@ const (
 	superblockBlocks = 2
 
 	// superblockSize is the fixed encoded length of a superblock: base fields, a
-	// 1-byte authenticated flag, a directory hash (zero when not authenticated), a
-	// writer signature (zero without writers), an HMAC (zero when not encrypted), and
-	// a trailing CRC over everything before it. One fixed layout with one CRC — a torn write anywhere
-	// fails that CRC, so the ping-pong falls back to the prior generation. It is
-	// padded out by the block write to occupy block 0/1 alone.
-	superblockSize = sbCRCOff + 4 // 197
+	// 1-byte authenticated flag, a directory hash and a -wal seal (zero when not
+	// authenticated), a writer signature (zero without writers), an HMAC (zero when
+	// not encrypted), and a trailing CRC over everything before it. One fixed layout
+	// with one CRC — a torn write anywhere fails that CRC, so the ping-pong falls
+	// back to the prior generation. It is padded out by the block write to occupy
+	// block 0/1 alone.
+	superblockSize = sbCRCOff + 4 // 237
 
 	dirHashLen   = 32 // crypto hash of the on-disk directory (authenticated mode)
 	writerSigLen = 64 // ed25519 signature over the signed prefix (writer mode)
@@ -69,10 +70,14 @@ const (
 	sbAuthOff       = 60                            // 1-byte authenticated flag (0/1)
 	sbSegEntriesOff = 61                            // segEntries (u32): directory entries per segment
 	sbDirHashOff    = sbSegEntriesOff + 4           // 65: dirHash[dirHashLen] (hashes the segment index)
-	sbWriterSigOff  = sbDirHashOff + dirHashLen     // 97: writerSig[writerSigLen]
-	sbSignedLen     = sbWriterSigOff                // 97: bytes a writer signs (base ‖ auth flag ‖ segEntries ‖ dirHash)
-	sbRootMACOff    = sbWriterSigOff + writerSigLen // 161: rootMAC[macTagLen], over [0:sbRootMACOff] ‖ keyslot
-	sbCRCOff        = sbRootMACOff + macTagLen      // 193: CRC32C over [0:sbCRCOff]
+	sbWALLenOff     = sbDirHashOff + dirHashLen     // 97: walLen (u64): the length of the -wal the seal covers
+	sbWALDigestOff  = sbWALLenOff + 8               // 105: walDigest[walDigestLen]
+	sbWriterSigOff  = sbWALDigestOff + walDigestLen // 137: writerSig[writerSigLen]
+	sbSignedLen     = sbWriterSigOff                // 137: bytes a writer signs (base ‖ auth flag ‖ segEntries ‖ dirHash ‖ seal)
+	sbRootMACOff    = sbWriterSigOff + writerSigLen // 201: rootMAC[macTagLen], over [0:sbRootMACOff] ‖ keyslot
+	sbCRCOff        = sbRootMACOff + macTagLen      // 233: CRC32C over [0:sbCRCOff]
+
+	walDigestLen = 32 // the -wal seal's digest (see walSeal)
 
 	// dirEntrySize is the encoded length of one page-directory entry;
 	// dirEntrySizeAuth adds a 16-byte per-slot crypto hash in authenticated mode.
@@ -129,6 +134,10 @@ type superblock struct {
 	authenticated bool
 	dirHash       [dirHashLen]byte
 
+	// seal is, in an authenticated container, the -wal this commit vouches for
+	// (see walSeal); zero otherwise, and when no -wal content is needed.
+	seal walSeal
+
 	// writerSig is, in writer mode, an ed25519 signature over the signed prefix (see
 	// signedState) by an authorized writer. rootMAC is an HMAC, keyed from the data
 	// key, over that prefix, writerSig and the keyslot. Every encrypted container has
@@ -162,6 +171,8 @@ func (s *superblock) marshal() []byte {
 		b[sbAuthOff] = 1
 	}
 	copy(b[sbDirHashOff:], s.dirHash[:])
+	binary.LittleEndian.PutUint64(b[sbWALLenOff:], s.seal.length)
+	copy(b[sbWALDigestOff:], s.seal.digest[:])
 	copy(b[sbWriterSigOff:], s.writerSig[:])
 	copy(b[sbRootMACOff:], s.rootMAC[:])
 	binary.LittleEndian.PutUint32(b[sbCRCOff:], crc32.Checksum(b[:sbCRCOff], crc32C))
@@ -169,10 +180,10 @@ func (s *superblock) marshal() []byte {
 }
 
 // signedState is the byte string a writer signs (and a reader verifies): the
-// superblock prefix [0:sbSignedLen] — base fields, the authenticated flag, and the
-// directory hash — binding the committed state (generation, page count, directory
-// location + hash, cipher, keyslot) to the writer. It excludes the signature, the
-// HMAC and the CRC, so it is valid before they are set.
+// superblock prefix [0:sbSignedLen] — base fields, the authenticated flag, the
+// directory hash and the -wal seal — binding the committed state (generation, page
+// count, directory location + hash, cipher, keyslot, -wal) to the writer. It
+// excludes the signature, the HMAC and the CRC, so it is valid before they are set.
 func (s *superblock) signedState() []byte {
 	return s.marshal()[:sbSignedLen]
 }
@@ -219,6 +230,8 @@ func parseSuperblock(b []byte) (*superblock, error) {
 		authenticated: b[sbAuthOff] != 0,
 	}
 	copy(sb.dirHash[:], b[sbDirHashOff:sbDirHashOff+dirHashLen])
+	sb.seal.length = binary.LittleEndian.Uint64(b[sbWALLenOff:])
+	copy(sb.seal.digest[:], b[sbWALDigestOff:sbWALDigestOff+walDigestLen])
 	copy(sb.writerSig[:], b[sbWriterSigOff:sbWriterSigOff+writerSigLen])
 	copy(sb.rootMAC[:], b[sbRootMACOff:sbRootMACOff+macTagLen])
 	return sb, nil

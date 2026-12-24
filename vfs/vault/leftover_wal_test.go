@@ -84,6 +84,12 @@ func TestOfflineOpsKeepLeftoverWAL(t *testing.T) {
 		{"Compact/key", Options{Key: key}, func(p string) error {
 			return Compact(sqlite.Config{Path: p}, Options{Key: key})
 		}, Options{Key: key}},
+		{"Compact/authenticated", Options{Key: key, Authenticate: true}, func(p string) error {
+			return Compact(sqlite.Config{Path: p}, Options{Key: key, Authenticate: true})
+		}, Options{Key: key, Authenticate: true}},
+		{"Rekey/authenticated", Options{Recipients: []keyring.Recipient{alice}, Authenticate: true}, func(p string) error {
+			return Rekey(p, aliceID, nil, members)
+		}, Options{Identities: []keyring.Identity{aliceID}, Authenticate: true}},
 		{"Compact/recipients", Options{Recipients: []keyring.Recipient{alice}}, func(p string) error {
 			return Compact(sqlite.Config{Path: p}, Options{Recipients: []keyring.Recipient{alice}, Identities: []keyring.Identity{aliceID}})
 		}, readAlice},

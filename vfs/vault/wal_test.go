@@ -15,23 +15,40 @@ import (
 	sqlite "gosqlite.org"
 )
 
-func openLiveWAL(t *testing.T, path string) *sqlite.DB {
+func openLiveWAL(t *testing.T, path string, opts Options) *sqlite.DB {
 	t.Helper()
 	db, err := Open(context.Background(), sqlite.Config{
 		Path:         path,
 		MaxOpenConns: 4,
 		Pragmas:      sqlite.Pragmas{JournalMode: sqlite.JournalWAL},
-	}, Options{})
+	}, opts)
 	if err != nil {
 		t.Fatalf("Open(WAL): %v", err)
 	}
 	return db
 }
 
-func TestLiveWAL(t *testing.T) {
+// walModes runs a WAL test on a plain container and on an authenticated one,
+// whose -wal is sealed into the container at every commit.
+func walModes(t *testing.T, test func(t *testing.T, opts Options)) {
+	key := randKey(t)
+	for _, m := range []struct {
+		name string
+		opts Options
+	}{
+		{"plain", Options{}},
+		{"authenticated", Options{Key: key, Authenticate: true}},
+	} {
+		t.Run(m.name, func(t *testing.T) { test(t, m.opts) })
+	}
+}
+
+func TestLiveWAL(t *testing.T) { walModes(t, testLiveWAL) }
+
+func testLiveWAL(t *testing.T, opts Options) {
 	path := filepath.Join(t.TempDir(), "wal.dbz")
 
-	db := openLiveWAL(t, path)
+	db := openLiveWAL(t, path, opts)
 	var jm string
 	if err := db.QueryRow(`PRAGMA journal_mode`).Scan(&jm); err != nil || jm != "wal" {
 		t.Fatalf("journal_mode = (%q, %v), want wal — shm/WAL did not engage", jm, err)
@@ -66,7 +83,7 @@ func TestLiveWAL(t *testing.T) {
 	}
 
 	// Reopen (still WAL) and confirm the data survived.
-	db = openLiveWAL(t, path)
+	db = openLiveWAL(t, path, opts)
 	defer db.Close()
 	var n int
 	if err := db.QueryRow(`SELECT count(*) FROM t`).Scan(&n); err != nil || n != 800 {
@@ -80,10 +97,12 @@ func TestLiveWAL(t *testing.T) {
 // TestLiveWALSharedReaders proves the dispatcher-owned shm group is shared: a
 // second pool opening the same path sees rows the first pool committed under
 // WAL, coordinated through the in-process shm lock table.
-func TestLiveWALSharedReaders(t *testing.T) {
+func TestLiveWALSharedReaders(t *testing.T) { walModes(t, testLiveWALSharedReaders) }
+
+func testLiveWALSharedReaders(t *testing.T, opts Options) {
 	path := filepath.Join(t.TempDir(), "shared.dbz")
 
-	writer := openLiveWAL(t, path)
+	writer := openLiveWAL(t, path, opts)
 	defer writer.Close()
 	if _, err := writer.Exec(`CREATE TABLE t (v INTEGER)`); err != nil {
 		t.Fatalf("create: %v", err)
@@ -92,7 +111,7 @@ func TestLiveWALSharedReaders(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 
-	reader := openLiveWAL(t, path)
+	reader := openLiveWAL(t, path, opts)
 	defer reader.Close()
 	var sum int
 	if err := reader.QueryRow(`SELECT coalesce(sum(v),0) FROM t`).Scan(&sum); err != nil {
@@ -107,10 +126,12 @@ func TestLiveWALSharedReaders(t *testing.T) {
 // writer pool and several reader pools hammer a shared WAL database. WAL's
 // invariant is that readers never block the writer and vice versa, so none
 // should error and each reader's view of the row count must climb monotonically.
-func TestLiveWALConcurrent(t *testing.T) {
+func TestLiveWALConcurrent(t *testing.T) { walModes(t, testLiveWALConcurrent) }
+
+func testLiveWALConcurrent(t *testing.T, opts Options) {
 	path := filepath.Join(t.TempDir(), "walrace.dbz")
 
-	writer := openLiveWAL(t, path)
+	writer := openLiveWAL(t, path, opts)
 	defer writer.Close()
 	if _, err := writer.Exec(`CREATE TABLE t (id INTEGER PRIMARY KEY)`); err != nil {
 		t.Fatalf("create: %v", err)
@@ -129,7 +150,7 @@ func TestLiveWALConcurrent(t *testing.T) {
 	})
 
 	for id := range readers {
-		rd := openLiveWAL(t, path)
+		rd := openLiveWAL(t, path, opts)
 		wg.Go(func() {
 			defer rd.Close()
 			last := 0

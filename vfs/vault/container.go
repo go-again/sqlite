@@ -152,6 +152,14 @@ type container struct {
 	anchors   []*heldAnchor
 	anchorLag bool
 
+	// seal is, in an authenticated container, the seal of its -wal the next commit
+	// writes, and sealCommitted the one the last commit wrote (see [walSeal]).
+	// sides is the session's state of each of its authenticated sidecars, by path,
+	// guarded by sideMu.
+	seal, sealCommitted walSeal
+	sideMu              sync.Mutex
+	sides               map[string]*sideState
+
 	pageCount uint64     // logical page count (authoritative size source)
 	dir       []dirEntry // page directory, index = logical page number
 	alloc     *allocator // physical block allocator
@@ -191,6 +199,10 @@ type container struct {
 	// an xSync with nothing new to commit must still flush the file.
 	unsynced bool
 
+	// syncBelowFull counts the handles whose synchronous level is below FULL
+	// (see [mainFile.pragma]).
+	syncBelowFull int
+
 	// Advisory-lock state, shared by every handle on this container: SQLite's
 	// in-process file-locking protocol (many SHARED holders, one
 	// RESERVED..EXCLUSIVE writer), arbitrated by the shared vfs.AdvisoryLock helper.
@@ -225,6 +237,11 @@ type mainFile struct {
 	// SQLITE_FCNTL_SYNC, so its synchronous level is not OFF and a commit at the
 	// end of its transaction is made durable with fsync.
 	synced bool
+
+	// syncBelowFull says that this connection's pragmas set its synchronous
+	// level below FULL, SQLite's default (see [mainFile.pragma]); the
+	// container counts its handles that do. Guarded by c.mu.
+	syncBelowFull bool
 }
 
 // --- vfs.File: I/O (delegates to the shared container under its RWMutex) ---
@@ -246,6 +263,7 @@ func (f *mainFile) Sync(vfs.SyncFlags) error {
 // SQLite's file-control opcodes that mark the points where the database file
 // holds a whole transaction.
 const (
+	fcntlPragma        = 14 // SQLITE_FCNTL_PRAGMA: a PRAGMA on this database, before SQLite runs it
 	fcntlSync          = 21 // SQLITE_FCNTL_SYNC: before xSync, or in its place under synchronous=OFF
 	fcntlCommitPhase2  = 22 // SQLITE_FCNTL_COMMIT_PHASETWO: the transaction has committed
 	fcntlCheckpointEnd = 37 // SQLITE_FCNTL_CKPT_DONE: a checkpoint has copied its frames
@@ -271,8 +289,10 @@ const (
 //     SQLite honors that error: the commit is made there (see [container.truncate]).
 //     One that stopped short leaves the frames in the WAL, which is not restarted
 //     until a later checkpoint copies it all.
-func (f *mainFile) FileControl(op int, _ uintptr) error {
+func (f *mainFile) FileControl(op int, arg uintptr) error {
 	switch op {
+	case fcntlPragma:
+		return f.pragma(arg)
 	case fcntlSync:
 		f.synced = false
 		f.c.markConsistent()
@@ -299,6 +319,7 @@ func (f *mainFile) FileControl(op int, _ uintptr) error {
 // Unlocking first guarantees the reference is cleared before the handle can go
 // away, so a surviving connection never reads a stale handle.
 func (f *mainFile) Close() error {
+	f.dropSyncLevel()
 	err := f.Unlock(vfs.LockNone)
 	if f.anchor != nil {
 		err = errors.Join(err, f.c.dropAnchor(f.anchor))
@@ -318,6 +339,11 @@ func (c *container) size() (int64, error) {
 func (c *container) readAt(p []byte, off int64) (int, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	return c.readAtLocked(p, off)
+}
+
+// readAtLocked is readAt for a caller that holds c.mu.
+func (c *container) readAtLocked(p []byte, off int64) (int, error) {
 	logical := int64(c.pageSize * c.pageCount)
 	read := 0
 	for read < len(p) {
@@ -358,6 +384,9 @@ func (c *container) writeAt(p []byte, off int64) (int, error) {
 	}
 	if c.readOnly {
 		return 0, errReadOnly
+	}
+	if err := c.refuseWALSwitch(p, off); err != nil {
+		return 0, err
 	}
 	written := 0
 	for written < len(p) {
@@ -796,6 +825,9 @@ func (c *container) commitWith(durable bool) error {
 		authenticated: c.authenticated,
 		dirHash:       dirHash,
 	}
+	if c.authenticated {
+		sb.seal = c.seal
+	}
 	if c.writerSigned {
 		// ed25519-sign the committed state (base fields + directory hash). A
 		// container with no writer identity is read-only and never reaches commit.
@@ -830,6 +862,7 @@ func (c *container) commitWith(durable bool) error {
 	}
 	c.pendingRelease = c.pendingRelease[:0]
 	c.committedGen = newGen
+	c.sealCommitted = sb.seal
 	c.committedDirOffset = dirOffset
 	c.committedDirBlocks = dirBlocks
 	c.nextSlot = 1 - c.nextSlot

@@ -153,6 +153,12 @@ type Options struct {
 	// it, or an earlier unauthenticated image of this file that someone without the
 	// key put back in its place (the keyed root proves who wrote a container, not
 	// which file it is). Pass it on every open that expects an authenticated file.
+	//
+	// The -wal and the rollback journal are authenticated as well (see the package
+	// documentation): in WAL mode the database needs synchronous=FULL or EXTRA,
+	// and a lower level fails the open or the PRAGMA that sets it; a journal is
+	// never played back in a later session, so a transaction across ATTACHed
+	// databases is atomic per database after a crash. The same holds with Writers.
 	Authenticate bool
 
 	// Anchor upgrades authenticated mode from tamper-evident to rollback-RESISTANT
@@ -166,8 +172,8 @@ type Options struct {
 	// while it is open every commit, through any connection, records its generation
 	// in that anchor as well. A commit records it once it is durable: under
 	// synchronous=OFF, at the next sync or when the handle closes. [Compact] moves
-	// the anchor only once the compacted file has replaced the original. The anchor is only as strong as its storage;
-	// see [ReplayAnchor] and [FileAnchor].
+	// the anchor only once the compacted file has replaced the original. The anchor
+	// is only as strong as its storage; see [ReplayAnchor] and [FileAnchor].
 	Anchor ReplayAnchor
 }
 

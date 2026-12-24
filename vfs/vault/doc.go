@@ -16,8 +16,9 @@
 // on, never plaintext when a key is set. The rollback journal and the -wal hold
 // uncompressed page images; they are encrypted when a key is set. Durability is
 // per-TRANSACTION: each commit atomically flips a ping-pong superblock, so a crash
-// leaves the previous committed state intact and SQLite's rollback journal
-// recovers the rest.
+// leaves the last committed state whole, and under WAL SQLite recovers the commits
+// the -wal holds (in an authenticated container, as far as it is sealed; see
+// Tamper-evidence).
 //
 // The page directory is stored in fixed-size segments under a small segment index,
 // so a commit re-encodes (and re-encrypts) only the segments whose pages changed,
@@ -254,6 +255,33 @@
 // not even have the data key with [ErrTampered], as in the symmetric flavor. The
 // writer set is changed by a master via [Rewrap]/[Rekey] (which re-sign the state);
 // remove a writer or master with [Rekey].
+//
+// In either flavor the files beside the database are covered too. Under WAL each
+// commit seals the -wal into the container: SQLite's sync of the -wal at the
+// commit also commits a superblock that records how long the -wal is and a digest
+// of its bytes, so a crash keeps every commit, at the cost of a superblock write
+// and sync per commit. An open that finds a -wal other than the one sealed — put
+// back from earlier, cut short, removed or changed — fails with [ErrTampered];
+// bytes past the seal belong to a commit that never finished, and SQLite never
+// sees them. That needs SQLite to sync at every commit, so an authenticated
+// database in WAL mode runs with synchronous=FULL or EXTRA: NORMAL or OFF, set
+// through sqlite.Config Pragmas.Synchronous, Pragmas.Extra or URIParams, fails
+// the open, and a PRAGMA synchronous to either fails (the level is read as SQLite
+// reads it: "on", "yes" and "true" are NORMAL). Switching the database to WAL
+// while any connection on it is at one fails too. Rollback mode, and a database
+// that is not authenticated, take any level.
+//
+// A rollback journal, a temp file or a statement journal is checked against
+// tags kept in memory for the session that wrote it, so a change made to one
+// under a connection fails the read with [ErrTampered]. A rollback journal is
+// never played back in a later session: each commit is already atomic in the
+// container, and nothing vouches for a journal a crash left behind, so an open
+// treats it as absent and empties it. The cost is a transaction across ATTACHed
+// authenticated databases in rollback mode: it commits as a whole, but after a
+// crash it is atomic per database, not across them, as SQLite's super-journal
+// would make it. Each database keeps all of its part or none of it, but one may
+// keep its part and another not. A super-journal is not encrypted (it holds only
+// the names of the journals, which the directory shows anyway).
 //
 // Reopening without a key or matching identity fails with [ErrEncrypted], with
 // the wrong raw key with [ErrWrongKey], and with no matching identity with

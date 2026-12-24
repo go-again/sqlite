@@ -24,10 +24,10 @@ require (
 	golang.org/x/sys v0.51.0
 	gosqlite.org/crypto/keyring v0.16.1
 	gosqlite.org/vfs/crypto v0.16.1
-	modernc.org/libc v1.80.1 // indirect
+	modernc.org/libc v1.80.1
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
-	modernc.org/sqlite v1.64.0 // indirect
+	modernc.org/sqlite v1.64.0
 )
 
 // Dev convenience so this module builds against the checkout it lives in;

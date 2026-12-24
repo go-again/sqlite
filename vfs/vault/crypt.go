@@ -477,7 +477,7 @@ func (c *container) initCipherFromPreserved(p *preservedKey) error {
 // not verify the root.
 func (c *container) resolveCipherForOpen(kc keyConfig, sb *superblock, fileSize int64) (keyslotBlocks uint32, err error) {
 	if sb.enc == encNone {
-		if sb.keyslotOffset != 0 || sb.authenticated || sb.dirHash != ([dirHashLen]byte{}) || sb.writerSig != ([writerSigLen]byte{}) || sb.rootMAC != ([macTagLen]byte{}) {
+		if sb.keyslotOffset != 0 || sb.authenticated || sb.dirHash != ([dirHashLen]byte{}) || sb.seal != (walSeal{}) || sb.writerSig != ([writerSigLen]byte{}) || sb.rootMAC != ([macTagLen]byte{}) {
 			return 0, fmt.Errorf("%w: an unencrypted superblock carries encryption fields", ErrTampered)
 		}
 		if kc.encrypting() {
@@ -545,6 +545,12 @@ func (c *container) resolveCipherForOpen(kc keyConfig, sb *superblock, fileSize 
 	// In authenticated mode the opener may sign commits (writeAs) or, without one,
 	// is a read-only recipient. The writer set verified against is c.writers above.
 	c.authenticated = sb.authenticated
+	if c.authenticated {
+		c.seal, c.sealCommitted = sb.seal, sb.seal
+	} else if sb.seal != (walSeal{}) {
+		// Only an authenticated commit seals a -wal.
+		return 0, fmt.Errorf("%w: a container that is not authenticated seals a -wal", ErrTampered)
+	}
 	c.writeAs = kc.writeAs
 	return keyslotBlocks, nil
 }

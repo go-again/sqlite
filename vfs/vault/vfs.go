@@ -47,12 +47,13 @@ type VFS struct {
 	codec      Compression
 	keyCfg     keyConfig // encryption inputs from Options (raw key / recipients / identities)
 
-	// cipher is the data-key cipher resolved at the last main-DB open; nil when
-	// that database is unencrypted. It only says whether a temp file is encrypted,
-	// under ephemeral: a journal or -wal takes the cipher of its own database's
-	// container (see [VFS.sidecarCipher]). Pooled connections can open
-	// concurrently (each cold connection triggers its own Open), so both are
-	// guarded by cipherMu.
+	// tempEncrypted and tempAuth say whether any database this VFS opened is
+	// encrypted, and authenticated: from then on its temp files are encrypted,
+	// under ephemeral, and tagged in session (see [VFS.sidecarCipher] and
+	// [VFS.authenticateSidecar]). A temp file belongs to no one database, so it
+	// gets the strongest treatment of any of them. A journal or -wal takes its own
+	// database's cipher and state. Pooled connections can open concurrently (each
+	// cold connection triggers its own Open), so these are guarded by cipherMu.
 	//
 	// preserveNewFiles, when set (only by [CompactLogical]), makes a NEW main-DB file
 	// created through this VFS — a VACUUM INTO target — seal to the FIRST-opened
@@ -61,10 +62,11 @@ type VFS struct {
 	// the authentication. preserve is that captured key material,
 	// taken from the source open and applied to the target create; both are guarded by
 	// cipherMu.
-	cipherMu     sync.Mutex
-	cipher       crypto.PageCipher
-	ephemeral    crypto.PageCipher
-	mainReadOnly bool // resolved read-only state of the main-DB open (guarded by cipherMu)
+	cipherMu      sync.Mutex
+	tempEncrypted bool
+	tempAuth      bool
+	ephemeral     crypto.PageCipher
+	mainReadOnly  bool // resolved read-only state of the main-DB open (guarded by cipherMu)
 	// mainOpenErr is the error of the last failed main-DB open (guarded by
 	// cipherMu). SQLite reduces it to a result code, so Open returns it from
 	// here — ErrNoIdentity, ErrWrongKey and the like stay testable with errors.Is.
@@ -153,12 +155,12 @@ func (v *VFS) Open(name string, flags vfs.OpenFlags) (vfs.File, vfs.OpenFlags, e
 			}
 			return nil, 0, err
 		}
-		// Cache the resolved data-key cipher so the journal/WAL pass-through files
-		// (opened after the main DB) encrypt with it. SQLite always opens the main
-		// DB first, so this is set in time. When preserving (CompactLogical), capture
-		// the first encrypted open's key material for the VACUUM INTO target.
+		// Note how this database treats its temp files, which SQLite opens after the
+		// main DB. When preserving (CompactLogical), capture the first encrypted
+		// open's key material for the VACUUM INTO target.
 		v.cipherMu.Lock()
-		v.cipher = f.c.cipher
+		v.tempEncrypted = v.tempEncrypted || f.c.cipher != nil
+		v.tempAuth = v.tempAuth || f.c.authenticated
 		// Record the resolved read-only state (SQLite has already folded mode=ro,
 		// immutable=1, and a path-encoded mode into OpenReadOnly) so openThroughVault
 		// can skip the header-writing setup pragmas on a read-only open.
@@ -195,6 +197,10 @@ func (v *VFS) Open(name string, flags vfs.OpenFlags) (vfs.File, vfs.OpenFlags, e
 	if err != nil {
 		return nil, 0, err
 	}
+	if err := v.authenticateSidecar(f, name, kind); err != nil {
+		_ = f.Close()
+		return nil, 0, err
+	}
 	return f, flags, nil
 }
 
@@ -224,6 +230,9 @@ func passDomain(flags vfs.OpenFlags) byte {
 
 // Delete removes a file (a journal, typically). A missing file is not an error.
 func (v *VFS) Delete(name string, _ bool) error {
+	if c, kind := authSidecar(name); c != nil {
+		return c.deleteSidecar(name, kind)
+	}
 	if err := os.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -231,7 +240,14 @@ func (v *VFS) Delete(name string, _ bool) error {
 }
 
 // Access reports whether name exists / is accessible.
+//
+// A sidecar of an authenticated container that this session has not opened is
+// there only if it is needed: a -wal when the container seals some of it, a
+// rollback journal never (see sideState).
 func (v *VFS) Access(name string, _ vfs.AccessOp) (bool, error) {
+	if c, kind := authSidecar(name); c != nil && c.existingSidecar(name) == nil {
+		return kind == sideWAL && c.sealReach() > 0, nil
+	}
 	switch _, err := os.Stat(name); {
 	case err == nil:
 		return true, nil
@@ -796,6 +812,7 @@ type passFile struct {
 	temp   bool
 	cipher crypto.PageCipher // nil = plain passthrough
 	domain byte
+	side   *sideState // the file's authentication, in an authenticated container (see sideState)
 }
 
 func openPass(name string, flags vfs.OpenFlags, cipher crypto.PageCipher) (*passFile, error) {
@@ -834,7 +851,13 @@ func openPass(name string, flags vfs.OpenFlags, cipher crypto.PageCipher) (*pass
 // (a coincidental all-zero ciphertext has ~2^-4096 probability). This restores the
 // "unwritten regions read as zeros" property that page-granularity materialization
 // gave before the unit shrank, with no extra I/O.
+//
+// A file with no cipher (a super-journal) is left as it is: the authenticated
+// paths, which tag any sidecar of an authenticated database, call it for one too.
 func (p *passFile) cryptPages(span []byte, baseOffset int64, encrypt bool) {
+	if p.cipher == nil {
+		return
+	}
 	u := auxCryptUnit
 	for i := int64(0); i+u <= int64(len(span)); i += u {
 		unit := span[i : i+u]
@@ -862,6 +885,9 @@ func allZero(b []byte) bool {
 }
 
 func (p *passFile) ReadAt(b []byte, off int64) (int, error) {
+	if p.side != nil {
+		return p.readAuth(b, off)
+	}
 	if p.cipher == nil {
 		return p.f.ReadAt(b, off)
 	}
@@ -891,6 +917,9 @@ func (p *passFile) ReadAt(b []byte, off int64) (int, error) {
 }
 
 func (p *passFile) WriteAt(b []byte, off int64) (int, error) {
+	if p.side != nil {
+		return p.writeAuth(b, off)
+	}
 	if p.cipher == nil {
 		return p.f.WriteAt(b, off)
 	}
@@ -928,13 +957,24 @@ func (p *passFile) WriteAt(b []byte, off int64) (int, error) {
 // few bytes kept past n are ones SQLite already ignores: frames of an earlier
 // WAL generation, or records past a journal's count.
 func (p *passFile) Truncate(n int64) error {
+	if p.side != nil {
+		return p.truncateAuth(n)
+	}
 	if p.cipher != nil {
 		n = (n + auxCryptUnit - 1) / auxCryptUnit * auxCryptUnit
 	}
 	return p.f.Truncate(n)
 }
 
-func (p *passFile) Sync(vfs.SyncFlags) error               { return syncBacking(p.f) } // barrier, not F_FULLFSYNC (see syncBacking)
+// Sync uses a write barrier, not F_FULLFSYNC (see syncBacking). The sync of an
+// authenticated -wal seals it into the container (see sideState).
+func (p *passFile) Sync(vfs.SyncFlags) error {
+	if p.side != nil {
+		return p.syncAuth()
+	}
+	return syncBacking(p.f)
+}
+
 func (p *passFile) SectorSize() int                        { return defaultBlockSize }
 func (p *passFile) DeviceCharacteristics() vfs.DeviceFlags { return 0 }
 
@@ -943,6 +983,11 @@ func (p *passFile) DeviceCharacteristics() vfs.DeviceFlags { return 0 }
 // by a crash. It can't be decrypted, and is reported as past the end, where
 // SQLite ignores an incomplete WAL frame or journal record.
 func (p *passFile) Size() (int64, error) {
+	if st := p.side; st != nil {
+		st.mu.RLock()
+		defer st.mu.RUnlock()
+		return st.size, st.initErr
+	}
 	fi, err := p.f.Stat()
 	if err != nil {
 		return 0, err
