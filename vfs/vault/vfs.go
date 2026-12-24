@@ -947,6 +947,11 @@ func NewVFS(opts Options) (*VFS, error) {
 // main-database open still returns the container's own error (ErrWrongKey,
 // ErrNoIdentity and the rest).
 //
+// Every transaction commits the container when it ends, whatever
+// cfg.Pragmas.Synchronous says. Under SynchronousOff the commit skips its fsyncs,
+// as SQLite skips its own: it survives the process crashing, but a power loss can
+// leave a container that no longer opens.
+//
 // Open is distinct from the snapshot [OpenSnapshot]: OpenSnapshot trades
 // per-transaction durability and an at-rest-only footprint for simplicity (a
 // plaintext working copy, recompressed at Close); Open keeps the on-disk file

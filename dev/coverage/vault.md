@@ -84,6 +84,13 @@
 | WAL shm shared across pools | ✓ typed | `TestLiveWALSharedReaders` | A second pool opening the same path sees rows the first committed under WAL — the dispatcher-owned shm group is keyed by the canonical path. |
 | WAL concurrency (readers never block the writer) | ✓ typed | `TestLiveWALConcurrent` | One writer pool + 4 reader pools; each reader's count climbs monotonically; `-race` clean. |
 
+## Commit points, sidecars and other processes
+
+| Feature | Status | Test | Notes |
+|---|---|---|---|
+| A transaction commits when it ends, whatever the synchronous level | ✓ typed | `TestSynchronousOffCommits` | Every journal mode × OFF/NORMAL/FULL × normal/exclusive locking: create, insert, a rolled-back transaction, an update; the files copied before close (a process crash) and the closed database both reopen with every transaction. Under OFF, `SQLITE_FCNTL_SYNC` marks the file consistent and the commit happens without fsync at `SQLITE_FCNTL_COMMIT_PHASETWO` or, after a rollback, when the write lock drops. A write after the mark clears it. |
+| A checkpoint commits before the WAL is emptied, once | ✓ typed | `TestCheckpointCommitFailureKeepsWAL`, `TestCheckpointCommitsOnce` | SQLite ignores `SQLITE_FCNTL_CKPT_DONE`'s error and makes no xSync under OFF, so the commit is made in the truncation that ends a full checkpoint, whose error it honors: an injected fsync failure fails `wal_checkpoint(TRUNCATE)`, keeps the frames in the `-wal`, and a crash copy keeps every row. One commit per checkpoint under NORMAL (a truncation to the same size changes nothing). |
+
 ## Encryption
 
 | Feature | Status | Test | Notes |

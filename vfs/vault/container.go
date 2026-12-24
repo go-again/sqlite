@@ -169,6 +169,21 @@ type container struct {
 	dirty          bool     // logical writes since the last commit
 	readOnly       bool
 
+	// consistent says that SQLite has reached a point where the database file
+	// holds a complete transaction (SQLITE_FCNTL_SYNC), so the writes since the
+	// last commit may be committed even if no xSync follows, as none does under
+	// synchronous=OFF. A commit, and any write after the mark, clears it.
+	consistent bool
+
+	// checkpointed says that a WAL checkpoint has copied its frames
+	// (SQLITE_FCNTL_CKPT_DONE) and not yet truncated the file; see
+	// [mainFile.FileControl].
+	checkpointed bool
+
+	// unsynced says that the last commit skipped its fsyncs (synchronous=OFF), so
+	// an xSync with nothing new to commit must still flush the file.
+	unsynced bool
+
 	// Advisory-lock state, shared by every handle on this container: SQLite's
 	// in-process file-locking protocol (many SHARED holders, one
 	// RESERVED..EXCLUSIVE writer), arbitrated by the shared vfs.AdvisoryLock helper.
@@ -197,6 +212,11 @@ type container struct {
 type mainFile struct {
 	c    *container
 	lock vfs.LockLevel
+
+	// synced says that an xSync followed this connection's last
+	// SQLITE_FCNTL_SYNC, so its synchronous level is not OFF and a commit at the
+	// end of its transaction is made durable with fsync.
+	synced bool
 }
 
 // --- vfs.File: I/O (delegates to the shared container under its RWMutex) ---
@@ -208,20 +228,71 @@ func (f *mainFile) DeviceCharacteristics() vfs.DeviceFlags { return 0 }
 func (f *mainFile) ReadAt(p []byte, off int64) (int, error)  { return f.c.readAt(p, off) }
 func (f *mainFile) WriteAt(p []byte, off int64) (int, error) { return f.c.writeAt(p, off) }
 func (f *mainFile) Truncate(size int64) error                { return f.c.truncate(size) }
-func (f *mainFile) Sync(vfs.SyncFlags) error                 { return f.c.sync() }
+
+// Sync commits the writes since the last commit, durably.
+func (f *mainFile) Sync(vfs.SyncFlags) error {
+	f.synced = true
+	return f.c.sync()
+}
+
+// SQLite's file-control opcodes that mark the points where the database file
+// holds a whole transaction.
+const (
+	fcntlSync          = 21 // SQLITE_FCNTL_SYNC: before xSync, or in its place under synchronous=OFF
+	fcntlCommitPhase2  = 22 // SQLITE_FCNTL_COMMIT_PHASETWO: the transaction has committed
+	fcntlCheckpointEnd = 37 // SQLITE_FCNTL_CKPT_DONE: a checkpoint has copied its frames
+)
+
+// FileControl commits the container at the end of every transaction, whatever
+// the synchronous level. xSync is the commit point when SQLite calls it; under
+// synchronous=OFF it doesn't, and the commit happens without fsync when the
+// transaction ends:
+//
+//   - SQLITE_FCNTL_SYNC comes where SQLite would sync: after commit phase one,
+//     and after a rollback has played its journal back. The file holds a whole
+//     transaction then, so it may be committed.
+//   - SQLITE_FCNTL_COMMIT_PHASETWO comes once the transaction has committed;
+//     whatever is still uncommitted (all of it under OFF, or a truncation that
+//     followed the sync) is committed there.
+//   - A rollback has no phase two; its commit is made when the connection drops
+//     its write lock (see Unlock).
+//   - SQLITE_FCNTL_CKPT_DONE comes after a checkpoint has copied frames from
+//     the WAL. They must be committed, durably, before SQLite restarts the WAL
+//     over them, but SQLite ignores this call's error, and makes no xSync under
+//     OFF. A checkpoint that copied the whole WAL truncates the file next, and
+//     SQLite honors that error: the commit is made there (see [container.truncate]).
+//     One that stopped short leaves the frames in the WAL, which is not restarted
+//     until a later checkpoint copies it all.
+func (f *mainFile) FileControl(op int, _ uintptr) error {
+	switch op {
+	case fcntlSync:
+		f.synced = false
+		f.c.markConsistent()
+		return nil
+	case fcntlCommitPhase2:
+		return f.c.commitDirty(f.synced)
+	case fcntlCheckpointEnd:
+		f.c.mu.Lock()
+		f.c.checkpointed = true
+		f.c.mu.Unlock()
+		return nil
+	}
+	return vfs.ErrNotFound
+}
 
 // Close drops this connection's advisory lock and releases the container
 // (closing the backing and unregistering it when the last handle goes away).
-// Buffered-but-unsynced writes are intentionally NOT committed: only Sync'd
-// data is durable, and the orphaned slots are reclaimed by the next open.
+// Writes SQLite never marked as a whole transaction (see [mainFile.FileControl])
+// are intentionally NOT committed: they belong to one that failed, and the
+// orphaned slots are reclaimed by the next open.
 //
 // Unlock(LockNone) MUST run before release: the shared alock holds a reference to
 // the handle holding RESERVED+, and only that handle's own Unlock clears it.
 // Unlocking first guarantees the reference is cleared before the handle can go
 // away, so a surviving connection never reads a stale handle.
 func (f *mainFile) Close() error {
-	_ = f.Unlock(vfs.LockNone)
-	return f.c.release()
+	err := f.Unlock(vfs.LockNone)
+	return errors.Join(err, f.c.release())
 }
 
 func (c *container) size() (int64, error) {
@@ -304,6 +375,7 @@ func (c *container) writeAt(p []byte, off int64) (int, error) {
 		written += n
 	}
 	c.dirty = true
+	c.consistent = false
 	return written, nil
 }
 
@@ -311,6 +383,11 @@ func (c *container) writeAt(p []byte, off int64) (int, error) {
 // scheduled for release at the next commit; the physical file is not shrunk
 // here (reclaimed space is reused by the allocator, and fully reclaimed on the
 // next open's directory scan).
+//
+// The truncation that ends a full WAL checkpoint also commits the checkpoint,
+// durably: SQLite honors this call's error, and does not count the frames as
+// copied, nor restart the WAL over them, unless it succeeds (see
+// [mainFile.FileControl]).
 func (c *container) truncate(size int64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -324,6 +401,20 @@ func (c *container) truncate(size int64) error {
 	if uint64(size)%c.pageSize != 0 {
 		newCount++ // defensive: SQLite truncates on page boundaries
 	}
+	if newCount != c.pageCount || uint64(len(c.dir)) > newCount { // else nothing changes
+		c.truncateTo(newCount)
+	}
+	if c.checkpointed {
+		c.checkpointed = false
+		if c.dirty {
+			return c.commitWith(true)
+		}
+	}
+	return nil
+}
+
+// truncateTo sets the page count to newCount. Caller holds c.mu (write).
+func (c *container) truncateTo(newCount uint64) {
 	oldLen := uint64(len(c.dir))
 	for i := newCount; i < oldLen; i++ {
 		if e := c.dir[i]; e.physOffset != 0 {
@@ -349,12 +440,13 @@ func (c *container) truncate(size int64) error {
 	}
 	c.pageCount = newCount
 	c.dirty = true
-	return nil
+	c.consistent = false
 }
 
 // sync is the commit point: it makes every write since the last Sync durable
 // and atomic. SQLite calls it once per transaction in rollback-journal mode,
-// after writing all dirty pages and before deleting the journal.
+// after writing all dirty pages and before deleting the journal, and at the end
+// of a checkpoint in WAL mode.
 func (c *container) sync() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -362,9 +454,48 @@ func (c *container) sync() error {
 		return nil
 	}
 	if !c.dirty {
-		return c.back.Sync()
+		if !c.unsynced {
+			return nil // the last commit was durable, and nothing was written since
+		}
+		if err := c.back.Sync(); err != nil {
+			return err
+		}
+		c.unsynced = false
+		return nil
 	}
 	return c.commit()
+}
+
+// markConsistent records that the file holds a whole transaction (see
+// [mainFile.FileControl]).
+func (c *container) markConsistent() {
+	c.mu.Lock()
+	c.consistent = true
+	c.mu.Unlock()
+}
+
+// commitDirty commits whatever is uncommitted, without fsync unless durable.
+// The caller has established that the file holds a whole transaction.
+func (c *container) commitDirty(durable bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.dirty || c.readOnly || c.readOnlyRecipient {
+		return nil
+	}
+	return c.commitWith(durable)
+}
+
+// commitConsistent commits the writes since the last commit if SQLite has
+// marked the file consistent since, without fsync unless durable. It is what
+// commits a transaction that ends with no xSync (synchronous=OFF): the writes of
+// one that failed are never marked, and stay uncommitted.
+func (c *container) commitConsistent(durable bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.consistent || !c.dirty || c.readOnly || c.readOnlyRecipient {
+		return nil
+	}
+	return c.commitWith(durable)
 }
 
 // loadPage returns a freshly allocated pageSize buffer holding a logical page.
@@ -597,17 +728,25 @@ func (c *container) writeBlocks(data []byte, physOffset, blocks uint64) error {
 // Tradeoffs (intentional, do not "optimize" away):
 //   - Two fsyncs are the required minimum for this COW + ping-pong protocol —
 //     slots+directory must be durable before the superblock flip is durable.
-//     Collapsing to one fsync would break atomicity.
-//   - The whole directory is re-marshaled and rewritten every commit (its size
-//     is O(pageCount)), even for a one-page change. This is fine up to a few
-//     hundred MB; for large databases with a high small-transaction rate it is
-//     the main scaling cost, and an incremental/segmented directory is a
-//     deliberate future format change.
+//     Collapsing to one fsync would break atomicity. (A commit for
+//     synchronous=OFF skips both, as SQLite skips its own; see commitWith.)
+//   - The directory is segmented: a commit rewrites only the segments whose pages
+//     changed, plus the segment index, which is O(segments).
 //   - commit holds c.mu (write lock) across both fsyncs, so a reader stalls for
 //     the commit window. Correct (no reader overlaps a writer), but the
 //     critical section should be shrunk before optimizing for heavy multi-reader
 //     concurrency.
-func (c *container) commit() error {
+func (c *container) commit() error { return c.commitWith(true) }
+
+// commitWith is commit, with both fsyncs skipped unless durable. A commit that
+// skips them is still atomic in memory and survives the process crashing, but a
+// power loss can leave the superblock on disk ahead of what it points to: what
+// synchronous=OFF accepts for SQLite's own files.
+func (c *container) commitWith(durable bool) error {
+	syncBack := c.back.Sync
+	if !durable {
+		syncBack = func() error { return nil }
+	}
 	// Persist the directory as segments + a segment index; an encrypted container
 	// always writes the index (at least the canary) so a wrong key is caught at
 	// open even on an empty database (rootMismatch relies on it). oldSegs are
@@ -616,7 +755,7 @@ func (c *container) commit() error {
 	if err != nil {
 		return err
 	}
-	if err := c.back.Sync(); err != nil {
+	if err := syncBack(); err != nil {
 		return err
 	}
 
@@ -653,7 +792,7 @@ func (c *container) commit() error {
 	if _, err := c.back.WriteAt(sb.marshal(), c.nextSlot*int64(c.blockSize)); err != nil {
 		return err
 	}
-	if err := c.back.Sync(); err != nil {
+	if err := syncBack(); err != nil {
 		return err
 	}
 
@@ -674,6 +813,8 @@ func (c *container) commit() error {
 	c.committedDirBlocks = dirBlocks
 	c.nextSlot = 1 - c.nextSlot
 	c.dirty = false
+	c.consistent = false
+	c.unsynced = !durable
 	c.dirtySegs = nil // every change since the last commit is now durable
 	// Advance the external replay floor now that newGen is durable. The store is
 	// surfaced as an error because the caller must know the anti-replay floor did
@@ -848,8 +989,16 @@ func (f *mainFile) Lock(level vfs.LockLevel) error {
 	return f.c.alock.Lock(f, &f.lock, level)
 }
 
+// Unlock lowers the lock. A writer dropping below RESERVED has ended its
+// transaction: a rollback that played its journal back under synchronous=OFF is
+// committed here, before the lock goes (see [mainFile.FileControl]). Its error is
+// returned, but the lock is dropped regardless.
 func (f *mainFile) Unlock(level vfs.LockLevel) error {
-	return f.c.alock.Unlock(f, &f.lock, level)
+	var err error
+	if f.lock >= vfs.LockReserved && level < vfs.LockReserved {
+		err = f.c.commitConsistent(f.synced)
+	}
+	return errors.Join(err, f.c.alock.Unlock(f, &f.lock, level))
 }
 
 func (f *mainFile) CheckReservedLock() (bool, error) {
