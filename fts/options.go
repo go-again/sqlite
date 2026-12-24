@@ -15,6 +15,7 @@ type SQLType interface {
 
 // Detail picks FTS5's `detail=` option. Lower detail uses less disk and
 // memory but disables certain features (Phrase, Near, BM25, snippets).
+// Only the three constants below are valid; [New] rejects any other value.
 //
 // See https://www.sqlite.org/fts5.html section 4.5.
 type Detail string
@@ -133,7 +134,8 @@ type Options struct {
 	// also allow DELETE operations.
 	Contentless bool
 
-	// Detail picks the index granularity; defaults to DetailFull.
+	// Detail picks the index granularity; defaults to DetailFull. Any value
+	// other than DetailFull, DetailColumn, DetailNone or "" is an error.
 	Detail Detail
 
 	// ContentlessDelete enables FTS5's contentless_delete=1 option, allowing

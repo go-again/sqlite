@@ -50,6 +50,7 @@ Underlying FTS5 docs: https://www.sqlite.org/fts5.html
 | `detail=full` (default) | ✓ typed | — | `Options.Detail = fts.DetailFull` or zero. |
 | `detail=column` | ✓ typed | — | `Options.Detail = fts.DetailColumn`. |
 | `detail=none` | ✓ typed | — | `Options.Detail = fts.DetailNone`. |
+| `Options.Detail` validation | ✓ typed | `TestNew_RejectsInvalidDetail` | `New` accepts only `""`, `full`, `column` and `none`; the value used to be spliced raw into the CREATE VIRTUAL TABLE, so a crafted one ran its own SQL. |
 | `columnsize=0` | ✓ raw | `TestRaw_ColumnsizeZero` | Disables per-column-size tracking; tradeoff for ranking quality. Not in typed `Options`. |
 
 ## Query operators

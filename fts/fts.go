@@ -146,6 +146,13 @@ func New[K, V SQLType](ctx context.Context, db *sql.DB, name string, opts Option
 	if len(opts.Columns) > 0 && len(opts.ColumnsRich) > 0 {
 		return nil, fmt.Errorf("fts.New: set Options.Columns OR Options.ColumnsRich, not both")
 	}
+	// Detail is spliced into the CREATE VIRTUAL TABLE as a bare keyword, so
+	// anything but the three FTS5 levels would be SQL of the caller's choosing.
+	switch opts.Detail {
+	case "", DetailFull, DetailColumn, DetailNone:
+	default:
+		return nil, fmt.Errorf("fts.New: Options.Detail %q is not full, column or none", string(opts.Detail))
+	}
 	specs := opts.columnSpecs()
 	cols := make([]string, len(specs))
 	for i, c := range specs {
